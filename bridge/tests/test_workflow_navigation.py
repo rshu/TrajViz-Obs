@@ -42,6 +42,10 @@ def test_native_workflow_host_receives_loaded_run_changes():
     assert any(isinstance(output, gr.State) for output in updates[0].outputs)
     assert any("trajviz:workflow-step" in (getattr(block, "js_on_load", None) or "") for block in page.blocks.values())
     assert any("tvOpenWorkflowPromptRequest" in (fn.js or "") for fn in page.fns.values())
+    jump = next(fn.js for fn in page.fns.values() if "window.tvGotoWorkflowStep = function" in (fn.js or ""))
+    assert "navigatorAction: opts.navigatorAction" in jump
+    assert "list.scrollTop += offset" in jump
+    assert "detail.focus({preventScroll: true})" in jump
     assert updates[0].fn(None)[navigator]["visible"] is False
 
 

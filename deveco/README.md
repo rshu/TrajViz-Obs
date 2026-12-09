@@ -117,6 +117,12 @@ Inventory materialization is capped at 4,096 components. The HTML lists at most 
 
 A missing or ambiguous baseline makes the comparison unavailable; it does not mean the previous prompt was empty. Request attempts remain separate, and a native-order comparison does not prove request-parent lineage or what influenced the model. The JSON view exposes the same inventory and comparison in `selected_request.component_inventory` and `selected_request.component_delta`.
 
+### Follow an agent call in Workflow
+
+**Trace navigation** shows the agent call path, the trace step number, and the current position within that agent. **Step into** follows a recorded delegation. Choose a child agent first when the step has several calls. **Step over** stays within the current agent. **Step out** returns to the recorded parent step and highlights the calling tool.
+
+Step controls keep the navigator in view. **Inspect step** moves to the selected step’s details. The detail pane has a **Back to trace navigation** button. **Captured request** opens the verified request in Prompt Evolution, and **Mark step** saves a return point in the current trace.
+
 ### Read the evolution chart
 
 The chart orders requests as recorded, including requests from independent child agents. Colored request markers identify each agent context; dotted separators mark context switches. Compare requests within the same context when following its growth. A sudden drop at a switch can reflect a child agent's shorter history; prompt size alone does not establish compaction.
