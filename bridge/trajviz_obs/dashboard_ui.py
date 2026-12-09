@@ -447,6 +447,10 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
     # an explicit light page stays light and a dark page uses tv-theme-dark.
     native_css = (upstream.get("css") or "").replace("@media (prefers-color-scheme: dark)", "@media not all")
     explorer_css = (EXPLORER_CSS + '\n.obs-prompt-internal {display:none!important;}\n.obs-prompt-toolbar {min-width:0!important;flex-wrap:wrap!important;}\n.obs-prompt-toolbar > * {min-width:0;}') if kind == "insight" else ""
+    if kind == "insight":
+        from .workflow_navigation_ui import NAVIGATION_CSS
+
+        explorer_css += "\n" + NAVIGATION_CSS
     result = {**upstream, "css": f'{native_css}\n{css}\n{explorer_css}'}
     if kind == "insight" and isinstance(result.get("head"), str):
         result["head"] = public_translation_head(result["head"], extra={
@@ -469,8 +473,10 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     _scope_overview_issues(app)
     _scope_gantt_hover(app)
     from .deveco_request_ui import install as install_deveco_request_ui
+    from .workflow_navigation import mount_workflow_navigation
 
     install_deveco_request_ui(app)
+    mount_workflow_navigation(app)
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
     if not exports:
@@ -721,6 +727,10 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             gr.HTML(_GUIDE[kind], elem_classes=["obs-guide-block"], scale=1)
         app.render()
         page.load(fn=None, js=_JS.replace(_LIGHT, _DARK) if dark else _JS)
+        if getattr(app, "_obs_workflow_navigation", False):
+            from .workflow_navigation import mount_navigation_script
+
+            mount_navigation_script(page)
     # Keep the original upload component and every callback referring to it.
     # Only move the native source row under a disclosure in this app's tree.
     if kind == "insight":
