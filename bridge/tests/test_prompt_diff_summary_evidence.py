@@ -221,3 +221,11 @@ def test_oversized_embedded_json_does_not_fall_through_to_unprojected_reasoning(
     assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
     assert b"[oversized structured text omitted]" in _wire(packet)
     assert packet["excerpts_limited"]
+
+
+def test_deep_embedded_json_does_not_fall_through_to_unprojected_reasoning():
+    structured = '{"type":"reasoning","text":"PRIVATE_REASONING_PREFIX","extra":' + '[' * 1100 + '0' + ']' * 1100 + '}'
+    packet = _summary({}, {"messages": [{"role": "tool", "content": structured}]})
+    assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
+    assert b"[nested structured text omitted]" in _wire(packet)
+    assert packet["excerpts_limited"]

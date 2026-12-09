@@ -107,7 +107,9 @@ def _project(value, *, depth: int = 0, embedded_arguments: bool = False) -> tupl
                 return "[oversized structured text omitted]", True
             try:
                 nested = json.loads(value)
-            except (ValueError, RecursionError):
+            except RecursionError:
+                return "[nested structured text omitted]", True
+            except ValueError:
                 pass
             else:
                 if isinstance(nested, (dict, list)):
