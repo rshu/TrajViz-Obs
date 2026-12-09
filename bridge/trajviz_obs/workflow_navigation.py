@@ -4,11 +4,11 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+from functools import wraps
 from html import escape
 from uuid import uuid4
 
 import gradio as gr
-from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
 from agent_trajviz.insight.ui.workflow_tab import WORKFLOW_JS
 
 from .deveco_request_scope import workflow_request_links
@@ -26,13 +26,9 @@ _STEP_EVENT = """if (idx != null) {
                                 """
 
 
-@safe_callback("Workflow trace navigation")
-def _render_navigation(run, request: gr.Request | None = None):
-    client = getattr(request, "session_hash", None)
+def _render_navigation(run):
     if run is None:
         return gr.update(value="", visible=False)
-    if not is_latest_run(client, run):
-        return gr.skip()
     payload = workflow_navigation_data(run)
     if not payload:
         return gr.update(value="", visible=False)
@@ -43,8 +39,6 @@ def _render_navigation(run, request: gr.Request | None = None):
     except RequestCaptureError as exc:
         # The trajectory still works if its separately captured request bodies are unavailable.
         logger.debug("Workflow request links unavailable (%s)", type(exc).__name__)
-    if not is_latest_run(client, run):
-        return gr.skip()
     # Gradio reconciles template attributes, while inert template children keep
     # their original content. Give every load a new value, including unchanged
     # snapshots whose native detail panel is reset by Load Trajectory.
@@ -56,16 +50,19 @@ def _render_navigation(run, request: gr.Request | None = None):
 def mount_workflow_navigation(app: gr.Blocks) -> bool:
     if getattr(app, "_obs_workflow_navigation", False):
         return True
-    loaders = [entry.fn for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load"]
+    loaders = [entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load"]
     tabs = next((block for block in app.children if isinstance(block, gr.Tabs)), None)
     workflow = next((tab for tab in getattr(tabs, "children", ()) if getattr(tab, "label", "") == "Workflow"), None)
     if workflow is None or len(loaders) != 1:
         return False
-    slots = inspect.getclosurevars(inspect.unwrap(loaders[0])).nonlocals.get("slots")
+    loader = loaders[0]
+    original_load = loader.fn
+    slots = inspect.getclosurevars(inspect.unwrap(original_load)).nonlocals.get("slots")
     state_run = slots.get("state_run") if isinstance(slots, dict) else None
     native = next((block for block in app.blocks.values() if isinstance(block, gr.HTML)
                    and block.js_on_load == WORKFLOW_JS), None)
-    if not isinstance(state_run, gr.State) or native is None or WORKFLOW_JS.count(_DETAIL_STORE) != 1:
+    if (not isinstance(state_run, gr.State) or state_run not in loader.outputs
+            or native is None or WORKFLOW_JS.count(_DETAIL_STORE) != 1):
         return False
 
     native.js_on_load = WORKFLOW_JS.replace(_DETAIL_STORE, _STEP_EVENT + _DETAIL_STORE, 1)
@@ -74,8 +71,21 @@ def mount_workflow_navigation(app: gr.Blocks) -> bool:
             navigator = gr.HTML("", elem_classes=["obs-workflow-navigation"], visible=False)
         workflow.children.remove(navigator)
         workflow.children.insert(0, navigator)
-        state_run.change(_render_navigation, inputs=[state_run], outputs=[navigator],
-                         api_visibility="private", trigger_mode="always_last")
+
+    @wraps(original_load)
+    def load_with_navigation(*args, **kwargs):
+        outputs = original_load(*args, **kwargs)
+        # Gradio may coalesce State.change events for repeated loads of the
+        # same file. Publish the cards and their navigator in one response.
+        try:
+            outputs[navigator] = _render_navigation(outputs[state_run])
+        except Exception:
+            logger.exception("Workflow navigation could not render")
+            outputs[navigator] = gr.update(value="", visible=False)
+        return outputs
+
+    loader.fn = load_with_navigation
+    loader.outputs = [*loader.outputs, navigator]
     app._obs_workflow_navigation = True
     return True
 
