@@ -14,6 +14,8 @@ from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 
 MAX_INVENTORY_COMPONENTS = 4096
+MAX_PROJECTION_NODES = 65536
+MAX_PROJECTION_DEPTH = 128
 _SIZE_BASIS = "canonical_json_utf8"
 _LIMITATIONS = [
     "Components retain exact decoded JSON values. Component sizes and hashes use canonical JSON, not original wire slices.",
@@ -46,6 +48,45 @@ def _native_message_key(message, collection: str) -> str | None:
     return None
 
 
+def request_projection_coverage(body: dict) -> dict:
+    """Bound derived work before copying, hashing or semantically splitting JSON.
+
+    Wire-size limits alone do not bound the object expansion of tiny messages or
+    nested tool schemas. Iterate child iterators rather than copying whole child
+    collections onto a work stack. The original captured body stays untouched.
+    """
+    total = sum(len(value) if field in {"system", "instructions", "tools", "messages", "input"}
+                and isinstance(value, list) and value else 1 for field, value in body.items())
+    result = {"complete": False, "component_limit": MAX_INVENTORY_COMPONENTS,
+              "total_components": total, "node_limit": MAX_PROJECTION_NODES,
+              "depth_limit": MAX_PROJECTION_DEPTH, "visited_nodes": 0,
+              "reason": "component_limit"}
+    if total > MAX_INVENTORY_COMPONENTS:
+        return result
+    stack, count = [iter((body,))], 0
+    while stack:
+        value = next(stack[-1], _END)
+        if value is _END:
+            stack.pop()
+            continue
+        count += 1
+        result["visited_nodes"] = count
+        if count > MAX_PROJECTION_NODES:
+            result["reason"] = "node_limit"
+            return result
+        children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else None
+        if children is not None:
+            if len(stack) >= MAX_PROJECTION_DEPTH:
+                result["reason"] = "depth_limit"
+                return result
+            stack.append(iter(children))
+    result.update(complete=True, reason="within_limits")
+    return result
+
+
+_END = object()
+
+
 def component_inventory_coverage(detail: dict) -> dict:
     """Count entries before allocating per-component content or source records."""
     body = detail.get("request_body") if isinstance(detail, dict) else None
@@ -55,6 +96,11 @@ def component_inventory_coverage(detail: dict) -> dict:
     total = 0
     for field, value in body.items():
         total += len(value) if field in {"system", "instructions", "tools", "messages", "input"} and isinstance(value, list) and value else 1
+    projection = detail.get("derived_analysis_coverage")
+    if isinstance(projection, dict) and projection.get("complete") is False:
+        return {"complete": False, "limit": MAX_INVENTORY_COMPONENTS, "total_components": total,
+                "loaded_components": 0, "raw_request_available": True, "size_basis": _SIZE_BASIS,
+                "reason": "derived_analysis_limit"}
     return {"complete": total <= MAX_INVENTORY_COMPONENTS, "limit": MAX_INVENTORY_COMPONENTS,
             "total_components": total, "loaded_components": min(total, MAX_INVENTORY_COMPONENTS),
             "raw_request_available": True, "size_basis": _SIZE_BASIS}

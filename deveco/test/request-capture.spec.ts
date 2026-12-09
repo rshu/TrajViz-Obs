@@ -55,6 +55,53 @@ function post(url: string, headers: Record<string, string>, body = '{"messages":
 }
 
 describe('DevEco exact serialized HTTP request capture', () => {
+  test('unselected title and auxiliary providers retain their endpoint, headers, and request bytes', async () => {
+    let resolutions = 0
+    const f = await fixture({ resolveContext: () => { resolutions++; return undefined } })
+    try {
+      const original = f.original.replace('/v1', '/uncaptured')
+      const other = { options: { baseURL: original, apiKey: 'UNCAPTURED-DUMMY' } }
+      const config = { ...f.config, small_model: 'other/fast', provider: { ...f.config.provider, other } }
+      await f.capture.configure(config)
+      expect(config.small_model).toBe('other/fast')
+      expect(config.provider.other.options.baseURL).toBe(original)
+      const body = ' {"model":"fast","messages":[{"role":"user","content":"Unselected provider 原样"}]}\n'
+      for (const agent of ['title', 'reviewer', 'compaction']) {
+        const headers = { authorization: 'Bearer UNCAPTURED-DUMMY', 'x-native': agent }
+        const output = { headers }
+        await f.capture.headers(input('session-a', { agent, model: { providerID: 'other', id: 'fast' } }), output)
+        expect(output.headers).toBe(headers)
+        expect(output.headers).toEqual({ authorization: 'Bearer UNCAPTURED-DUMMY', 'x-native': agent })
+        const response = await post(original + '/chat/completions', output.headers, body)
+        expect(response.status).toBe(200); await response.text()
+      }
+      // Auxiliary hooks outside the selected provider do not acquire new identity requirements.
+      const auxiliary = { headers: { 'x-native': 'kept' } }
+      await f.capture.headers({ model: { providerID: 'other' }, agent: 'title' }, auxiliary)
+      expect(auxiliary.headers).toEqual({ 'x-native': 'kept' })
+      expect(resolutions).toBe(0)
+      expect(f.seen).toHaveLength(3)
+      expect(f.seen.every(row => row.url === '/uncaptured/chat/completions' && row.body.toString('utf8') === body)).toBe(true)
+      expect(f.seen.every(row => !Object.keys(row.headers).some(name => name.startsWith('x-trajviz-')))).toBe(true)
+      expect(await rows(f.root)).toHaveLength(0)
+      const selected = await post(f.local() + '/chat/completions', await f.prepare(), '{"selected":true}')
+      expect(selected.status).toBe(200); await selected.text()
+      expect(resolutions).toBe(1)
+      expect(await until(() => rows(f.root), rows => rows[0]?.dispatch_status === 'complete')).toHaveLength(1)
+    } finally { await f.close() }
+  })
+
+  test('selected providers still require a configured route and native correlation identities', async () => {
+    const f = await fixture()
+    try {
+      await expect(f.prepare()).rejects.toThrow('no configured HTTP capture route')
+      await f.capture.configure(f.config)
+      await expect(f.capture.headers({ model: { providerID: 'test' } }, { headers: {} })).rejects.toThrow('native session, user and provider identity')
+      expect(f.seen).toHaveLength(0)
+      expect(await rows(f.root)).toHaveLength(0)
+    } finally { await f.close() }
+  })
+
   test('retains exact UTF-8 request bytes, fixed routing, private files and authoritative trace identity', async () => {
     const f = await fixture()
     try {

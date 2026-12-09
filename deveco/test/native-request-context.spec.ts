@@ -134,7 +134,7 @@ test('authenticated chunked and gzip OTLP retains exact safe identity, never raw
     expect(await collector.post(collector.endpoint + '/v1/traces', traces, { 'Content-Type': 'application/json' })).toBe(401)
     expect(await collector.post(collector.endpoint + '/v1/traces', gzipSync(traces), { ...headers, 'Content-Encoding': 'gzip' })).toBe(200)
     const logs = Buffer.from(JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [
-      { traceId: tid, spanId: sid, body: { arrayValue: { values: [{ stringValue: 'process' }, { stringValue: JSON.stringify({ 'session.id': 'ses_probe', messageID: 'msg_owner', apiKey: 'PRIVATE_CREDENTIAL' }) }] } } },
+      { traceId: tid, spanId: sid, severityNumber: 9, body: { arrayValue: { values: [{ stringValue: 'process' }, { stringValue: JSON.stringify({ 'session.id': 'ses_probe', messageID: 'msg_owner' }) }] } } },
       { traceId: tid, spanId: sid, body: { stringValue: 'PRIVATE_PROMPT' }, attributes: [{ key: 'token', value: { stringValue: 'PRIVATE_CREDENTIAL' } }] },
     ] }] }] }))
     expect(await collector.post(collector.endpoint + '/v1/logs', logs, headers)).toBe(200)
@@ -150,6 +150,32 @@ test('authenticated chunked and gzip OTLP retains exact safe identity, never raw
     expect(() => captureEnvironment({ TRAJVIZ_OBS_REQUEST_CAPTURE_DIR: '/different-root' }, collector)).toThrow('conflicts')
     expect(() => captureEnvironment({ DEVECO_EXPERIMENTAL_NATIVE_LLM: '1' }, collector)).toThrow('unsupported')
     expect(await collector.diagnostics()).toMatchObject({ spans: 1, identities: 1, rejected: 1, storage_failed: false })
+  } finally { await collector.close() }
+})
+
+
+test('only the exact native INFO processor-start log supplies assistant identity', async () => {
+  const root = await realpath(await mkdtemp(resolve(tmpdir(), 'native-process-proof-'))); roots.push(root)
+  const collector = await nodeCollector(root)
+  try {
+    const identity = { 'session.id': 'ses_probe', messageID: 'msg_owner' }
+    const log = (ids: unknown = identity, fields = {}) => ({ traceId: tid, spanId: sid, severityNumber: 9,
+      body: { arrayValue: { values: [{ stringValue: 'process' }, { stringValue: JSON.stringify(ids) }] } }, ...fields })
+    const logs = [log(), log({ ...identity, error: 'PRIVATE_HALT' }), log({ ...identity, apiKey: 'PRIVATE_CREDENTIAL' }),
+      log(identity, { severityNumber: 17 }), log(identity, { severityNumber: 5 }), log(identity, { severityNumber: undefined }),
+      log(identity, { severityNumber: '9' }), log({ 'session.id': 'ses_probe' }), log({ ...identity, messageID: 'other' }),
+      log([identity]), log(null), log(identity, { traceId: '0'.repeat(32) }), log(identity, { spanId: '0'.repeat(16) }),
+      log(identity, { body: { arrayValue: { values: [{ stringValue: 'other' }, { stringValue: JSON.stringify(identity) }] } } })]
+    const body = Buffer.from(JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: logs }] }] }))
+    expect(await collector.post(collector.endpoint + '/v1/logs', body,
+      { 'Content-Type': 'application/json', 'x-trajviz-trace-token': collector.headers.split('=')[1]! })).toBe(200)
+    const journal = await readFile(collector.journalPath, 'utf8')
+    expect(journal).not.toContain('PRIVATE_')
+    expect(journal.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      { schema_version: 1, type: 'processor_identity', trace_id: tid, span_id: sid,
+        session_id: 'ses_probe', assistant_message_id: 'msg_owner' },
+    ])
+    expect(await collector.diagnostics()).toMatchObject({ identities: 1, spans: 0, rejected: 0 })
   } finally { await collector.close() }
 })
 

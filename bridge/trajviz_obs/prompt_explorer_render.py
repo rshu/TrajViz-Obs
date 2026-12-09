@@ -440,11 +440,17 @@ def render_explorer(dataset: dict, selected_request: str | None = None, selected
         else:
             message = "This capture is incomplete. Component removals and an empty prompt cannot be inferred from it."
         parts.append(f'<div class="pe-note pe-warning">{message}</div>')
-    gaps = [gap for gap in dataset.get("capture_gaps", []) if isinstance(gap, dict)
-            and gap.get("adapter") == selected.get("adapter") and gap.get("session_id") == selected.get("session_id")]
+    # The loader has already restricted this dataset to authorized sessions.
+    # A plugin writer can span several of those sessions, while its loss
+    # counters do not identify which request (or session) was affected.
+    notices = [gap for gap in dataset.get("capture_gaps", []) if isinstance(gap, dict)
+               and gap.get("adapter") == selected.get("adapter")]
+    gaps = [gap for gap in notices if gap.get("reason") != "writer_loss"
+            and gap.get("session_id") == selected.get("session_id")]
     if gaps:
         parts.append(f'<div class="pe-note pe-warning">{len(gaps)} capture gap or health observation{"s" if len(gaps) != 1 else ""} recorded for this session. Some intermediate evidence may be unavailable.</div>')
-    if any(gap.get("reason") == "writer_loss" for gap in gaps):
+    if selected.get("instance_id") and any(gap.get("reason") == "writer_loss" and gap.get("scope") == "writer"
+            and gap.get("attribution") == "request_unknown" and gap.get("instance_id") == selected["instance_id"] for gap in notices):
         parts.append('<div class="pe-note pe-warning">The capture writer reported dropped or failed observations. Which requests were affected is unknown; this warning can apply beyond the selected lane.</div>')
     parts.append(_timeline(records, selected, mode))
     parts.append(_composition(rows) if rows else '<p class="pe-note">No prompt components were exposed at this boundary.</p>')

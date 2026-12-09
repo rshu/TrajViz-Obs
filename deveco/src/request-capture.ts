@@ -37,6 +37,7 @@ export class RequestCapture {
   private readonly env: Record<string, string | undefined>
   private readonly requested: boolean
   private readonly configuredRoot: string | undefined
+  private readonly selectedProviders: string[]
   private canonicalRoot?: string
   private readonly routeSecret = randomUUID().replaceAll('-', '')
   private readonly routes = new Map<string, Route>()
@@ -57,6 +58,7 @@ export class RequestCapture {
     this.env = options.env ?? process.env
     this.requested = this.env.TRAJVIZ_OBS_REQUEST_CAPTURE === '1'
     this.configuredRoot = this.env.TRAJVIZ_OBS_REQUEST_CAPTURE_DIR
+    this.selectedProviders = (this.env.TRAJVIZ_OBS_REQUEST_CAPTURE_PROVIDERS ?? '').split(',').map(value => value.trim()).filter(Boolean)
     this.maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024
     this.maxStorageBytes = options.maxStorageBytes ?? 512 * 1024 * 1024
     this.timeoutMs = options.timeoutMs ?? 120_000
@@ -132,7 +134,7 @@ export class RequestCapture {
     if (!this.requested) return
     if (this.stopped) throw reasonError('recorder is closed')
     if (this.env.DEVECO_EXPERIMENTAL_NATIVE_LLM && !['0', 'false'].includes(this.env.DEVECO_EXPERIMENTAL_NATIVE_LLM)) throw reasonError('experimental native LLM transport is not covered')
-    const selected = (this.env.TRAJVIZ_OBS_REQUEST_CAPTURE_PROVIDERS ?? '').split(',').map(value => value.trim()).filter(Boolean)
+    const selected = this.selectedProviders
     if (!selected.length || selected.length > 16 || selected.some(value => !identity(value))) throw reasonError('set TRAJVIZ_OBS_REQUEST_CAPTURE_PROVIDERS to explicit provider IDs')
     const providers = object(config.provider)
     const prepared: { provider: string; options: RecordValue; original: string; base: URL }[] = []
@@ -163,8 +165,11 @@ export class RequestCapture {
   async headers(input: RecordValue, output: { headers: Record<string, string> }): Promise<void> {
     if (!this.requested) return
     if (this.stopped) throw reasonError('recorder is closed')
-    const session = input.sessionID, user = object(input.message).id
     const model = object(input.model), provider = model.providerID ?? object(input.provider).id
+    // Other providers retain their native endpoint and header contract, including
+    // title/auxiliary calls that do not expose the selected provider's identities.
+    if (typeof provider === 'string' && !this.selectedProviders.includes(provider)) return
+    const session = input.sessionID, user = object(input.message).id
     if (!identity(session) || !identity(user) || !identity(provider)) throw reasonError('native session, user and provider identity are required')
     if (!this.routes.has(provider)) throw reasonError('this provider has no configured HTTP capture route')
     const supplied = this.options.resolveContext ? await this.options.resolveContext(input) : object(input.requestContext) as RequestContext

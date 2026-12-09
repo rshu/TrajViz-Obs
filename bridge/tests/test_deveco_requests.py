@@ -250,6 +250,82 @@ def test_trace_parent_identity_links_after_export_arrives_without_time_guessing(
     assert after["serialized_body"] == before["serialized_body"]
 
 
+PREPARE = "5" * 16
+LLM = "6" * 16
+
+
+def active_process_rows():
+    """A real 0.2.6 final dispatch can export every child before its processor ends."""
+    return [{"type": "span", "trace_id": TRACE, "span_id": TRIGGER,
+             "parent_span_id": PREPARE, "name": "Plugin.trigger"},
+            {"type": "span", "trace_id": TRACE, "span_id": PREPARE,
+             "parent_span_id": LLM, "name": "LLMRequestPrep.prepare"},
+            {"type": "span", "trace_id": TRACE, "span_id": LLM,
+             "parent_span_id": PROCESSOR, "name": "LLM.run"},
+            {"type": "processor_identity", "trace_id": TRACE, "span_id": PROCESSOR,
+             "session_id": "root", "assistant_message_id": "a"}]
+
+
+@pytest.mark.parametrize("reversed_rows", [False, True])
+def test_final_request_links_from_complete_preparation_chain_before_processor_span_ends(tmp_path, reversed_rows):
+    run = run_at(tmp_path)
+    root, _, _, _, raw = pending_capture(tmp_path)
+    rows = active_process_rows()
+    journal(root, list(reversed(rows)) if reversed_rows else rows)
+    selected = view(run, root)["selected_request"]
+    assert selected["step_index"] == 1 and selected["assistant_message_id"] == "a"
+    assert selected["capture_assistant_message_id"] is None
+    assert selected["native_mapping"]["status"] == "verified"
+    assert selected["serialized_body"].encode() == raw
+    # An eventual, consistent ended-span export retains the same native owner.
+    journal(root, [*rows, process_rows()[1]])
+    assert view(run, root)["selected_request"]["assistant_message_id"] == "a"
+
+
+@pytest.mark.parametrize("failure", ["missing_trigger", "missing_prepare", "missing_llm", "wrong_trigger",
+    "wrong_prepare", "wrong_llm", "identity_on_trigger", "identity_on_prepare", "identity_on_llm",
+    "identity_only", "foreign_session", "wrong_assistant", "wrong_trace", "identity_conflict",
+    "span_conflict", "wrong_processor_name", "cycle", "missing_identity", "outer_identity"])
+@pytest.mark.parametrize("reversed_rows", [False, True])
+def test_final_request_requires_every_native_parent_edge_and_unambiguous_identity(tmp_path, failure, reversed_rows):
+    run = run_at(tmp_path)
+    root, *_ = pending_capture(tmp_path)
+    rows = active_process_rows()
+    if failure.startswith("missing_") and failure != "missing_identity":
+        rows.pop({"missing_trigger": 0, "missing_prepare": 1, "missing_llm": 2}[failure])
+    elif failure in {"wrong_trigger", "wrong_prepare", "wrong_llm"}:
+        rows[{"wrong_trigger": 0, "wrong_prepare": 1, "wrong_llm": 2}[failure]]["name"] = "Other.phase"
+    elif failure.startswith("identity_on_"):
+        rows[3]["span_id"] = {"identity_on_trigger": TRIGGER, "identity_on_prepare": PREPARE,
+                              "identity_on_llm": LLM}[failure]
+    elif failure == "identity_only":
+        rows = rows[3:]
+    elif failure == "foreign_session":
+        rows[3]["session_id"] = "foreign"
+    elif failure == "wrong_assistant":
+        rows[3]["assistant_message_id"] = "u"
+    elif failure == "wrong_trace":
+        rows[3]["trace_id"] = "a" * 32
+    elif failure == "identity_conflict":
+        rows.append({**rows[3], "assistant_message_id": "ambiguous"})
+    elif failure == "span_conflict":
+        rows.extend([process_rows()[1], {**process_rows()[1], "parent_span_id": None}])
+    elif failure == "wrong_processor_name":
+        rows.extend([{**process_rows()[1], "name": "SessionProcessor.halt"},
+                     {"type": "span", "trace_id": TRACE, "span_id": OUTER,
+                      "parent_span_id": None, "name": "SessionProcessor.process"},
+                     {**rows[3], "span_id": OUTER}])
+    elif failure == "cycle":
+        rows[2]["parent_span_id"] = TRIGGER
+    elif failure == "missing_identity":
+        rows.pop()
+    elif failure == "outer_identity":
+        rows[3]["span_id"] = OUTER
+    journal(root, list(reversed(rows)) if reversed_rows else rows)
+    selected = view(run, root)["selected_request"]
+    assert selected["step_index"] is None and selected["native_mapping"]["status"] == "unlinked"
+
+
 @pytest.mark.parametrize("failure", ["foreign_session", "wrong_assistant", "wrong_span_name", "cycle",
                                      "conflict", "missing_ancestor", "wrong_trace", "title"])
 def test_trace_resolution_rejects_ambiguous_or_non_native_identity(tmp_path, failure):

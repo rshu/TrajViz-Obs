@@ -190,9 +190,10 @@ pythonTest('worker launch and writer failures remain nonthrowing and recover wit
   capture.record(observation('valid after writer failure'))
   await capture.close()
   const stored = await records(root)
-  expect(stored.filter(record => record.stage === 'semantic.context')).toHaveLength(1)
-  expect(stored[0].capture_health).toEqual({ dropped: 0, failed: 2 })
-  expect(stored[0].data.messages[0].content).toBe('valid after writer failure')
+  const semantic = stored.filter(record => record.stage === 'semantic.context')
+  expect(semantic).toHaveLength(1)
+  expect(semantic[0].capture_health).toEqual({ dropped: 0, failed: 2 })
+  expect(semantic[0].data.messages[0].content).toBe('valid after writer failure')
 })
 
 pythonTest('oversized and unserializable observations leave explicit health gaps without changing the previous record', async () => {
@@ -233,12 +234,34 @@ pythonTest('bounded pending queues report dropped events on the next accepted ob
   for (let index = 0; index < 40; index++) capture.record(observation(`queued-${index}`))
   await capture.flush()
   const accepted = await records(root)
-  expect(accepted).toHaveLength(16)
-  expect(accepted.map(record => record.data.messages[0].content)).toEqual(Array.from({ length: 16 }, (_, index) => `queued-${index}`))
+  const contexts = accepted.filter(record => record.stage === 'semantic.context')
+  expect(contexts).toHaveLength(16)
+  expect(contexts.map(record => record.data.messages[0].content)).toEqual(Array.from({ length: 16 }, (_, index) => `queued-${index}`))
+  expect(accepted.filter(record => record.stage === 'capture.status').at(-1)?.data).toEqual({ dropped: 24, failed: 0 })
+  // Flush publishes loss while this host remains open and accepts new input.
+  expect(capture.enabled).toBe(true)
   capture.record(observation('after queue drained'))
   await capture.close()
   const after = (await records(root)).find(record => record.data?.messages?.[0]?.content === 'after queue drained')
   expect(after.capture_health).toEqual({ dropped: 24, failed: 0 })
+})
+
+pythonTest('an isolated serialization loss is reported while open and failed status writes do not spin', async () => {
+  let available = false, probes = 0
+  const { root, capture } = await fixture(() => { probes++; return available ? python : undefined })
+  capture.record(observation('x'.repeat(4 * 1024 * 1024)))
+  await capture.flush()
+  expect(probes).toBe(1)
+  expect(existsSync(root)).toBe(false)
+  available = true
+  capture.record(observation('recovered'))
+  await capture.flush()
+  const saved = await records(root)
+  expect(saved.filter(record => record.stage === 'capture.status').at(-1)?.data).toEqual({ dropped: 1, failed: 0 })
+  expect(capture.enabled).toBe(true)
+  const count = saved.length
+  await capture.flush()
+  expect(await records(root)).toHaveLength(count)
 })
 
 pythonTest('closing a full pending queue persists terminal overflow health after accepted records drain', async () => {
@@ -257,7 +280,7 @@ pythonTest('queue byte bounds include the record currently owned by an active wr
   const content = 'x'.repeat(3 * 1024 * 1024)
   for (let index = 0; index < 3; index++) capture.record(observation(`${index}:${content}`))
   await capture.flush()
-  expect(await records(root)).toHaveLength(2)
+  expect((await records(root)).filter(record => record.stage === 'semantic.context')).toHaveLength(2)
   capture.record(observation('after byte limit'))
   await capture.close()
   const after = (await records(root)).find(record => record.data?.messages?.[0]?.content === 'after byte limit')

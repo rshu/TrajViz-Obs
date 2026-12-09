@@ -40,6 +40,8 @@ _BASES = frozenset({"host_processor_context", "native_processor_span"})
 _PURPOSES = frozenset({"assistant", "compaction", "title", "auxiliary"})
 _BODY_LIMIT = "The captured bytes are the serialized HTTP body observed at the local proxy boundary, before provider-side processing."
 _USAGE_LIMIT = "Native assistant usage is not apportioned across HTTP attempts; per-request billed usage is unavailable."
+_PROJECTION_LIMIT = ("Derived prompt analysis is unavailable because the captured JSON exceeds its structural budget. "
+                     "This is not an empty prompt. The complete request_body, serialized_body and body SHA-256 remain available in Evidence JSON.")
 
 
 class RequestCaptureError(capture.CaptureError):
@@ -144,7 +146,7 @@ def _native(raw: dict, steps: list[dict]) -> tuple[set[str], dict, dict, str]:
         native[key] = (position, info)
     for key in duplicates:
         native.pop(key, None)
-    indexed, repeated = {}, set()
+    indexed, repeated, index_owners = {}, set(), {}
     for step in steps:
         if not isinstance(step, dict):
             continue
@@ -154,11 +156,13 @@ def _native(raw: dict, steps: list[dict]) -> tuple[set[str], dict, dict, str]:
         if (not original or type(index) is not int or type(raw_index) is not int or raw_index != original[0]
                 or step.get("role") != original[1].get("role")):
             continue
-        if key in indexed or any(item.get("index") == index for item in indexed.values()):
+        if key in indexed:
             repeated.add(key)
-            for prior, item in indexed.items():
-                if item.get("index") == index:
-                    repeated.add(prior)
+        prior = index_owners.get(index)
+        if prior is not None:
+            repeated.update((key, prior))
+        else:
+            index_owners[index] = key
         indexed[key] = step
     for key in repeated:
         indexed.pop(key, None)
@@ -319,6 +323,7 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
         return None, "processor_trace_pending"
     spans, identities = traces.get("spans", {}), traces.get("identities", {})
     visited = set()
+    ancestry = []
     for _ in range(MAX_ANCESTORS):
         key = trace_id, span_id
         if key in visited:
@@ -326,8 +331,18 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
         visited.add(key)
         span = spans.get(key)
         if span is None:
-            return None, "processor_trace_pending_or_conflicting"
-        parent, name = span
+            # DevEco can exit before exporting its final ended processor span.
+            # Its native process log already carries that active span's identity.
+            # Accept it only after the complete 0.2.6 request-preparation chain;
+            # an identity alone, a missing intermediate edge, or a conflicting
+            # exported span must never authorize a native step.
+            if (key in spans or ancestry != ["Plugin.trigger", "LLMRequestPrep.prepare", "LLM.run"]):
+                return None, "processor_trace_pending_or_conflicting"
+            name, parent = "SessionProcessor.process", None
+        else:
+            parent, name = span
+            if key in identities and name != "SessionProcessor.process":
+                return None, "processor_identity_span_conflict"
         if name == "SessionProcessor.process":
             owner = identities.get(key)
             if owner is None:
@@ -337,6 +352,7 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
             return owner[1], "processor_ancestor"
         if not parent or parent == "0" * 16:
             return None, "processor_ancestor_not_recorded"
+        ancestry.append(name)
         span_id = parent
     return None, "processor_ancestry_limit"
 
@@ -382,8 +398,12 @@ def verified_workflow_requests(raw: dict, steps: list[dict], evidence: RequestEv
     return links
 
 
-def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, traces: dict) -> dict:
+def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, traces: dict,
+                   *, project: bool = True) -> dict:
+    from .deveco_prompt_components import request_projection_coverage
+
     meta, body = entry["metadata"], entry["json"]
+    projection = request_projection_coverage(body)
     mapping, step, aid = _mapping(meta, native, indexed, traces)
     sid = meta["session_id"]
     agent = _text(step.get("agent")) if step is not None and step.get("is_sub_agent") else ""
@@ -392,34 +412,44 @@ def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, 
               "step_index": step["index"] if step else None, "body_sha256": meta["body_sha256"]}
     system, messages, system_refs, message_refs = [], [], [], []
     top_system = body.get("system")
-    if isinstance(top_system, (str, list)):
+    if project and projection["complete"] and isinstance(top_system, (str, list)):
         system.extend(top_system if isinstance(top_system, list) else [top_system])
         system_refs.extend([{**source, "field": "system"}] * len(system))
     instructions = body.get("instructions")
-    if isinstance(instructions, str):
+    if project and projection["complete"] and isinstance(instructions, str):
         system.append(instructions)
         system_refs.append({**source, "field": "instructions"})
     message_field = "messages" if isinstance(body.get("messages"), list) else "input"
     raw_messages = body.get(message_field)
-    if isinstance(raw_messages, (list, str)):
+    message_count = None
+    if projection["complete"]:
+        values = raw_messages if isinstance(raw_messages, list) else [raw_messages] if isinstance(raw_messages, str) else []
+        message_count = sum(not (isinstance(message, dict) and message.get("role") in {"system", "developer"})
+                            for message in values)
+    if project and projection["complete"] and isinstance(raw_messages, (list, str)):
         for index, message in enumerate(raw_messages if isinstance(raw_messages, list) else [raw_messages]):
             ref = {**source, "field": message_field, "message_index": index}
             instruction = isinstance(message, dict) and message.get("role") in {"system", "developer"}
-            (system if instruction else messages).append(copy.deepcopy(message))
+            (system if instruction else messages).append(message)
             (system_refs if instruction else message_refs).append(ref)
-    tools = body.get("tools") if isinstance(body.get("tools"), list) else []
+    tools = body.get("tools") if project and projection["complete"] and isinstance(body.get("tools"), list) else []
     separated = {"system", "instructions", "tools", message_field}
-    parameters = {key: copy.deepcopy(value) for key, value in body.items() if key not in separated}
+    parameters = {key: value for key, value in body.items() if key not in separated} if project and projection["complete"] else {}
     limitations = [_BODY_LIMIT, _USAGE_LIMIT,
                    "Exact bytes and JSON fields are retained; component grouping is a display projection of that body.",
                    "Character-based component sizes are estimates; outbound observation does not verify provider framing."]
     if mapping["status"] != "verified":
         limitations.append("This request has no verified native assistant step; it remains visible without a step link.")
+    if not projection["complete"]:
+        limitations.append(_PROJECTION_LIMIT)
     quality = {"status": "complete", "content_complete": True, "missing_references": [],
                "unsupported_settings": [], "transport_omitted": True,
                "estimation": {"token_counts": "character_estimate", "provider_request_verified": False},
                "outbound_body_observed": True, "body_sha256_verified": True,
                "native_mapping": mapping, "limitations": [_BODY_LIMIT, _USAGE_LIMIT]}
+    if not projection["complete"]:
+        quality.update(status="partial", derived_analysis_available=False)
+        quality["limitations"].append(_PROJECTION_LIMIT)
     detail = {"id": meta["request_id"], "label": f"{meta['purpose']} · {meta['request_id'][:8]}",
               "evidence": "captured", "scope": "recorded_request",
               "model": _text(body.get("model")) or _text(meta.get("model_id")),
@@ -432,15 +462,27 @@ def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, 
               "user_message_id": meta.get("user_message_id"),
               "purpose": meta["purpose"], "status": meta.get("status"), "dispatch_status": meta.get("dispatch_status"),
               "native_mapping": mapping,
-              "message_count": len(messages), "evidence_quality": quality,
+              "message_count": message_count, "evidence_quality": quality,
               "body_sha256": meta["body_sha256"], "body_bytes": meta["body_bytes"],
-              "coverage": copy.deepcopy(meta["coverage"]), "system": copy.deepcopy(system),
-              "tools": copy.deepcopy(tools), "messages": messages, "parameters": parameters,
+              "coverage": copy.deepcopy(meta["coverage"]), "system": system,
+              "tools": tools, "messages": messages, "parameters": parameters,
               "system_refs": system_refs, "tools_refs": [{**source, "field": "tools", "tool_index": index}
                                                         for index in range(len(tools))],
               "message_refs": message_refs, "sources": [source], "limitations": limitations,
-              "serialized_body": entry["body"].decode("utf-8"), "request_body": copy.deepcopy(body),
+              "request_body": body, "derived_analysis_coverage": projection,
               "unsupported_fields": []}
+    if project:
+        # One detached selected snapshot, rather than copies of every captured
+        # growing prompt. deepcopy memoizes the normalized and original values.
+        if projection["complete"]:
+            detail = copy.deepcopy(detail)
+        else:
+            # A valid deeply nested JSON body may exceed deepcopy's recursion
+            # budget. Reparse the already verified bytes only for raw evidence;
+            # none of this structure reaches derived analysis.
+            detail = copy.deepcopy({**detail, "request_body": None})
+            detail["request_body"] = _json(entry["body"])
+        detail["serialized_body"] = entry["body"].decode("utf-8")
     previous = meta.get("previous_request_id")
     if _identity(previous):
         detail["previous_request_id"] = previous
@@ -500,7 +542,9 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
     if not evidence._records:
         return None
     root = raw["info"]["id"]
-    details = [_record_detail(entry, native, indexed, root, evidence._traces) for entry in evidence._records]
+    details = [_record_detail(entry, native, indexed, root, evidence._traces, project=False)
+               for entry in evidence._records]
+    entries = {entry["metadata"]["request_id"]: entry for entry in evidence._records}
     detail_keys = {"system", "tools", "messages", "parameters", "system_refs", "tools_refs", "message_refs",
                    "sources", "limitations", "serialized_body", "request_body", "unsupported_fields"}
     rows = [{key: copy.deepcopy(value) for key, value in detail.items() if key not in detail_keys} for detail in details]
@@ -542,9 +586,27 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
     wanted = request_id if request_id is not None else rows[-1]["id"]
     if wanted not in by_id:
         raise ValueError("Unknown prompt construction request_id")
-    load = lambda identifier: copy.deepcopy(by_id[identifier])
+    def load(identifier):
+        detail = _record_detail(entries[identifier], native, indexed, root, evidence._traces)
+        # The catalog has validated predecessor ordering and computed event
+        # coverage. Reuse only its small metadata, never copy unselected bodies.
+        detail.pop("previous_request_id", None)
+        detail.update({key: copy.deepcopy(value) for key, value in by_id[identifier].items()
+                       if key not in detail_keys and key != "message_count"})
+        return detail
+
+    def materialize(detail):
+        if detail["derived_analysis_coverage"]["complete"]:
+            detail["components"], detail["token_estimate"] = core._components(detail)
+        else:
+            # Numeric placeholders satisfy the pinned native schema; available
+            # and partial prevent them becoming a measured empty composition.
+            detail["components"] = []
+            detail["token_estimate"] = {"evidence": "estimated", "total": 0, "system": 0, "tools": 0,
+                                        "messages": 0, "partial": True, "available": False, "basis": _PROJECTION_LIMIT}
+
     selected = load(wanted)
-    selected["components"], selected["token_estimate"] = core._components(selected)
+    materialize(selected)
     previous_row = core._previous_row(rows, selected)
     comparison = None
     if previous_row is None and not selected.get("previous_request_id"):
@@ -560,10 +622,14 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
     previous = load(previous_row["id"]) if previous_row else None
     materialized = [selected]
     if previous is not None:
-        previous["components"], previous["token_estimate"] = core._components(previous)
+        materialize(previous)
         materialized.append(previous)
-    selected["changes"] = core._changes(selected, previous)
-    if comparison is not None:
+    comparable = selected["derived_analysis_coverage"]["complete"] and (
+        previous is None or previous["derived_analysis_coverage"]["complete"])
+    selected["changes"] = core._changes(selected, previous) if comparable else {
+        "available": False, "previous_request_id": previous["id"] if previous else None,
+        "reason": _PROJECTION_LIMIT}
+    if comparison is not None and comparable:
         selected["changes"].update({
             "evidence": "captured", "basis": "previous_verified_native_assistant_request",
             "comparison_request_id": comparison["id"], "lineage_verified": False,
@@ -572,10 +638,10 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
     # This inventory preserves original decoded JSON values and pointer paths,
     # independently of the engine's normalized/token-estimated composition.
     selected["component_inventory_coverage"] = component_inventory_coverage(selected)
-    selected["component_inventory"] = build_component_inventory(selected)
+    selected["component_inventory"] = build_component_inventory(selected) if selected["derived_analysis_coverage"]["complete"] else []
     if previous is not None:
         previous["component_inventory_coverage"] = component_inventory_coverage(previous)
-        previous["component_inventory"] = build_component_inventory(previous)
+        previous["component_inventory"] = build_component_inventory(previous) if previous["derived_analysis_coverage"]["complete"] else []
     selected["component_delta"] = compare_component_inventory(
         selected, previous, basis=selected["changes"].get("basis", "recorded_baseline"),
         lineage_verified=selected["changes"].get("lineage_verified") is True)
@@ -584,6 +650,8 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
     selected["request_catalog"] = [{key: copy.deepcopy(row.get(key)) for key in catalog_keys} for row in rows]
     selected["text_evolution"] = build_text_evolution(selected, previous["components"] if previous else [])
     selected["composition"] = composition_summary(selected["components"], selected["token_estimate"])
+    if not selected["derived_analysis_coverage"]["complete"]:
+        selected["composition"].update(available=False, basis=_PROJECTION_LIMIT)
     # Pass no native steps: one assistant's aggregate usage can span multiple
     # invocations and physical retries, so assigning it per request duplicates it.
     evolution = core._evolution(rows, [])
@@ -592,5 +660,18 @@ def inspect_prompt_construction(raw: dict, steps: list[dict], request_id: str | 
         point["prompt_event_coverage"] = copy.deepcopy(row_index[point["id"]]["prompt_event_coverage"])
     data = {"available": True, "requests": rows, "request_order": order, "selected_request": selected,
             "limitations": [_BODY_LIMIT, _USAGE_LIMIT, *evidence.limitations], "format": "deveco", "evolution": evolution}
-    core._composition_history(data, load, materialized)
+    # Native history checks its aggregate budget only after calling its loader.
+    # Filter overbudget captures first so neither that loader nor _components
+    # ever allocates their normalized projections, even when not selected.
+    eligible = [point for point in evolution if by_id[point["id"]]["derived_analysis_coverage"]["complete"]]
+    history = {"evolution": eligible}
+    core._composition_history(history, load, [detail for detail in materialized
+                                              if detail["derived_analysis_coverage"]["complete"]])
+    for point in evolution:
+        point.setdefault("composition", None)
+    coverage = history["composition_history"]
+    coverage.update(total_requests=len(evolution), complete=coverage["computed_requests"] == len(evolution))
+    if len(eligible) != len(evolution):
+        coverage["limitations"].append(_PROJECTION_LIMIT)
+    data["composition_history"] = coverage
     return data
