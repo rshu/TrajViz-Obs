@@ -149,6 +149,34 @@ def test_only_native_spawn_and_parent_agreement_authorize_children(tmp_path, key
     assert any("no confirmed native subagent spawn" in row for row in run.warnings)
 
 
+def test_normalization_excludes_user_spawns_conflicting_targets_and_fork_aliases():
+    def conflicted(child, other):
+        part = task(child)
+        part["state"]["metadata"]["sessionID"] = other
+        return part
+
+    confirmed = task("child")
+    confirmed["tool"] = "Agent"
+    forked_from = native("from", parent="root")
+    forked_from["session"]["forkedFrom"] = {}
+    forked_from_id = native("from-id", parent="root")
+    forked_from_id["session"]["forkedFromID"] = "root"
+    payload = native(
+        messages=[
+            message("user", role="user", parts=[task("user-only")]),
+            message(parts=[conflicted("child", "ambiguous"), conflicted("invalid-alias", None),
+                           task("from"), task("from-id"), confirmed]),
+        ],
+        children=[native("child", parent="root"), native("ambiguous", parent="root"),
+                  native("invalid-alias", parent="root"), native("user-only", parent="root"),
+                  forked_from, forked_from_id],
+    )
+    result = normalize(payload)
+    assert [row["info"]["id"] for row in result["session_manifest"]] == ["root", "child"]
+    assert {row["info"]["sessionID"] for row in result["messages"]} == {"root", "child"}
+    assert result[NATIVE_KEY] == payload
+
+
 @pytest.mark.parametrize("mutation", [
     lambda p: p.update(schema_version=2),
     lambda p: p.update(schema_version=True),

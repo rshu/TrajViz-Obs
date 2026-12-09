@@ -121,6 +121,8 @@ A missing or ambiguous baseline makes the comparison unavailable; it does not me
 
 **Trace navigation** shows the agent call path, the trace step number, and the current position within that agent. **Step into** follows a recorded delegation. Choose a child agent first when the step has several calls. **Step over** stays within the current agent. **Step out** returns to the recorded parent step and highlights the calling tool.
 
+The **Agent** picker opens the first recorded assistant step of any captured agent. Each agent has its own step list. If an agent has several possible callers and you opened it directly, choose a recorded caller before using **Step out**.
+
 Step controls keep the navigator in view. **Inspect step** moves to the selected step’s details. The detail pane has a **Back to trace navigation** button. **Captured request** opens the verified request in Prompt Evolution, and **Mark step** saves a return point in the current trace.
 
 ### Read the evolution chart

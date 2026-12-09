@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from trajviz_obs import workflow_navigation_model
 from trajviz_obs.compat import load_run
 from trajviz_obs.workflow_navigation_model import workflow_navigation_data
@@ -100,6 +102,22 @@ def test_native_step_identity_survives_inserted_records(tmp_path):
     assert initial["steps"][0]["id"] == updated["steps"][1]["id"]
 
 
+def test_native_user_cards_retain_their_agent_context(tmp_path):
+    child = _session("child", [
+        _message("child", "child-user", 20, role="user"),
+        _message("child", "child-answer", 30),
+    ], parent="root")
+    source = _session("root", [
+        _message("root", "root-user", 1, role="user"),
+        _message("root", "launch", 10, _call("spawn", "child")),
+    ], children=[child])
+    run = _load(tmp_path, source)
+    data = workflow_navigation_data(run)
+    assert data["user_steps"] == {step["index"]: step["session_id"] for step in run.steps if step["role"] == "user"}
+    assert set(data["user_steps"].values()) == {"root", "child"}
+    assert not data["steps"].keys() & data["user_steps"].keys()
+
+
 def test_unrecognized_sources_have_no_navigation_model():
     assert workflow_navigation_data(SimpleNamespace(raw={}, steps=[])) is None
 
@@ -113,12 +131,13 @@ def test_navigation_respects_the_native_workflow_step_limit(tmp_path, monkeypatc
     assert data["steps"][0]["children"][0]["status"] == "unavailable"
 
 
-def test_explicit_conflicting_target_prevents_unique_automatic_caller(tmp_path):
+@pytest.mark.parametrize("other_target", ["unseen", None, ""])
+def test_explicit_conflicting_target_prevents_unique_automatic_caller(tmp_path, other_target):
     child_a = _session("a", [_message("a", "work", 30)], parent="root")
     child_b = _session("b", [_message("b", "work", 31)], parent="root")
     native = _session("root", [
         _message("root", "first", 10, _call("open-a", "a"), _call("open-b", "b")),
-        _message("root", "later", 20, _call("disputed", "a", sessionID="unseen"), _call("anonymous", "")),
+        _message("root", "later", 20, _call("disputed", "a", sessionID=other_target), _call("anonymous", "")),
     ], children=[child_a, child_b])
     data = workflow_navigation_data(_load(tmp_path, native))
     assert data["sessions"]["a"]["callers"] == [{"step": 0, "call": "open-a"}]

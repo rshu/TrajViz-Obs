@@ -16,6 +16,7 @@ export type NativeSource = {
 const MAX_BYTES = 32 * 1024 * 1024
 const MAX_SESSIONS = 64
 const MAX_MESSAGES = 200_000
+const SPAWN_TOOLS = new Set(['task', 'subagent', 'agent'])
 const encoder = new TextEncoder()
 export const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -46,13 +47,16 @@ function messages(value: unknown, sessionID: string): NativeMessage[] {
 
 function childReferences(rows: NativeMessage[]): string[] {
   const refs = new Set<string>()
-  for (const row of rows) for (const part of row.parts) {
-    if (part.type !== 'tool' || !['task', 'subagent'].includes(String(part.tool))) continue
-    const metadata = record(record(part.state).metadata)
-    const lower = metadata.sessionId, upper = metadata.sessionID
-    if (lower !== undefined && upper !== undefined && lower !== upper) continue
-    const id = lower ?? upper
-    if (validID(id)) refs.add(id)
+  for (const row of rows) {
+    if (row.info.role !== 'assistant') continue
+    for (const part of row.parts) {
+      if (part.type !== 'tool' || typeof part.tool !== 'string' || !SPAWN_TOOLS.has(part.tool.toLowerCase())) continue
+      const metadata = record(record(part.state).metadata)
+      const lower = metadata.sessionId, upper = metadata.sessionID
+      if (lower !== undefined && upper !== undefined && lower !== upper) continue
+      const id = lower ?? upper
+      if (validID(id)) refs.add(id)
+    }
   }
   return [...refs]
 }

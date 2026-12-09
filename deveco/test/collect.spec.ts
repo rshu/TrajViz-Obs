@@ -44,6 +44,22 @@ describe('DevEco legacy native history', () => {
     expect(h.calls.some(call => call.options.path.id === 'not-a-child')).toBe(false)
   })
 
+  test('recognizes spawn aliases on assistant messages and ignores conflicting targets', async () => {
+    const conflicting = task('child', 'sessionId', 'Agent')
+    conflicting.state.metadata.sessionID = 'ambiguous'
+    const user = row('root', 'user', [task('user-only')])
+    user.info.role = 'user'
+    const h = reader({ root: info('root'), child: info('child', 'root'), nested: info('nested', 'child') }, {
+      root: [user, row('root', 'conflict', [conflicting]), row('root', 'spawn', [task('child', 'sessionId', 'Agent')])],
+      child: [row('child', 'spawn-nested', [task('nested', 'sessionID', 'SubAgent')])],
+      nested: [row('nested', 'work')],
+    })
+    const captured = await captureSession(h.client, 'root', '/demo')
+    expect(captured.children.map(child => child.session.id)).toEqual(['child'])
+    expect(captured.children[0]!.children.map(child => child.session.id)).toEqual(['nested'])
+    expect(h.calls.filter(call => call.method === 'get').map(call => call.options.path.id)).toEqual(['root', 'child', 'nested'])
+  })
+
   test('does not silently replace missing child history or SDK errors with an empty session', async () => {
     const h = reader({ root: info('root'), child: info('child', 'root') }, { root: [row('root', 'spawn', [task('child')])] })
     await expect(captureSession(h.client, 'root', '/demo')).rejects.toThrow('message read failed')

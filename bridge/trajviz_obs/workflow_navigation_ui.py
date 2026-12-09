@@ -116,6 +116,7 @@ NAVIGATION_JS = r"""(root) => {
     mark: ["Mark step", "标记步骤"],
     clear: ["Clear mark", "清除标记"],
     marked: ["Go to mark", "跳转到标记"],
+    chooseAgent: ["Agent", "智能体"],
     chooseStep: ["Select a step", "选择步骤"],
     chooseChild: ["Child agent", "子智能体"],
     chooseCaller: ["Recorded caller", "已记录的调用方"],
@@ -143,6 +144,7 @@ NAVIGATION_JS = r"""(root) => {
       "Choose an assistant step to use trace navigation",
       "请选择一个智能体步骤以使用轨迹导航"
     ],
+    noAssistantSteps: ["This agent has no recorded assistant steps.", "此智能体没有已记录的助手步骤。"],
     step: ["Step", "步骤"],
     position: ["{current} of {total} in this agent", "本智能体第 {current} / {total} 步"]
   };
@@ -170,7 +172,7 @@ NAVIGATION_JS = r"""(root) => {
   let queued = false;
 
   const current = () => trace?.steps[index];
-  const sessionLabel = session => {
+  const baseSessionLabel = session => {
     if (session === trace.root) return local("main");
     const label = trace.sessions[session].label;
     return label && label !== session ? label : local("subagent");
@@ -326,9 +328,22 @@ NAVIGATION_JS = r"""(root) => {
     if (!panel || !current()) return;
     const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.control : undefined;
     const step = current();
-    const session = trace.sessions[step.session];
+    const sessionId = nativeOnly === null ? step.session : trace.user_steps?.[nativeOnly];
+    const session = trace.sessions[sessionId ?? trace.root];
     const steps = session.steps;
     const position = steps.indexOf(index);
+    const agents = Object.entries(trace.sessions)
+      .filter(([id, frame]) => id !== trace.root && frame.steps.length)
+      .sort((left, right) => left[1].steps[0] - right[1].steps[0]);
+    agents.unshift([trace.root, trace.sessions[trace.root]]);
+    const agentNames = new Map(agents.map(([id]) => [id, baseSessionLabel(id)]));
+    const nameCounts = new Map();
+    for (const name of agentNames.values()) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    const sessionLabel = id => {
+      const name = agentNames.get(id) ?? baseSessionLabel(id);
+      return id !== trace.root && agentNames.has(id) && nameCounts.get(name) > 1
+        ? name + " · " + stepNumber(trace.sessions[id].steps[0]) : name;
+    };
     const content = panel.querySelector(".obs-trace-content");
     const pathControl = panel.querySelector(".obs-trace-path");
     const status = panel.querySelector(".obs-trace-status");
@@ -336,7 +351,7 @@ NAVIGATION_JS = r"""(root) => {
     heading.textContent = local("title");
     panel.setAttribute("aria-label", local("title"));
     pathControl.setAttribute("aria-label", local("callPath"));
-    pathControl.hidden = nativeOnly !== null;
+    pathControl.hidden = !sessionId;
     const location = nativeOnly === null
       ? stepNumber(index) + " · " + local("position")
         .replace("{current}", String(position + 1)).replace("{total}", String(steps.length))
@@ -386,40 +401,54 @@ NAVIGATION_JS = r"""(root) => {
         ?? panel.querySelector('[data-control="chooseStep"]:not(:disabled)');
       nextFocus?.focus({preventScroll: true});
     };
-
-    if (nativeOnly !== null) {
-      const rootChoices = trace.sessions[trace.root].steps.map(value => ({value, label: stepLabel(value)}));
-      pathControl.replaceChildren();
-      content.replaceChildren(
-        element("p", local("chooseAssistantStep"), "obs-trace-muted obs-trace-notice"),
-        picker("chooseStep", rootChoices, "", value => {
+    const targets = element("div", "", "obs-trace-targets");
+    if (agents.length > 1) {
+      const choices = agents.map(([id, frame]) => ({value: frame.steps[0], label: sessionLabel(id)}));
+      targets.append(picker("chooseAgent", choices,
+        sessionId && steps.length ? String(steps[0]) : "", value => {
           if (value) openStep(Number(value), []);
-        })
-      );
-      commitRender();
-      return;
+        }, nativeOnly !== null && (!sessionId || !steps.length)));
     }
 
+    const currentPath = !sessionId || sessionId === step.session ? path : knownPath(sessionId);
     const separator = text => {
       const item = element("span", text, "obs-trace-muted");
       item.setAttribute("aria-hidden", "true");
       return item;
     };
     const breadcrumbs = [];
-    const top = path.length ? trace.steps[indexById.get(path[0].step)].session : step.session;
-    if (top !== trace.root) {
-      breadcrumbs.push(button(local("main"), () => openStep(trace.sessions[trace.root].steps[0], []),
-        jumpAvailable, "path-root"), separator("…"));
+    if (sessionId) {
+      const top = currentPath.length ? trace.steps[indexById.get(currentPath[0].step)].session : sessionId;
+      if (top !== trace.root) {
+        breadcrumbs.push(button(local("main"), () => openStep(trace.sessions[trace.root].steps[0], []),
+          jumpAvailable, "path-root"), separator("…"));
+      }
+      currentPath.forEach((edge, offset) => {
+        const caller = indexById.get(edge.step);
+        breadcrumbs.push(button(sessionLabel(trace.steps[caller].session),
+          () => openStep(caller, currentPath.slice(0, offset), undefined, edge.call), jumpAvailable, "path-" + offset),
+        separator("›"));
+      });
+      const pathEnd = element("span", sessionLabel(sessionId), "obs-trace-current");
+      pathEnd.setAttribute("aria-current", "location");
+      breadcrumbs.push(pathEnd);
     }
-    path.forEach((edge, offset) => {
-      const caller = indexById.get(edge.step);
-      breadcrumbs.push(button(sessionLabel(trace.steps[caller].session),
-        () => openStep(caller, path.slice(0, offset), undefined, edge.call), jumpAvailable, "path-" + offset),
-      separator("›"));
-    });
-    const pathEnd = element("span", sessionLabel(step.session), "obs-trace-current");
-    pathEnd.setAttribute("aria-current", "location");
-    pathControl.replaceChildren(...breadcrumbs, pathEnd);
+    pathControl.replaceChildren(...breadcrumbs);
+
+    if (nativeOnly !== null) {
+      if (steps.length) {
+        targets.append(picker("chooseStep", steps.map(value => ({value, label: stepLabel(value)})), "", value => {
+          if (value) openStep(Number(value), currentPath);
+        }));
+      }
+      content.replaceChildren(
+        element("p", local(steps.length ? "chooseAssistantStep" : "noAssistantSteps"),
+          "obs-trace-muted obs-trace-notice"),
+        targets
+      );
+      commitRender();
+      return;
+    }
 
     const children = step.children;
     const selectedChild = children.length === 1 ? children[0] : children[Number(childChoice) - 1];
@@ -469,7 +498,6 @@ NAVIGATION_JS = r"""(root) => {
       jumpAvailable && hasMark, "marked"));
     toolbar.append(stepping, inspection, bookmarks);
 
-    const targets = element("div", "", "obs-trace-targets");
     targets.append(picker("chooseStep", steps.map(value => ({value, label: stepLabel(value)})),
       String(index), value => openStep(Number(value)), false));
     if (children.length > 1) {
@@ -577,8 +605,14 @@ NAVIGATION_JS = r"""(root) => {
     const priorSelection = oldHash !== null && (oldHash === oldIndex || saved?.step === oldId);
     const staleLocation = saved?.root && saved.root !== trace.root;
     const newTrace = Boolean(staleLocation || (oldRoot && (!sameRun || !Number.isInteger(retained))));
-    if (browser.tvActiveMainTab?.() === "Workflow"
-        && (priorSelection || (newTrace && oldHash !== null) || Number.isInteger(initial))) {
+    const workflowActive = browser.tvActiveMainTab?.() === "Workflow";
+    if (workflowActive && !newTrace && Number.isInteger(initial) && trace.user_steps?.[initial]) {
+      if (root.querySelector("#wf-card-" + initial + ".wf-active")) {
+        synchronize(initial, saved);
+      } else {
+        browser.tvGotoWorkflowStep?.(initial, {restore: true});
+      }
+    } else if (workflowActive && (priorSelection || (newTrace && oldHash !== null) || Number.isInteger(initial))) {
       const active = root.querySelector("#wf-card-" + index + ".wf-active");
       const clearedDetail = root.querySelector("#wf-detail-content [data-wf-detail-placeholder]");
       if (newTrace || oldHash !== index || !active || clearedDetail) {
