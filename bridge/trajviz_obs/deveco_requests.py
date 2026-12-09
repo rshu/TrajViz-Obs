@@ -366,6 +366,22 @@ def _mapping(meta: dict, native: dict, indexed: dict, traces: dict) -> tuple[dic
     return {"status": "verified", "basis": basis, "reason": "native_session_and_message_id"}, step, aid
 
 
+def verified_workflow_requests(raw: dict, steps: list[dict], evidence: RequestEvidence) -> dict[int, list[str]]:
+    """Return only request identities whose assistant-step ownership is verified."""
+    _, native, indexed, binding = _native(raw, steps)
+    if evidence._binding != binding:
+        raise RequestCaptureError("request_source_binding_changed")
+    records = [entry["metadata"] for entry in evidence._records]
+    if all(_timestamp(record.get("observed_at")) is not None for record in records):
+        records.sort(key=lambda record: (_timestamp(record["observed_at"]), record["request_id"]))
+    links: dict[int, list[str]] = {}
+    for record in records:
+        mapping, step, _ = _mapping(record, native, indexed, evidence._traces)
+        if mapping["status"] == "verified" and step is not None:
+            links.setdefault(step["index"], []).append(record["request_id"])
+    return links
+
+
 def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, traces: dict) -> dict:
     meta, body = entry["metadata"], entry["json"]
     mapping, step, aid = _mapping(meta, native, indexed, traces)

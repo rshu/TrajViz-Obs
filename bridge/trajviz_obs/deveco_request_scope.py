@@ -67,3 +67,14 @@ def captured_view(run: Trajectory, view_id: str, **options) -> View | None:
     spec = VIEW_CATALOG[view_id]
     return View(id=view_id, title=spec["title"], kind=spec["kind"],
                 description=spec["description"], data=data)
+
+
+def workflow_request_links(run: Trajectory) -> dict[int, list[str]]:
+    """Resolve links using the same private capability as Prompt Evolution."""
+    scope = _SCOPES.get(run)
+    if scope is None:
+        return {}
+    from .deveco_requests import load_request_evidence, verified_workflow_requests
+
+    evidence = load_request_evidence(scope.root, native_raw=run.raw, steps=run.steps)
+    return verified_workflow_requests(run.raw, run.steps, evidence)
