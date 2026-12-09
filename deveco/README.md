@@ -111,9 +111,17 @@ Each entry shows its JSON pointer in `request_body`, its recorded order, a conte
 
 Open **Changes** to inspect additions, removals, updates, retained content and position changes against the labeled baseline. Expand a changed component for its exact before/after values and text diff. Unchanged content stays collapsed. Matching uses stable component identities where available and unambiguous content alignment; a new message is an addition, even if it discusses an earlier file. Ambiguous replacements remain additions/removals. A shifted array index alone does not mean the content changed.
 
+Choose **Summarize changes** for a comparison between consecutive assistant steps in the same agent session. The analysis identifies the key change, explains its possible effect on the next decision, and suggests a specific verification. It uses bounded, credential-redacted excerpts of the changed prompt modules and tool titles and statuses from the later step. The model configured in **Settings** replies in the dashboard language. A comparison needs a complete captured request at each step and an identified baseline attempt.
+
 Inventory materialization is capped at 4,096 components. The HTML lists at most 600 entries and bounds text previews; the complete raw request remains in Evidence JSON. An incomplete inventory is labeled and never used to infer additions or removals.
 
 A missing or ambiguous baseline makes the comparison unavailable; it does not mean the previous prompt was empty. Request attempts remain separate, and a native-order comparison does not prove request-parent lineage or what influenced the model. The JSON view exposes the same inventory and comparison in `selected_request.component_inventory` and `selected_request.component_delta`.
+
+### Follow an agent call in Workflow
+
+**Trace navigation** shows the agent call path, the trace step number, and the current position within that agent. **Step into** follows a recorded delegation. Choose a child agent first when the step has several calls. **Step over** stays within the current agent. **Step out** returns to the recorded parent step and highlights the calling tool.
+
+Step controls keep the navigator in view. **Inspect step** moves to the selected step’s details. The detail pane has a **Back to trace navigation** button. **Captured request** opens the verified request in Prompt Evolution, and **Mark step** saves a return point in the current trace.
 
 ### Read the evolution chart
 
@@ -149,7 +157,7 @@ After a response, invoke `obs` with `command: "dashboard"` and open **Captured c
 
 The verified legacy hooks expose separate observations of system sections, message history, generation parameters, user messages, and compaction inputs. They do **not** expose the final provider request body. Observations stay in separate lanes without guessed request links; a hook without a trustworthy session identity is skipped. All current DevEco stages are independent `component.*` observations, shown as `comparison_status: unlinked_component`: automatic deltas and request-level comparisons are unavailable. Timeline, composition, and content inspection remain available. Later hooks or provider lowering may change inputs after an observation. Composition sizes are serialized bytes, not token measurements.
 
-Prompt capture does not edit, replay, or analyze prompts with a model. It uses the same private writer and evidence limits described in [PROMPT_CAPTURE.md](../PROMPT_CAPTURE.md). Capture currently requires POSIX filesystem controls; Windows capture fails closed. These component sidecars are excluded from trajectory exports and usage telemetry and do not populate the built-in **Prompt Evolution** tab. Complete HTTP request capture above is a separate opt-in path that does populate that tab. Ordinary exports can retain native prompt evidence already present in the host trajectory.
+These passive component observations use the private writer and evidence limits described in [PROMPT_CAPTURE.md](../PROMPT_CAPTURE.md). Capture currently requires POSIX filesystem controls; Windows capture fails closed. These component sidecars are excluded from trajectory exports and usage telemetry and do not populate the built-in **Prompt Evolution** tab. Complete HTTP request capture above is a separate opt-in path that does populate that tab. Ordinary exports can retain native prompt evidence already present in the host trajectory.
 
 ## Update, remove, or troubleshoot
 

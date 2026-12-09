@@ -473,9 +473,11 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     _scope_overview_issues(app)
     _scope_gantt_hover(app)
     from .deveco_request_ui import install as install_deveco_request_ui
+    from .prompt_diff_summary_ui import mount_prompt_diff_summary, render_summary_control
     from .workflow_navigation import mount_workflow_navigation
 
-    install_deveco_request_ui(app)
+    install_deveco_request_ui(app, summary_control=render_summary_control)
+    mount_prompt_diff_summary(app)
     mount_workflow_navigation(app)
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
@@ -650,21 +652,51 @@ def _set_dark_theme(app: gr.Blocks) -> None:
 
 
 def _repair_workflow_jump(app: gr.Blocks) -> None:
-    """Let the native jump reset a search or filters that hid the target."""
+    """Keep native selection and history while supporting navigator-specific scrolling."""
     callback = next((entry for entry in app.fns.values() if "window.tvGotoWorkflowStep = function" in (entry.js or "")), None)
     if callback is None:
         raise BridgeError("dashboard_incompatible", "TrajViz's Workflow navigation script changed.")
     before = """&& document.querySelector('.wf-card')
                                     && elapsed > 400)"""
     reset = "if (reset) reset.click();"
-    if callback.js.count(before) != 1 or callback.js.count(reset) != 1:
-        raise BridgeError("dashboard_incompatible", "TrajViz's Workflow jump filter reset changed.")
-    callback.js = callback.js.replace(before, """&& document.getElementById('wf-filter-bar')
-                                    && elapsed > 400)""").replace(reset, """if (reset) {
+    scroll = "card.scrollIntoView({behavior: 'smooth', block: 'center'});"
+    flash = "if (!flash) return;"
+    jump = "flash: !restore,\n                                    pushHistory: false,"
+    replacements = {
+        before: """&& document.getElementById('wf-filter-bar')
+                                    && elapsed > 400)""",
+        reset: """if (reset) {
                                     const search = document.querySelector('.wf-toolbar-search textarea, .wf-toolbar-search input');
                                     if (search?.value) window.tvSetGradioText('.wf-toolbar-search', '');
                                     reset.click();
-                                }""")
+                                }""",
+        jump: jump + "\n                                    navigatorAction: opts.navigatorAction,",
+        scroll: """if (opts.navigatorAction === 'step') {
+                            const list = card.closest('.wf-scroll');
+                            if (list && list.scrollHeight > list.clientHeight) {
+                                const row = card.getBoundingClientRect();
+                                const viewport = list.getBoundingClientRect();
+                                const offset = row.top < viewport.top ? row.top - viewport.top
+                                    : Math.max(0, row.bottom - viewport.bottom);
+                                list.scrollTop += offset;
+                            }
+                        } else if (opts.navigatorAction !== 'inspect') {
+                            card.scrollIntoView({behavior: 'smooth', block: 'center'});
+                        }""",
+        flash: """if (opts.navigatorAction === 'inspect') {
+                            const detail = document.querySelector('#wf-detail-content .dp-header');
+                            if (detail) {
+                                detail.setAttribute('tabindex', '-1');
+                                detail.focus({preventScroll: true});
+                                detail.scrollIntoView({block: 'start'});
+                            }
+                        }
+                        if (!flash) return;""",
+    }
+    if any(callback.js.count(previous) != 1 for previous in replacements):
+        raise BridgeError("dashboard_incompatible", "TrajViz's Workflow jump controls changed.")
+    for previous, updated in replacements.items():
+        callback.js = callback.js.replace(previous, updated)
 
 
 def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.Blocks:
@@ -727,6 +759,10 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             gr.HTML(_GUIDE[kind], elem_classes=["obs-guide-block"], scale=1)
         app.render()
         page.load(fn=None, js=_JS.replace(_LIGHT, _DARK) if dark else _JS)
+        if getattr(app, "_obs_prompt_diff_summary", False):
+            from .prompt_diff_summary_ui import SUMMARY_JS
+
+            page.load(fn=None, js=SUMMARY_JS)
         if getattr(app, "_obs_workflow_navigation", False):
             from .workflow_navigation import mount_navigation_script
 
