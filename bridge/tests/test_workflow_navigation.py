@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-from html import unescape
+from html.parser import HTMLParser
 
 import gradio as gr
 import pytest
@@ -44,7 +44,17 @@ def test_workflow_links_only_verified_requests_to_steps(tmp_path):
     update = _render_navigation(run)
     assert update["visible"] is True
     markup = update["value"]
-    data = json.loads(unescape(markup.split(">", 1)[1].split("</template>", 1)[0]))
+
+    class Template(HTMLParser):
+        payload = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "template":
+                self.payload = dict(attrs).get("data-obs-trace")
+
+    template = Template()
+    template.feed(markup)
+    data = json.loads(template.payload)
     assert data["steps"]["1"]["requests"] == [
         first["request_id"], second["request_id"],
     ]
