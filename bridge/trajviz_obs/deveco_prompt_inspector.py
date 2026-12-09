@@ -160,6 +160,10 @@ def _meta(component: dict) -> str:
 
 def _coverage_note(detail: dict) -> str:
     coverage = _mapping(detail.get("component_inventory_coverage"))
+    if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
+        return ('<p class="dpi-warning">' + _p(
+            "Component analysis is unavailable because the captured JSON exceeds the analysis budget. This is not an empty prompt. The complete request_body, serialized_body and body SHA-256 remain available in Evidence JSON; JSON pointers still locate values within request_body. No component counts or step-to-step changes are inferred.",
+            "捕获的 JSON 超出分析预算，组件分析不可用。这不表示提示词为空。完整的 request_body、serialized_body 和请求体 SHA-256 仍保留在 Evidence JSON 中；仍可通过 JSON Pointer 定位 request_body 中的值。不推断组件数量或步骤间变化。") + '</p>')
     if coverage.get("complete") is not False:
         return ""
     return ('<p class="dpi-warning">' + _p(
@@ -202,6 +206,9 @@ def _baseline(detail: dict, delta: dict) -> str:
 
 def render_inventory(detail: dict) -> str:
     """All current components, grouped by actual request membership and path."""
+    if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
+        return (_CSS + '<div class="obs-prompt-inspector" data-obs-prompt-inventory="true"><h3>'
+                + _p("Components in this request", "此请求中的组件") + '</h3>' + _coverage_note(detail) + '</div>')
     components, delta = _rows(detail), _mapping(detail.get("component_delta"))
     lookup = {str(_mapping(row.get("after")).get("id")): row for row in _delta_rows(detail) if row.get("after") is not None}
     budget = _Budget()
@@ -256,6 +263,9 @@ def _diff(before: dict | None, after: dict | None, budget: _Budget) -> str:
 
 def render_changes(detail: dict) -> str:
     """A delta index with exact-value diffs; unchanged content stays collapsed."""
+    if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
+        return (_CSS + '<div class="obs-prompt-inspector" data-obs-prompt-delta="true"><h3>'
+                + _p("What changed in this prompt?", "这次提示词改变了什么？") + '</h3>' + _coverage_note(detail) + '</div>')
     delta = _mapping(detail.get("component_delta"))
     rows, counts = _delta_rows(detail), _mapping(delta.get("counts"))
     parts = [_CSS, '<div class="obs-prompt-inspector" data-obs-prompt-delta="true"><h3>',

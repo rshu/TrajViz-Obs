@@ -81,7 +81,14 @@ def _presenters(core):
         def quality_note(self, detail):
             return _provenance(detail) if _body(detail) else core.prompt_composition.quality_note(detail)
 
-    summary = _clone_native_function(core._summary, {"prompt_composition": Composition()})
+    native_summary = _clone_native_function(core._summary, {"prompt_composition": Composition()})
+
+    def summary(detail, run):
+        if _body(detail) and (detail.get("derived_analysis_coverage") or {}).get("complete") is False:
+            return (_provenance(detail) + "<div class='pc-note' role='status'>" + p(
+                "Prompt composition is unavailable: the captured JSON exceeds the analysis budget. This is not an empty prompt. Inspect the complete request_body and serialized_body in Evidence JSON.",
+                "提示词组成不可用：捕获的 JSON 超出分析预算。这不表示提示词为空。完整的 request_body 与 serialized_body 仍可在 Evidence JSON 中查看。") + "</div>")
+        return native_summary(detail, run)
 
     def changes(detail):
         if not _body(detail):
