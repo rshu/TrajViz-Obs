@@ -652,7 +652,10 @@ def test_serves_until_stdin_closes(kind, explicit_port, fixture_session, tmp_pat
 def test_managed_process_survives_closed_stdin_and_stops_on_sigterm(kind, fixture_session, tmp_path):
     """Claude Code's $.process.spawn does not supply stdin; the URL must remain usable after startup."""
     launcher = Path(__file__).resolve().parents[1] / "trajviz_obs_cli.py"
-    argv = [sys.executable, "-I", str(launcher), *_argv(kind, fixture_session, tmp_path)]
+    # Keep parallel checkouts away from Gradio's shared default-port range:
+    # another dashboard could otherwise reuse this process's port after exit.
+    argv = [sys.executable, "-I", str(launcher), *_argv(kind, fixture_session, tmp_path),
+            "--port", str(_free_port())]
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True)
     first: queue.Queue[str] = queue.Queue()
