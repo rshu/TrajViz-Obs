@@ -33,6 +33,7 @@ _PRIVATE_FIELDS = {
     "sha256", "bodysha256", "filepath", "repositorypath", "workspacepath", "workdir", "cwd",
     "imageurl", "inputaudio", "imagedata", "audiodata", "filedata", "b64json",
     "reasoningcontent", "reasoningdetails", "thinking", "thinkingcontent",
+    "encryptedcontent", "encryptedreasoning", "signature", "signaturedelta", "reasoningsignature",
 }
 _CREDENTIAL_SUFFIXES = (
     "apikey", "accesskey", "privatekey", "secretkey", "secret", "secrets",
@@ -47,6 +48,7 @@ _UUID = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
 _NATIVE_ID = re.compile(r"\b(?:ses|msg|prt|req)_[A-Za-z0-9]{12,}\b")
 _EMBEDDED_ARGUMENTS = {"arguments", "functionarguments"}
 _MEDIA_TYPES = {"base64", "image", "image_url", "input_image", "input_audio", "audio", "input_file", "file"}
+_REASONING_TYPES = {"reasoning", "reasoning_text", "thinking", "redacted_thinking"}
 _TOOLS = {
     "bash", "read", "write", "grep", "glob", "list", "task", "todowrite", "edit",
     "multiedit", "apply_patch", "experiment_read", "experiment_edit", "experiment_check",
@@ -75,7 +77,10 @@ def _project(value, *, depth: int = 0, embedded_arguments: bool = False) -> tupl
         return "[nested values omitted]", True
     if isinstance(value, dict):
         kind = value.get("type")
-        if isinstance(kind, str) and kind in _MEDIA_TYPES:
+        kind = kind.strip().lower() if isinstance(kind, str) else None
+        if kind in _REASONING_TYPES:
+            return "[reasoning omitted]", True
+        if kind in _MEDIA_TYPES:
             return "[attachment omitted]", True
         output = {}
         limited = len(value) > _MAX_VALUE_MEMBERS
@@ -97,7 +102,9 @@ def _project(value, *, depth: int = 0, embedded_arguments: bool = False) -> tupl
         limited = len(value) > _MAX_VALUE_MEMBERS or any(hidden for _, hidden in members)
         return [item for item, _ in members], limited
     if isinstance(value, str):
-        if len(value) <= _MAX_EMBEDDED_JSON_CHARS and value.lstrip().startswith(("{", "[")):
+        if value.lstrip().startswith(("{", "[")):
+            if len(value) > _MAX_EMBEDDED_JSON_CHARS:
+                return "[oversized structured text omitted]", True
             try:
                 nested = json.loads(value)
             except (ValueError, RecursionError):

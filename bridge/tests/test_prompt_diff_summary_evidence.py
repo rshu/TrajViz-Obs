@@ -166,3 +166,58 @@ def test_insight_evidence_prioritizes_user_and_tool_signals_with_exact_reported_
     focus = packet["analysis_focus"]
     assert (focus["role"], focus["status"]) == ("user", "added")
     assert focus["excerpt"].endswith("Pause after the deadline must finish the timer.")
+
+
+@pytest.mark.parametrize("kind", ["reasoning", "reasoning_text", "thinking", "redacted_thinking", " ReAsOnInG "])
+def test_typed_reasoning_and_opaque_metadata_stay_local_with_visible_text_retained(kind):
+    after = {"messages": [{"role": "assistant", "content": [
+        {"type": kind, "text": "PRIVATE_TYPED_REASONING", "thinking": "PRIVATE_THINKING",
+         "signature": "PRIVATE_REASONING_SIGNATURE", "encrypted_content": "PRIVATE_REASONING_CIPHERTEXT"},
+        {"type": "text", "text": "Visible decision for the user"},
+    ]}]}
+    original = json.dumps(after, sort_keys=True)
+    packet = _summary({}, after)
+    wire = _wire(packet)
+    assert b"PRIVATE_" not in wire
+    assert b"Visible decision for the user" in wire
+    assert b"[reasoning omitted]" in wire
+    assert packet["excerpts_limited"]
+    assert json.dumps(after, sort_keys=True) == original
+
+
+def test_nested_and_embedded_reasoning_values_are_omitted_without_hiding_generation_settings():
+    after = {"messages": [{"role": "tool", "content": json.dumps({
+        "result": {"blocks": [{"type": "reasoning", "summary": [
+            {"type": "summary_text", "text": "PRIVATE_REASONING_SUMMARY"}],
+            "encrypted_content": "PRIVATE_REASONING_CIPHERTEXT"}]},
+        "visible": "A bounded public tool result",
+        "signature": "PRIVATE_SIGNATURE",
+    })}], "reasoning": {"effort": "high"}}
+    packet = _summary({}, after)
+    wire = _wire(packet)
+    assert b"PRIVATE_" not in wire
+    assert b"A bounded public tool result" in wire
+    settings = next(row for row in packet["changes"] if row.get("setting") == "reasoning")
+    assert '"effort": "high"' in settings["after_excerpt"]
+    assert packet["excerpts_limited"]
+
+
+@pytest.mark.parametrize("kind", [None, 7, [], {}, True])
+def test_malformed_block_types_cannot_bypass_opaque_reasoning_metadata_omission(kind):
+    after = {"messages": [{"role": "assistant", "content": [{
+        "type": kind, "text": "Visible text",
+        "signature": {"value": "PRIVATE_SIGNATURE"},
+        "encrypted_content": ["PRIVATE_CIPHERTEXT"],
+    }]}]}
+    packet = _summary({}, after)
+    assert b"PRIVATE_" not in _wire(packet)
+    assert b"Visible text" in _wire(packet)
+    assert packet["excerpts_limited"]
+
+
+def test_oversized_embedded_json_does_not_fall_through_to_unprojected_reasoning():
+    structured = json.dumps({"text": "PRIVATE_REASONING_PREFIX" + "x" * 65_000, "type": "reasoning"})
+    packet = _summary({}, {"messages": [{"role": "tool", "content": structured}]})
+    assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
+    assert b"[oversized structured text omitted]" in _wire(packet)
+    assert packet["excerpts_limited"]
