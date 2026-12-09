@@ -32,8 +32,8 @@ _PRIVATE_FIELDS = {
     "id", "messageid", "toolcallid", "callid", "invocationid", "userid", "traceid", "spanid",
     "sha256", "bodysha256", "filepath", "repositorypath", "workspacepath", "workdir", "cwd",
     "imageurl", "inputaudio", "imagedata", "audiodata", "filedata", "b64json",
-    "reasoningcontent", "reasoningdetails", "thinking", "thinkingcontent",
-    "encryptedcontent", "encryptedreasoning", "signature", "signaturedelta", "reasoningsignature",
+    "reasoning", "reasoningcontent", "reasoningdetails", "thinking", "thinkingcontent",
+    "encryptedcontent", "encryptedreasoning", "signature", "signaturedelta", "reasoningsignature", "thoughtsignature",
 }
 _CREDENTIAL_SUFFIXES = (
     "apikey", "accesskey", "privatekey", "secretkey", "secret", "secrets",
@@ -78,7 +78,7 @@ def _project(value, *, depth: int = 0, embedded_arguments: bool = False) -> tupl
     if isinstance(value, dict):
         kind = value.get("type")
         kind = kind.strip().lower() if isinstance(kind, str) else None
-        if kind in _REASONING_TYPES:
+        if value.get("thought") is True or kind in _REASONING_TYPES:
             return "[reasoning omitted]", True
         if kind in _MEDIA_TYPES:
             return "[attachment omitted]", True

@@ -229,3 +229,64 @@ def test_deep_embedded_json_does_not_fall_through_to_unprojected_reasoning():
     assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
     assert b"[nested structured text omitted]" in _wire(packet)
     assert packet["excerpts_limited"]
+
+
+@pytest.mark.parametrize("role", ["assistant", "tool", "function"])
+@pytest.mark.parametrize("embedded", [False, True])
+def test_structural_reasoning_and_google_thoughts_stay_local_across_message_nesting(role, embedded):
+    nested = {
+        "reasoning": "PRIVATE_REASONING_VALUE",
+        "content": [
+            {"thought": True, "text": "PRIVATE_THOUGHT_VALUE", "thoughtSignature": "PRIVATE_THOUGHT_SIGNATURE"},
+            {"text": "Visible sibling answer"},
+        ],
+        "tool_calls": [{"function": {"name": "inspect", "arguments": json.dumps({
+            "reasoning": "PRIVATE_ARGUMENT_REASONING", "public": "Visible function argument",
+            "part": {"thought": True, "text": "PRIVATE_ARGUMENT_THOUGHT"},
+            "thought_signature": "PRIVATE_ARGUMENT_SIGNATURE",
+        })}}],
+    }
+    content = json.dumps(nested) if embedded else nested
+    after = {"messages": [{"role": role, "content": content}],
+             "reasoning": {"effort": "high", "summary": "auto"}}
+    original = json.dumps(after, sort_keys=True)
+    packet = _summary({}, after)
+    wire = _wire(packet)
+    assert b"PRIVATE_" not in wire
+    assert b"Visible sibling answer" in wire and b"Visible function argument" in wire
+    settings = next(row for row in packet["changes"] if row.get("setting") == "reasoning")
+    assert '"effort": "high"' in settings["after_excerpt"]
+    assert '"summary": "auto"' in settings["after_excerpt"]
+    assert packet["excerpts_limited"]
+    assert json.dumps(after, sort_keys=True) == original
+
+
+@pytest.mark.parametrize("name", ["thoughtSignature", "thought_signature", "Thought-Signature"])
+def test_standalone_google_signature_is_omitted_without_discarding_visible_part(name):
+    after = {"messages": [{"role": "assistant", "content": [
+        {"text": "Visible answer without a thought marker", name: "PRIVATE_STANDALONE_SIGNATURE"},
+        {"functionCall": {"name": "inspect", "args": {"limit": 2}}, name: "PRIVATE_FUNCTION_SIGNATURE"},
+    ]}]}
+    packet = _summary({}, after)
+    wire = _wire(packet)
+    assert b"PRIVATE_" not in wire
+    assert b"Visible answer without a thought marker" in wire
+    assert b"functionCall" in wire and b"inspect" in wire
+    assert packet["excerpts_limited"]
+
+
+def test_standard_reasoning_content_wrappers_are_omitted_with_visible_answer_retained():
+    after = {"messages": [{"role": "assistant", "content": "Visible answer",
+        "reasoning": "PRIVATE_OPENROUTER_REASONING",
+        "reasoning_content": "PRIVATE_DEEPSEEK_REASONING",
+        "reasoning_details": [{"text": "PRIVATE_OPENROUTER_DETAILS"}],
+    }, {"role": "assistant", "content": [
+        {"reasoningContent": {"reasoningText": {"text": "PRIVATE_BEDROCK_REASONING",
+          "signature": "PRIVATE_BEDROCK_SIGNATURE"}, "redactedContent": "PRIVATE_BEDROCK_CIPHERTEXT"}},
+        {"text": "Visible Bedrock answer"},
+    ]}]}
+    packet = _summary({}, after)
+    wire = _wire(packet)
+    assert b"PRIVATE_" not in wire
+    assert b"Visible answer" in wire and b"Visible Bedrock answer" in wire
+    assert packet["excerpts_limited"]
