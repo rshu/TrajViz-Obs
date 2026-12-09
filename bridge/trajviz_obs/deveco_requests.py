@@ -323,6 +323,7 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
         return None, "processor_trace_pending"
     spans, identities = traces.get("spans", {}), traces.get("identities", {})
     visited = set()
+    ancestry = []
     for _ in range(MAX_ANCESTORS):
         key = trace_id, span_id
         if key in visited:
@@ -330,8 +331,18 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
         visited.add(key)
         span = spans.get(key)
         if span is None:
-            return None, "processor_trace_pending_or_conflicting"
-        parent, name = span
+            # DevEco can exit before exporting its final ended processor span.
+            # Its native process log already carries that active span's identity.
+            # Accept it only after the complete 0.2.6 request-preparation chain;
+            # an identity alone, a missing intermediate edge, or a conflicting
+            # exported span must never authorize a native step.
+            if (key in spans or ancestry != ["Plugin.trigger", "LLMRequestPrep.prepare", "LLM.run"]):
+                return None, "processor_trace_pending_or_conflicting"
+            name, parent = "SessionProcessor.process", None
+        else:
+            parent, name = span
+            if key in identities and name != "SessionProcessor.process":
+                return None, "processor_identity_span_conflict"
         if name == "SessionProcessor.process":
             owner = identities.get(key)
             if owner is None:
@@ -341,6 +352,7 @@ def _processor_owner(meta: dict, traces: dict) -> tuple[str | None, str]:
             return owner[1], "processor_ancestor"
         if not parent or parent == "0" * 16:
             return None, "processor_ancestor_not_recorded"
+        ancestry.append(name)
         span_id = parent
     return None, "processor_ancestry_limit"
 

@@ -30,14 +30,17 @@ function safeRows(payload, kind) {
   } else {
     for (const r of payload.resourceLogs ?? []) for (const scope of r.scopeLogs ?? []) for (const s of scope.logRecords ?? []) {
       // DevEco's Effect logger serializes logInfo('process', IDs) as this exact
-      // two-element array. Never retain general log bodies or attributes.
+      // two-element array at INFO (9). The halt/error log has additional keys;
+      // it must not become an authoritative processor-start identity.
+      // Never retain general log bodies or attributes.
       const values = s.body?.arrayValue?.values
-      if (!Array.isArray(values) || values.length !== 2 || values[0]?.stringValue !== 'process') continue
+      if (s.severityNumber !== 9 || !Array.isArray(values) || values.length !== 2 || values[0]?.stringValue !== 'process') continue
       const text = values[1]?.stringValue
       if (typeof text !== 'string' || text.length > 1024 || !hex(s.traceId, 32) || !hex(s.spanId, 16)) continue
       let ids
       try { ids = JSON.parse(text) } catch { continue }
-      if (!ids || !nativeID(ids['session.id'], 'ses_') || !nativeID(ids.messageID, 'msg_')) continue
+      if (!ids || typeof ids !== 'object' || Array.isArray(ids) || Object.keys(ids).length !== 2
+        || !nativeID(ids['session.id'], 'ses_') || !nativeID(ids.messageID, 'msg_')) continue
       add({ schema_version: 1, type: 'processor_identity', trace_id: s.traceId, span_id: s.spanId,
         session_id: ids['session.id'], assistant_message_id: ids.messageID })
     }
