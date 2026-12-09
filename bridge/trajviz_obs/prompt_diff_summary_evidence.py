@@ -32,6 +32,7 @@ _PRIVATE_FIELDS = {
     "id", "messageid", "toolcallid", "callid", "invocationid", "userid", "traceid", "spanid",
     "sha256", "bodysha256", "filepath", "repositorypath", "workspacepath", "workdir", "cwd",
     "imageurl", "inputaudio", "imagedata", "audiodata", "filedata", "b64json",
+    "reasoningcontent", "reasoningdetails", "thinking", "thinkingcontent",
 }
 _CREDENTIAL_SUFFIXES = (
     "apikey", "accesskey", "privatekey", "secretkey", "secret", "secrets",
@@ -45,6 +46,10 @@ _INLINE_DATA = re.compile(r"(?i)\bdata:[^\s,;]{1,100};base64,[A-Za-z0-9+/=_-]+")
 _UUID = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
 _EMBEDDED_ARGUMENTS = {"arguments", "functionarguments"}
 _MEDIA_TYPES = {"base64", "image", "image_url", "input_image", "input_audio", "audio", "input_file", "file"}
+_TOOLS = {
+    "bash", "read", "write", "grep", "glob", "list", "task", "todowrite", "edit",
+    "multiedit", "apply_patch", "experiment_read", "experiment_edit", "experiment_check",
+}
 
 
 def _field_name(key: str) -> str:
@@ -219,7 +224,21 @@ def _size(data: dict) -> int:
     return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def summary_evidence(detail: dict, pair: dict) -> dict:
+def _tool_activity(step: dict) -> dict:
+    """Report visible tool titles without including their inputs or outputs."""
+    parts = [part for part in step.get("parts", ()) if part.get("type") == "tool_call"]
+    tools = []
+    for part in parts[:4]:
+        name, status, title = (part.get(field) for field in ("tool_name", "status", "title"))
+        tools.append({
+            "tool": name if isinstance(name, str) and name in _TOOLS else "other",
+            "status": status if status in ("completed", "error", "running", "pending") else "unknown",
+            "recorded_title": _clip([_mask_text(title)[0]], 160)[0] if isinstance(title, str) else "",
+        })
+    return {"tool_calls": tools, "omitted_tool_calls": max(0, len(parts) - len(tools))}
+
+
+def summary_evidence(detail: dict, pair: dict, *, later_step: dict | None = None) -> dict:
     """Project exact delta rows without raw bodies or capture identifiers.
 
     Evidence comes from untrusted prompt text. Consumers must treat excerpts as
@@ -238,6 +257,8 @@ def summary_evidence(detail: dict, pair: dict) -> dict:
         "omitted_rows": len(rows),
         "excerpts_limited": True,
     }
+    if later_step is not None:
+        data["later_step_activity"] = _tool_activity(later_step)
     for row in rows[:MAX_CHANGED_ROWS]:
         projected = _change(row)
         data["changes"].append(projected)

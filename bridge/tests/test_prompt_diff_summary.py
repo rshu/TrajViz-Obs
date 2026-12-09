@@ -29,7 +29,11 @@ def _trace(tmp_path):
     child = native("child", parent="root", messages=[_message("child-a", 25, sid="child")])
     source = native(messages=[
         _message("u", 10, role="user"), _message("a", 20, parts=[task("child")]),
-        _message("b", 30), _message("c", 40),
+        _message("b", 30, parts=[{
+            "type": "tool", "id": "part-check", "callID": "call-check", "tool": "bash",
+            "state": {"status": "completed", "title": "Check the shortened plan",
+                      "input": {"command": "PRIVATE_COMMAND_INPUT"}, "output": "PRIVATE_COMMAND_RESULT"},
+        }]), _message("c", 40),
     ], children=[child])
     return load_run(str(write(tmp_path, source)))
 
@@ -69,7 +73,11 @@ def test_summary_uses_exact_selection_and_only_changed_modules(tmp_path, monkeyp
 
     def model(config, system, messages):
         calls.append((config.model, system, messages))
-        return "The planning instruction now asks for a short plan."
+        return json.dumps({
+            "signal": "The requested plan is now short.",
+            "implication": "The next answer can focus on decisions that block the repair.",
+            "verify": "Check that the shorter plan still covers every repair requirement.",
+        })
 
     monkeypatch.setattr(assistant, "complete_chat", model)
     monkeypatch.setenv("ANALYZE_BASE_URL", "https://example.test/v1")
@@ -78,15 +86,20 @@ def test_summary_uses_exact_selection_and_only_changed_modules(tmp_path, monkeyp
     with pytest.raises(BridgeError, match="No exact prompt diff"):
         summarize_prompt_diff(run, second["request_id"], "zh", expected_baseline="previously-displayed-id")
     result = summarize_prompt_diff(run, second["request_id"], "zh", expected_baseline=first["request_id"])
-    assert result.startswith("The planning instruction")
+    assert result.startswith("关键信息\nThe requested plan")
+    assert "对下一步的意义\n" in result and "需要验证的问题\n" in result
     assert len(calls) == 1
     assert calls[0][0] == "fixture-model" and "Simplified Chinese" in calls[0][1]
     content = calls[0][2][0]["content"]
     payload = json.loads(content)
     assert payload["basis"] == "recorded_request_predecessor"
     assert payload["before_step"] == 1 and payload["after_step"] == 3
+    assert payload["later_step_activity"]["tool_calls"] == [
+        {"tool": "bash", "status": "completed", "recorded_title": "Check the shortened plan"},
+    ]
     assert "short" in content
     assert "UNCHANGED_REQUEST_TEXT" not in content and "LATER_REQUEST_TEXT" not in content
+    assert "PRIVATE_COMMAND_INPUT" not in content and "PRIVATE_COMMAND_RESULT" not in content
     assert first["request_id"] not in content and second["request_id"] not in content
 
 

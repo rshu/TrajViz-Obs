@@ -42,8 +42,8 @@ def render_summary_control(detail: dict, run, language: str) -> str:
         '<button id="obs-prompt-diff-summarize" type="button" aria-controls="obs-prompt-diff-summary-result">'
         + paired_text("Summarize changes", "总结提示词变化") + '</button>'
         '<p class="dpi-note">' + paired_text(
-            "Sends excerpts from changed prompt modules to the analysis model configured in Settings.",
-            "将发生变化的 prompt 模块节选发送给设置中配置的分析模型。") + '</p>'
+            "Sends changed prompt excerpts and the later step’s tool titles and statuses to the analysis model in Settings.",
+            "将变化的 prompt 模块节选和后一助手步骤的工具标题与状态发送给设置中的分析模型。") + '</p>'
         '<div id="obs-prompt-diff-summary-result" role="status" aria-live="polite"></div></div>'
     )
 
@@ -110,7 +110,7 @@ SUMMARY_JS = """() => {
   const selector = '#prompt-changes [data-obs-prompt-diff]';
   const captions = {
     busy: ['Summarizing changes…', '正在总结提示词变化…'],
-    ready: ['AI-generated summary', 'AI 生成的摘要'],
+    ready: ['AI analysis of the changes', 'AI 生成的变化分析'],
     unavailable: ['This comparison is no longer available.', '当前对比已不可用。'],
     configure: ['Configure an analysis model in Settings to summarize changes.', '请在设置中配置分析模型后再总结提示词变化。'],
     failed: ['Summary unavailable. Try again.', '暂时无法生成摘要，请重试。'],
