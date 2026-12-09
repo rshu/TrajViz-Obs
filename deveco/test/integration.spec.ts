@@ -224,7 +224,7 @@ test('failed live refresh is labeled stale and a later successful refresh clears
 })
 
 
-test.skipIf(!python)('real browser dashboard mounts DevEco trajectory and private Captured components without a model', async () => {
+test.skipIf(!python)('real dashboard mounts Workflow navigation and private Captured components without a model', async () => {
   const h = await fixture()
   const keys = ['TRAJVIZ_OBS_PROMPT_CAPTURE', 'TRAJVIZ_OBS_PROMPT_CAPTURE_DIR'] as const
   const previous = keys.map(key => [key, process.env[key]] as const)
@@ -240,9 +240,12 @@ test.skipIf(!python)('real browser dashboard mounts DevEco trajectory and privat
     const { url } = await h.backend.dashboard('ses_main')
     const response = await fetch(url + 'config', { signal: AbortSignal.timeout(15000) })
     expect(response.ok).toBe(true)
-    const config = JSON.stringify(await response.json())
-    expect(config).toContain('Captured components')
-    expect(config).toContain('Capture lane')
+    const config = await response.json() as { components: Array<{ type: string; props: { elem_classes?: string[] } }> }
+    expect(JSON.stringify(config)).toContain('Captured components')
+    expect(JSON.stringify(config)).toContain('Capture lane')
+    expect(config.components.some(component =>
+      component.type === 'html' && component.props.elem_classes?.includes('obs-workflow-navigation'),
+    )).toBe(true)
     expect(h.backend.servers.has('ses_main')).toBe(true)
   } finally {
     await observed.close()

@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 from html import escape
+from uuid import uuid4
 
 import gradio as gr
 from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
@@ -44,8 +45,12 @@ def _render_navigation(run, request: gr.Request | None = None):
         logger.debug("Workflow request links unavailable (%s)", type(exc).__name__)
     if not is_latest_run(client, run):
         return gr.skip()
-    data = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=False)
-    return gr.update(value=f'<template class="obs-trace-data">{data}</template>', visible=True)
+    # Gradio reconciles template attributes, while inert template children keep
+    # their original content. Give every load a new value, including unchanged
+    # snapshots whose native detail panel is reset by Load Trajectory.
+    payload["revision"] = uuid4().hex
+    data = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=True)
+    return gr.update(value=f'<template class="obs-trace-data" data-obs-trace="{data}"></template>', visible=True)
 
 
 def mount_workflow_navigation(app: gr.Blocks) -> bool:
@@ -86,6 +91,9 @@ def mount_navigation_script(page: gr.Blocks) -> None:
             if (typeof window.tvClickMainTab !== 'function') return;
             const jump = ++requestJump;
             const finish = performance.now() + 2000;
+            if (window.tvActiveMainTab?.() === 'Workflow') {
+                window.tvPushTabReturnPoint?.('Prompt Evolution');
+            }
             window.tvClickMainTab('Prompt Evolution');
             const select = () => {
                 if (jump !== requestJump) return;

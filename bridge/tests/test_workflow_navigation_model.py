@@ -111,3 +111,47 @@ def test_navigation_respects_the_native_workflow_step_limit(tmp_path, monkeypatc
     data = workflow_navigation_data(_load(tmp_path, native))
     assert data["sessions"]["child"]["steps"] == []
     assert data["steps"][0]["children"][0]["status"] == "unavailable"
+
+
+def test_explicit_conflicting_target_prevents_unique_automatic_caller(tmp_path):
+    child_a = _session("a", [_message("a", "work", 30)], parent="root")
+    child_b = _session("b", [_message("b", "work", 31)], parent="root")
+    native = _session("root", [
+        _message("root", "first", 10, _call("open-a", "a"), _call("open-b", "b")),
+        _message("root", "later", 20, _call("disputed", "a", sessionID="unseen"), _call("anonymous", "")),
+    ], children=[child_a, child_b])
+    data = workflow_navigation_data(_load(tmp_path, native))
+    assert data["sessions"]["a"]["callers"] == [{"step": 0, "call": "open-a"}]
+    assert data["sessions"]["a"]["uncertain_caller"] is True
+    assert data["sessions"]["b"]["uncertain_caller"] is False
+    assert [edge["status"] for edge in data["steps"][1]["children"]] == ["ambiguous", "unconfirmed"]
+
+
+def test_empty_call_id_uses_the_unique_rendered_part_position(tmp_path):
+    child = _session("child", [_message("child", "work", 20)], parent="root")
+    other = _call("before", "", tool="bash")
+    other["type"] = "tool_call"
+    spawn = _call("fallback", "child")
+    spawn["callID"] = ""
+    step = _message("root", "launch", 10, other, {"type": "text", "text": "Between tools"}, spawn)
+    run = _load(tmp_path, _session("root", [step], children=[child]))
+    data = workflow_navigation_data(run)
+    parent = data["steps"][0]
+    assert parent["tool_count"] == 2
+    edge = parent["children"][0]
+    assert edge["call"] == "part-fallback"
+    assert edge["tool_ordinal"] == 1
+    normalized_tools = [part for part in run.steps[0]["parts"] if part["type"] == "tool_call"]
+    assert normalized_tools[edge["tool_ordinal"]]["part_id"] == edge["call"]
+    assert normalized_tools[edge["tool_ordinal"]]["tool_id"] == ""
+
+
+def test_duplicate_part_id_is_unusable_as_a_return_position(tmp_path):
+    child = _session("child", [_message("child", "work", 20)], parent="root")
+    spawn = _call("spawn", "child")
+    other = _call("other", "", tool="bash")
+    other["id"] = spawn["id"]
+    step = _message("root", "launch", 10, other, spawn)
+    data = workflow_navigation_data(_load(tmp_path, _session("root", [step], children=[child])))
+    assert data["steps"][0]["children"][0]["status"] == "linked"
+    assert data["steps"][0]["children"][0]["tool_ordinal"] is None

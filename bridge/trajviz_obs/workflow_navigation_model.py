@@ -61,16 +61,37 @@ def _call_identity(part: dict) -> str:
     return _identity(part.get("callID")) or _identity(part.get("id"))
 
 
-def _delegations(message: dict, parent: str, captured: dict, sessions: dict) -> list[dict]:
+def _visible_tool_positions(step: dict) -> tuple[int, dict[tuple[str, str], int | None]]:
+    """Index exact tool IDs and part IDs in the order Workflow renders them."""
+    tools = [part for part in step.get("parts", []) if part.get("type") == "tool_call"]
+    positions: dict[tuple[str, str], int | None] = {}
+    for position, part in enumerate(tools):
+        for field in ("part_id", "tool_id"):
+            value = _identity(part.get(field))
+            if value:
+                key = (field, value)
+                positions[key] = position if key not in positions else None
+    return len(tools), positions
+
+
+def _confirmed_parent(captured: dict, child: str, parent: str) -> bool:
+    ancestry, info = captured.get(child, (None, {}))
+    return ancestry == parent and info.get("parentID") == parent and not info.get("fork")
+
+
+def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
+                 positions: dict[tuple[str, str], int | None]) -> tuple[list[dict], set[str]]:
     parts = message.get("parts")
     if not isinstance(parts, list):
-        return []
-    tools = [part for part in parts if isinstance(part, dict) and part.get("type") == "tool"]
+        return [], set()
+    tools = [part for part in parts if isinstance(part, dict) and part.get("type") in {"tool", "tool_call"}]
     call_counts = Counter(_call_identity(part) for part in tools)
+    part_counts = Counter(_identity(part.get("id")) for part in tools)
     children = []
+    uncertain = set()
     for part in tools:
         tool = _identity(part.get("tool")).lower()
-        if tool not in _SPAWN_TOOLS:
+        if part.get("type") != "tool" or tool not in _SPAWN_TOOLS:
             continue
         call = _call_identity(part)
         state = _dict(part.get("state"))
@@ -78,23 +99,34 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict) -> 
         title = _identity(_dict(state.get("input")).get("description"))
         targets = {_identity(metadata.get(key)) for key in ("sessionID", "sessionId")} - {""}
         child = next(iter(targets)) if len(targets) == 1 else ""
-        ancestry, info = captured.get(child, (None, {}))
         if len(targets) > 1 or (call and call_counts[call] > 1):
             status = "ambiguous"
         elif not call or not child:
             status = "unconfirmed"
         elif child not in captured:
             status = "unavailable"
-        elif ancestry != parent or info.get("parentID") != parent or info.get("fork") or child not in sessions:
+        elif not _confirmed_parent(captured, child, parent) or child not in sessions:
             status = "unconfirmed"
         elif not sessions[child]["steps"]:
             status = "unavailable"
         else:
             status = "linked"
+        if status in {"ambiguous", "unconfirmed"}:
+            uncertain.update(
+                target for target in targets if target in sessions and _confirmed_parent(captured, target, parent)
+            )
+        part_id = _identity(part.get("id"))
+        tool_ordinal = None
+        if status == "linked":
+            if part_id and part_counts[part_id] == 1:
+                tool_ordinal = positions.get(("part_id", part_id))
+            elif not part_id:
+                tool_ordinal = positions.get(("tool_id", call))
+        _, info = captured.get(child, (None, {}))
         label = _identity(info.get("title")) or title or tool
         children.append({"session": child if status == "linked" else None, "call": call,
-                         "label": label[:120], "status": status})
-    return children
+                         "label": label[:120], "status": status, "tool_ordinal": tool_ordinal})
+    return children, uncertain
 
 
 def workflow_navigation_data(run: Trajectory) -> dict | None:
@@ -127,7 +159,7 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             continue
         title = _identity(info.get("title"))
         sessions[session] = {"label": ("Main agent" if session == root else title or session)[:120],
-                             "steps": [], "callers": [], "shared": False}
+                             "steps": [], "callers": [], "shared": False, "uncertain_caller": False}
 
     rows = _workflow_rows(run.steps[:MAX_STEPS], messages, sessions)
     for index, session, *_ in rows:
@@ -137,7 +169,10 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
 
     steps = {}
     for index, session, message_id, step, message in rows:
-        children = _delegations(message, session, captured, sessions)
+        tool_count, positions = _visible_tool_positions(step)
+        children, uncertain = _delegations(message, session, captured, sessions, positions)
+        for child_session in uncertain:
+            sessions[child_session]["uncertain_caller"] = True
         for child in children:
             if child["session"] is not None:
                 sessions[child["session"]]["callers"].append({"step": index, "call": child["call"]})
@@ -147,6 +182,7 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             "session": session,
             "label": " ".join(preview.split())[:100],
             "children": children,
+            "tool_count": tool_count,
         }
     for frame in sessions.values():
         frame["shared"] = len(frame["callers"]) > 1
