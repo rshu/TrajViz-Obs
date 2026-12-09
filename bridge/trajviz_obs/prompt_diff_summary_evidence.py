@@ -44,6 +44,7 @@ _LOCAL_PATH = re.compile(
 )
 _INLINE_DATA = re.compile(r"(?i)\bdata:[^\s,;]{1,100};base64,[A-Za-z0-9+/=_-]+")
 _UUID = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
+_NATIVE_ID = re.compile(r"\b(?:ses|msg|prt|req)_[A-Za-z0-9]{12,}\b")
 _EMBEDDED_ARGUMENTS = {"arguments", "functionarguments"}
 _MEDIA_TYPES = {"base64", "image", "image_url", "input_image", "input_audio", "audio", "input_file", "file"}
 _TOOLS = {
@@ -65,7 +66,8 @@ def _mask_text(value: str) -> tuple[str, bool]:
     value, paths = _LOCAL_PATH.subn("[local path omitted]", value)
     value, media = _INLINE_DATA.subn("[attachment omitted]", value)
     value, identities = _UUID.subn("[identity omitted]", value)
-    return value, bool(redactions or paths or media or identities)
+    value, native_identities = _NATIVE_ID.subn("[identity omitted]", value)
+    return value, bool(redactions or paths or media or identities or native_identities)
 
 
 def _project(value, *, depth: int = 0, embedded_arguments: bool = False) -> tuple[object, bool]:
@@ -191,6 +193,38 @@ def _excerpts(row: dict, before: dict, after: dict) -> tuple[str, str, bool]:
     return old_excerpt, new_excerpt, limited or not (old_excerpt or new_excerpt)
 
 
+def _reported_checks(component: dict) -> dict:
+    value = component.get("content")
+    if isinstance(value, dict):
+        value = value.get("content")
+    if not isinstance(value, str):
+        return {}
+    reported = {}
+    for label, pattern in (
+        ("exit_code", r"^EXIT=(\d{1,5})\s*$"),
+        ("tests", r"^[#ℹ] tests (\d{1,6})\s*$"),
+        ("passed", r"^[#ℹ] pass (\d{1,6})\s*$"),
+        ("failed", r"^[#ℹ] fail (\d{1,6})\s*$"),
+    ):
+        matches = set(re.findall(pattern, value, re.MULTILINE))
+        if len(matches) == 1:
+            reported[label] = int(matches.pop())
+    return reported
+
+
+def _analysis_priority(row: dict) -> int:
+    component = row.get("after") or row.get("before") or {}
+    if row["status"] == "moved":
+        return 4
+    if component.get("role") == "user" or component.get("group") == "system":
+        return 0
+    if component.get("role") == "tool":
+        return 1
+    if component.get("role") == "assistant":
+        return 3
+    return 2
+
+
 def _change(row: dict) -> dict:
     before, after = row.get("before") or {}, row.get("after") or {}
     component = after or before
@@ -205,6 +239,10 @@ def _change(row: dict) -> dict:
     }
     if role in _ROLES:
         change["role"] = role
+    if role == "tool" and row["status"] != "moved":
+        for side, value in (("before", before), ("after", after)):
+            if reported := _reported_checks(value):
+                change[side + "_reported_checks"] = reported
     if group == "parameters":
         setting = component.get("label")
         if setting not in _SETTINGS:
@@ -238,6 +276,34 @@ def _tool_activity(step: dict) -> dict:
     return {"tool_calls": tools, "omitted_tool_calls": max(0, len(parts) - len(tools))}
 
 
+def _analysis_focus(changes: list[dict], later_activity: dict) -> dict:
+    """Highlight a compact source for the decision, separate from later activity."""
+    candidates = [row for row in changes if row.get("role") in ("user", "tool", "system", "developer")
+                  and row["status"] != "moved"]
+    if not candidates:
+        return {}
+    focus = {}
+    for change in candidates:
+        before_checks = change.get("before_reported_checks")
+        after_checks = change.get("after_reported_checks")
+        excerpt = change.get("after_excerpt") or change.get("before_excerpt")
+        if not (before_checks or after_checks or excerpt):
+            continue
+        focus = {"role": change["role"], "status": change["status"]}
+        if before_checks:
+            focus["before_reported_checks"] = before_checks
+        if after_checks:
+            focus["after_reported_checks"] = after_checks
+        if excerpt:
+            focus["excerpt"] = _clip([excerpt], 840)[0]
+        break
+    if focus:
+        next_action = next((call for call in later_activity.get("tool_calls", ()) if call["recorded_title"]), None)
+        if next_action:
+            focus["later_recorded_action"] = next_action
+    return focus
+
+
 def summary_evidence(detail: dict, pair: dict, *, later_step: dict | None = None) -> dict:
     """Project exact delta rows without raw bodies or capture identifiers.
 
@@ -247,7 +313,7 @@ def summary_evidence(detail: dict, pair: dict, *, later_step: dict | None = None
     delta = detail["component_delta"]
     if delta.get("available") is not True:
         raise ValueError("Prompt comparison unavailable")
-    rows = [row for row in delta["rows"] if row.get("status") in _CHANGED]
+    rows = sorted((row for row in delta["rows"] if row.get("status") in _CHANGED), key=_analysis_priority)
     data = {
         "before_step": pair["before_step"],
         "after_step": pair["after_step"],
@@ -272,4 +338,7 @@ def summary_evidence(detail: dict, pair: dict, *, later_step: dict | None = None
                 break
     data["omitted_rows"] -= len(data["changes"])
     data["excerpts_limited"] = bool(data["omitted_rows"] or any(row["excerpt_limited"] for row in data["changes"]))
+    focus = _analysis_focus(data["changes"], data.get("later_step_activity", {}))
+    if focus and _size({**data, "analysis_focus": focus}) <= MAX_EVIDENCE_BYTES:
+        data["analysis_focus"] = focus
     return data

@@ -148,3 +148,21 @@ def test_known_model_setting_includes_its_bounded_change():
     (change,) = _summary({"model": "demo-fast"}, {"model": "demo-reasoning"})["changes"]
     assert change["setting"] == "model"
     assert (change["before_excerpt"], change["after_excerpt"]) == ("demo-fast", "demo-reasoning")
+
+
+def test_insight_evidence_prioritizes_user_and_tool_signals_with_exact_reported_counts():
+    packet = _summary({"messages": []}, {"messages": [
+        {"role": "assistant", "reasoning_content": "PRIVATE_REASONING",
+         "content": "Run the recorded check."},
+        {"role": "tool", "content": 'EXIT=0\n<task id="ses_SensitiveField0001">\n' + "verbose result\n" * 500 +
+         "ℹ tests 14\nℹ pass 14\nℹ fail 0\n"},
+        {"role": "user", "content": "Pause after the deadline must finish the timer."},
+    ]})
+    first, tool, assistant = (row for row in packet["changes"] if row.get("role") in {"user", "tool", "assistant"})
+    assert first["role"] == "user" and "deadline" in first["after_excerpt"]
+    assert tool["after_reported_checks"] == {"exit_code": 0, "tests": 14, "passed": 14, "failed": 0}
+    assert assistant["role"] == "assistant" and "PRIVATE_REASONING" not in _wire(packet).decode()
+    assert b"SensitiveField0001" not in _wire(packet)
+    focus = packet["analysis_focus"]
+    assert (focus["role"], focus["status"]) == ("user", "added")
+    assert focus["excerpt"].endswith("Pause after the deadline must finish the timer.")

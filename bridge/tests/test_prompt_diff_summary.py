@@ -88,6 +88,7 @@ def test_summary_uses_exact_selection_and_only_changed_modules(tmp_path, monkeyp
     result = summarize_prompt_diff(run, second["request_id"], "zh", expected_baseline=first["request_id"])
     assert result.startswith("关键信息\nThe requested plan")
     assert "对下一步的意义\n" in result and "需要验证的问题\n" in result
+    assert "轨迹中的证据\n后续步骤记录了「Check the shortened plan」。" in result
     assert len(calls) == 1
     assert calls[0][0] == "fixture-model" and "Simplified Chinese" in calls[0][1]
     content = calls[0][2][0]["content"]
