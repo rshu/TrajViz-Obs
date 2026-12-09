@@ -227,6 +227,26 @@ def test_deep_embedded_json_does_not_fall_through_to_unprojected_reasoning():
     structured = '{"type":"reasoning","text":"PRIVATE_REASONING_PREFIX","extra":' + '[' * 1100 + '0' + ']' * 1100 + '}'
     packet = _summary({}, {"messages": [{"role": "tool", "content": structured}]})
     assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
+    # Decoder depth limits vary across supported Python versions. Both a
+    # parser-budget omission and a decoded reasoning omission are safe.
+    assert any("omitted]" in change.get("after_excerpt", "") for change in packet["changes"])
+    assert packet["excerpts_limited"]
+
+
+def test_embedded_json_recursion_failure_is_omitted_deterministically(monkeypatch):
+    from trajviz_obs import prompt_diff_summary_evidence as evidence
+
+    structured = '{"type":"reasoning","text":"PRIVATE_REASONING_PREFIX"}'
+    native_loads = evidence.json.loads
+
+    def limited_loads(value, *args, **kwargs):
+        if value == structured:
+            raise RecursionError("Controlled embedded JSON parser limit")
+        return native_loads(value, *args, **kwargs)
+
+    monkeypatch.setattr(evidence.json, "loads", limited_loads)
+    packet = _summary({}, {"messages": [{"role": "tool", "content": structured}]})
+    assert b"PRIVATE_REASONING_PREFIX" not in _wire(packet)
     assert b"[nested structured text omitted]" in _wire(packet)
     assert packet["excerpts_limited"]
 
