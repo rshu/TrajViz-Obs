@@ -58,6 +58,11 @@ _CSS = """<style>
 .obs-prompt-inspector .dpi-index th,.obs-prompt-inspector .dpi-index td{text-align:start;padding:7px;border-bottom:1px solid var(--ov-border,#dbe6e9);vertical-align:top}
 .obs-prompt-inspector .dpi-index code{white-space:normal;overflow-wrap:anywhere}
 .obs-prompt-inspector .dpi-retained{font-size:12px}
+.obs-prompt-inspector .dpi-ai-summary{background:var(--background-fill-secondary,#f4f7f8);border:1px solid var(--ov-border,#dbe6e9);border-radius:5px;margin:12px 0;padding:12px}
+.obs-prompt-inspector .dpi-ai-summary button{background:var(--button-secondary-background-fill,#fff);border:1px solid var(--ov-border,#dbe6e9);border-radius:5px;color:inherit;cursor:pointer;padding:5px 10px}
+.obs-prompt-inspector .dpi-ai-summary button:disabled{cursor:wait;opacity:.6}
+.obs-prompt-inspector .dpi-ai-summary button:focus-visible{outline:2px solid var(--ov-accent,#2563eb);outline-offset:3px}
+.obs-prompt-inspector .dpi-ai-summary-text{white-space:pre-wrap}
 @media(max-width:650px){.obs-prompt-inspector .dpi-pair{grid-template-columns:minmax(0,1fr)}.obs-prompt-inspector .dpi-meta{grid-template-columns:minmax(0,1fr);gap:3px}.obs-prompt-inspector .dpi-meta dd{margin-bottom:6px}}
 </style>"""
 
@@ -261,7 +266,7 @@ def _diff(before: dict | None, after: dict | None, budget: _Budget) -> str:
     return output
 
 
-def render_changes(detail: dict) -> str:
+def render_changes(detail: dict, summary_control: str = "") -> str:
     """A delta index with exact-value diffs; unchanged content stays collapsed."""
     if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
         return (_CSS + '<div class="obs-prompt-inspector" data-obs-prompt-delta="true"><h3>'
@@ -280,7 +285,7 @@ def render_changes(detail: dict) -> str:
         count = count if type(count) is int and count >= 0 else sum(status in row.get('changes', [row.get('status')]) for row in rows)
         parts.append('<span class="dpi-' + status + '"><strong>' + str(count) + '</strong>' + _p(*_STATUSES[status]) + '</span>')
     parts += ['</div><p class="dpi-note">', _p("Moved is tracked separately and may overlap updated or unchanged content.",
-                                             "移动单独统计，可与更新或内容未变重叠。"), '</p>', _size_note()]
+                                             "移动单独统计，可与更新或内容未变重叠。"), '</p>', _size_note(), summary_control]
     changed = [row for row in rows if row.get('status') not in {'unchanged', 'uncompared'}]
     budget = _Budget()
     row_positions = {id(row): index for index, row in enumerate(rows)}

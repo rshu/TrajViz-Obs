@@ -118,7 +118,7 @@ def _presenters(core):
     return summary, changes
 
 
-def _render_binding(core):
+def _render_binding(core, summary_control=None):
     from .deveco_prompt_chart import evolution_chart
 
     summary, changes = _presenters(core)
@@ -139,7 +139,8 @@ def _render_binding(core):
                 selector = {**selector, "choices": request_choices(catalog, selector["choices"], language)}
             # The header's component count reflects the exact inventory, including settings.
             summary_detail = {**detail, "components": detail["component_inventory"]}
-            return (selector, result[1], summary(summary_detail, run), render_inventory(detail), render_changes(detail), detail)
+            control = summary_control(detail, run, language) if summary_control is not None else ""
+            return (selector, result[1], summary(summary_detail, run), render_inventory(detail), render_changes(detail, control), detail)
         return (*result[:2], summary(detail, run), result[3], changes(detail), detail)
 
     return outputs
@@ -162,7 +163,7 @@ def _clone_callback(function, outputs, module, memo):
     return memo[function]
 
 
-def install(app) -> None:
+def install(app, *, summary_control=None) -> None:
     """Bind a narrowly checked renderer to this app; fail closed on core drift."""
     import agent_trajviz
     from agent_trajviz.insight.ui import prompt_tab as core
@@ -197,7 +198,7 @@ def install(app) -> None:
         show = helper_vars.get("show") if expected == ("move",) else helper
         if not inspect.isfunction(show) or "outputs" not in show.__code__.co_names:
             raise BridgeError("dashboard_incompatible", "TrajViz's Prompt Evolution output binding changed.")
-    output = _render_binding(core)
+    output = _render_binding(core, summary_control)
     memo = {}
     replacements = [(entry, _clone_callback(entry.fn, output, core.__name__, memo)) for entry in entries]
     for entry, callback in replacements:

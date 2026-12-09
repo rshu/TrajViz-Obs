@@ -473,9 +473,11 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     _scope_overview_issues(app)
     _scope_gantt_hover(app)
     from .deveco_request_ui import install as install_deveco_request_ui
+    from .prompt_diff_summary_ui import mount_prompt_diff_summary, render_summary_control
     from .workflow_navigation import mount_workflow_navigation
 
-    install_deveco_request_ui(app)
+    install_deveco_request_ui(app, summary_control=render_summary_control)
+    mount_prompt_diff_summary(app)
     mount_workflow_navigation(app)
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
@@ -727,6 +729,10 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             gr.HTML(_GUIDE[kind], elem_classes=["obs-guide-block"], scale=1)
         app.render()
         page.load(fn=None, js=_JS.replace(_LIGHT, _DARK) if dark else _JS)
+        if getattr(app, "_obs_prompt_diff_summary", False):
+            from .prompt_diff_summary_ui import SUMMARY_JS
+
+            page.load(fn=None, js=SUMMARY_JS)
         if getattr(app, "_obs_workflow_navigation", False):
             from .workflow_navigation import mount_navigation_script
 
