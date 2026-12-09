@@ -122,6 +122,39 @@ def test_incomplete_observations_remain_visible_in_the_evolution_lane():
     assert "3 snapshots in this lane" in doc.text
 
 
+def test_writer_loss_warning_spans_authorized_parent_child_sessions_for_the_same_writer():
+    parent = record("parent", adapter="opencode", session_id="parent", instance_id="writer")
+    child = record("child", adapter="opencode", session_id="child", instance_id="writer", lane_id="child")
+    notice = {"stage": "capture.status", "adapter": "opencode", "session_id": "child", "instance_id": "writer",
+              "reason": "writer_loss", "scope": "writer", "attribution": "request_unknown", "dropped": 1, "failed": 0}
+    for selected in ("parent", "child"):
+        doc = Document(render_explorer(dataset(parent, child, capture_gaps=[notice]), selected))
+        assert "The capture writer reported dropped or failed observations" in doc.text
+        assert "Which requests were affected is unknown" in doc.text
+        assert "recorded for this session" not in doc.text
+
+
+@pytest.mark.parametrize("changes", [{"adapter": "pi"}, {"instance_id": "another-writer"},
+                                     {"scope": "session"}, {"attribution": "known_request"}])
+def test_writer_loss_warning_does_not_cross_writer_identity_or_claim_a_known_request(changes):
+    current = record("current", adapter="opencode", session_id="parent", instance_id="writer")
+    notice = {"stage": "capture.status", "adapter": "opencode", "session_id": "parent", "instance_id": "writer",
+              "reason": "writer_loss", "scope": "writer", "attribution": "request_unknown", "dropped": 1, **changes}
+    doc = Document(render_explorer(dataset(current, capture_gaps=[notice]), "current"))
+    assert "The capture writer reported" not in doc.text
+
+
+@pytest.mark.parametrize("session,adapter,visible", [("parent", "opencode", True), ("child", "opencode", False),
+                                                    ("parent", "pi", False)])
+def test_ordinary_capture_gaps_remain_scoped_to_the_selected_adapter_and_session(session, adapter, visible):
+    current = record("current", adapter="opencode", session_id="parent", instance_id="writer")
+    notice = {"stage": "capture.gap", "adapter": adapter, "session_id": session, "instance_id": "writer",
+              "reason": "capture_incomplete"}
+    doc = Document(render_explorer(dataset(current, capture_gaps=[notice]), "current"))
+    assert ("recorded for this session" in doc.text) is visible
+    assert "The capture writer reported" not in doc.text
+
+
 def test_normalized_claude_context_does_not_claim_to_be_the_complete_model_input():
     doc = Document(render_explorer(dataset(record("r1", adapter="claude-code"))))
     assert "System instructions and tool declarations may be exposed separately" in doc.text
