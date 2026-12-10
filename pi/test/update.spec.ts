@@ -458,6 +458,27 @@ describe('Pi local checkout update review', () => {
 })
 
 describe('Pi local update notice inspection', () => {
+  test('source aliases and configured scopes share one physical installation cache without bypassing validation', async () => {
+    const h = await fixture(); await localFixture(h)
+    const user = await localUpdateNoticeTarget(h.context, h.options)
+    expect(await user?.check(signal())).toEqual({ id: '0.1.1', installed: '0.1.0', available: '0.1.1' })
+    const source = `./${path.relative(h.agent, h.root)}`
+    const aliasOptions = { ...h.options, sourceInfo: { ...h.options.sourceInfo!, source } }
+    const alias = await localUpdateNoticeTarget(h.context, aliasOptions)
+    expect(alias?.key).toBe(user?.key)
+    await expect(alias!.check(signal())).rejects.toThrow('registration changed')
+    await writeFile(h.globalFile, JSON.stringify({ packages: [source] }))
+    expect(await alias?.check(signal())).toEqual({ id: '0.1.1', installed: '0.1.0', available: '0.1.1' })
+    const projectSource = path.relative(path.dirname(h.projectFile), h.root)
+    const project = await localUpdateNoticeTarget(h.context, { ...h.options,
+      sourceInfo: { ...h.options.sourceInfo!, source: projectSource, scope: 'project' } })
+    expect(project?.key).toBe(user?.key)
+    await expect(project!.check(signal())).rejects.toThrow('registration changed')
+    await writeFile(h.globalFile, '{}'); await writeFile(h.projectFile, JSON.stringify({ packages: [projectSource] }))
+    expect(await project?.check(signal())).toEqual({ id: '0.1.1', installed: '0.1.0', available: '0.1.1' })
+    expect(h.state().updates).toBe(0)
+  })
+
   test('managed packages, temporary sources and offline or untrusted projects use no extra checker', async () => {
     const h = await fixture()
     h.options.manager = () => { throw new Error('Native package notices must not be duplicated') }

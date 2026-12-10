@@ -96,7 +96,7 @@ export async function localUpdateNoticeTarget(ctx: Pick<ExtensionContext, 'cwd' 
   const entry = await realpath(options.entryPath ?? info.path)
   const identity = JSON.stringify([info.path, info.source, info.scope, info.origin])
   return {
-    key: JSON.stringify(['pi', entry, info.scope, info.origin, info.source]),
+    key: JSON.stringify(['pi', entry]),
     async check(signal) {
       signal.throwIfAborted()
       if (offline()) return

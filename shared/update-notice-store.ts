@@ -11,17 +11,14 @@ type Options = {
   now?: () => number
 }
 
-const LOCK_MAX_AGE_MS = 120_000
+const LEASE_SLOT_MS = 120_000
 const CHECK_TIMEOUT_MS = 40_000
 
-async function claim(file: string): Promise<Awaited<ReturnType<typeof open>> | undefined> {
-  try { return await open(file, 'wx', 0o600) }
+async function exists(file: string): Promise<boolean> {
+  try { await lstat(file); return true }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    const stat = await lstat(file)
-    if (!stat.isFile() || Date.now() - stat.mtimeMs <= LOCK_MAX_AGE_MS) return
-    await unlink(file)
-    return open(file, 'wx', 0o600)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
   }
 }
 
@@ -37,19 +34,23 @@ async function readState(file: string) {
 export async function checkFileUpdateNotice({ directory, key, signal, check, now = Date.now }: Options): Promise<UpdateNotice | undefined> {
   if (signal.aborted) return
   const file = path.join(directory, `${createHash('sha256').update(key).digest('hex')}.json`)
-  const lock = `${file}.lock`
+  const startedAt = now(), slot = Math.floor(startedAt / LEASE_SLOT_MS)
+  const lock = `${file}.${slot}.lock`
   const temp = `${file}.${randomUUID()}.tmp`
   let held: Awaited<ReturnType<typeof open>> | undefined
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (!(await lstat(directory)).isDirectory()) return
-    held = await claim(lock)
-    if (!held || signal.aborted) return
+    // Each slot has its own claim. Check the previous slot so a check
+    // spanning a boundary keeps ownership. A crashed claim expires on its
+    // own without a process having to unlink a possibly replaced lock.
+    held = await open(lock, 'wx', 0o600)
+    if (signal.aborted || Math.floor(now() / LEASE_SLOT_MS) !== slot || await exists(`${file}.${slot - 1}.lock`)) return
     const state = await readState(file), checkedAt = now()
     if (!updateNoticeDue(state, checkedAt)) return
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)])
     const notice = await check(deadline).catch(() => undefined)
-    if (signal.aborted) return
+    if (signal.aborted || now() - startedAt >= LEASE_SLOT_MS) return
     const result = !deadline.aborted && notice?.id !== state?.shown ? notice : undefined
     const next = parseUpdateNoticeState({ checkedAt, shown: result?.id ?? state?.shown })
     if (!next) return
@@ -62,6 +63,7 @@ export async function checkFileUpdateNotice({ directory, key, signal, check, now
       await held.close().catch(() => {})
       await unlink(lock).catch(() => {})
       await unlink(temp).catch(() => {})
+      await unlink(`${file}.${slot - 2}.lock`).catch(() => {})
     }
   }
 }

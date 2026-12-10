@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { checkDevEcoRelease } from '../src/update-notice.js'
@@ -66,5 +67,45 @@ test('cancelled lookups keep notice state available for an interactive client', 
       return options.check()
     } })).toBeUndefined()
     expect((await checkFileUpdateNotice(options))?.id).toBe('1.1.0')
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+
+test('a lookup retains ownership across the lease boundary', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'obs-notice-'))
+  let now = 119_000, checks = 0, began = () => {}, release = () => {}
+  const started = new Promise<void>(resolve => { began = resolve })
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const options = { directory, key: 'installation', signal, now: () => now, check: async () => {
+    checks++; began(); await blocked
+    return newerRelease('1.0.0', '1.1.0')
+  } }
+  try {
+    const checking = checkFileUpdateNotice(options)
+    await started
+    now = 121_000
+    expect(await checkFileUpdateNotice(options)).toBeUndefined()
+    expect(checks).toBe(1)
+    release()
+    expect((await checking)?.id).toBe('1.1.0')
+    expect(await checkFileUpdateNotice(options)).toBeUndefined()
+    expect(checks).toBe(1)
+  } finally { release(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test('an expired claim cannot block recovery or disturb a fresh owner', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'obs-notice-'))
+  const key = 'installation', hash = createHash('sha256').update(key).digest('hex')
+  try {
+    await writeFile(path.join(directory, `${hash}.json.0.lock`), '')
+    let checks = 0
+    const options = { directory, key, signal, now: () => 241_000, check: async () => {
+      checks++; await Bun.sleep(10)
+      return newerRelease('1.0.0', '1.1.0')
+    } }
+    const notices = await Promise.all([checkFileUpdateNotice(options), checkFileUpdateNotice(options)])
+    expect(notices.filter(Boolean)).toHaveLength(1)
+    expect(checks).toBe(1)
+    expect(await readdir(directory)).toEqual([`${hash}.json`])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
