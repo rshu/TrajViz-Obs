@@ -178,3 +178,12 @@ def test_chinese_alias_localizes_both_core_labels_and_deveco_enhancements():
     assert alias.layout.xaxis2.title.text == "捕获请求顺序"
     assert "压缩事件数据不可用" in annotations(alias)
     assert "上下文切换" in " ".join(annotations(alias))
+
+
+def test_many_agent_contexts_keep_distinct_markers():
+    fixture = data(row(1), *(row(i, session=f"child-{i}", actor="Reviewer") for i in range(2, 14)))
+    figure = evolution_chart(fixture, "request-13")
+    sequence = trace(figure, "Request sequence")
+    assert len(sequence.marker.color) == len(set(sequence.marker.color)) == 13
+    assert len({point[1] for point in sequence.customdata}) == 13
+    assert "+7 contexts (see Agent coverage)" in " ".join(annotations(figure))

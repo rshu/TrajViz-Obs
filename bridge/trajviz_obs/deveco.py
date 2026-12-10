@@ -22,10 +22,25 @@ NATIVE_KEY = "_trajviz_obs_deveco_v1"
 MAX_DEPTH = 32
 MAX_BUNDLE_BYTES = 256 * 1024 * 1024
 _SPAWN_TOOLS = frozenset({"task", "subagent", "agent"})
+_FORK_MARKERS = ("fork", "forkedFrom", "forkedFromID")
 
 
 def _dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _spawn_targets(metadata: dict) -> tuple[set[str], bool]:
+    aliases = [metadata[key] for key in ("sessionID", "sessionId") if key in metadata]
+    targets = {value for value in aliases
+               if isinstance(value, str) and 0 < len(value) <= 4096 and "\0" not in value}
+    return targets, bool(targets) and len(aliases) == 2 and aliases[0] != aliases[1]
+
+
+def _child_parent_matches(session: dict, parent: str) -> bool:
+    # Empty objects and arrays also mark a fork in the JavaScript collector.
+    return session.get("parentID") == parent and not any(
+        isinstance(session.get(key), (dict, list)) or session.get(key) for key in _FORK_MARKERS
+    )
 
 
 def _number(value: Any) -> bool:
@@ -117,17 +132,19 @@ def normalize(payload: Any) -> Any:
             if any(part.get("type") == "compaction" for part in message["parts"]):
                 message["type"] = "compaction"
             messages.append(message)
+            if info["role"] != "assistant":
+                continue
             for part in message["parts"]:
-                if part.get("type") != "tool" or str(part.get("tool", "")).lower() not in _SPAWN_TOOLS:
+                tool = part.get("tool")
+                if part.get("type") != "tool" or not isinstance(tool, str) or tool.lower() not in _SPAWN_TOOLS:
                     continue
                 metadata = _dict(_dict(part.get("state")).get("metadata"))
-                child = metadata.get("sessionID") or metadata.get("sessionId")
-                if isinstance(child, str) and child and child not in {sid, root}:
-                    spawned.add(child)
+                targets, conflicting = _spawn_targets(metadata)
+                if not conflicting:
+                    spawned.update(targets - {sid, root})
         for child in doc.get("children", []):
             identity = child["session"]["id"]
-            if (identity in spawned and child["session"].get("parentID") == sid
-                    and not child["session"].get("fork")):
+            if identity in spawned and _child_parent_matches(child["session"], sid):
                 collect(child, sid, depth + 1)
             else:
                 warnings.append(f"DevEco Code session {identity} has no confirmed native subagent spawn; "

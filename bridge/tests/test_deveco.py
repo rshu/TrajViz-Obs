@@ -149,6 +149,56 @@ def test_only_native_spawn_and_parent_agreement_authorize_children(tmp_path, key
     assert any("no confirmed native subagent spawn" in row for row in run.warnings)
 
 
+def test_runtime_visualizations_separate_same_named_children_with_matching_short_ids(tmp_path):
+    from trajviz_obs.compat import project_view
+    from trajviz_obs.dashboard_timeline import timeline_builder
+
+    children = ["reviewer-east-collision", "reviewer-west-collision"]
+    second = task(children[1])
+    second.update(id="part-second", callID="call-second")
+    run = load_run(str(write(tmp_path, native(
+        messages=[message(parts=[task(children[0]), second])],
+        children=[native(child, parent="root", messages=[message(sid=child)]) for child in children],
+    ))))
+
+    lanes = project_view(run, run.view("agent_swimlane")).data["lanes"]
+    summaries = project_view(run, run.view("agents")).data
+    chart = timeline_builder()(run.steps)
+    for labels in ([lane["label"] for lane in lanes], [row["label"] for row in summaries],
+                   list(chart.layout.yaxis.categoryarray)):
+        assert len(labels) == len(set(labels)) == 3
+        assert any(label.endswith("· #1") for label in labels)
+        assert any(label.endswith("· #2") for label in labels)
+
+
+def test_normalization_excludes_user_spawns_conflicting_targets_and_fork_aliases():
+    def conflicted(child, other):
+        part = task(child)
+        part["state"]["metadata"]["sessionID"] = other
+        return part
+
+    confirmed = task("child")
+    confirmed["tool"] = "Agent"
+    forked_from = native("from", parent="root")
+    forked_from["session"]["forkedFrom"] = {}
+    forked_from_id = native("from-id", parent="root")
+    forked_from_id["session"]["forkedFromID"] = "root"
+    payload = native(
+        messages=[
+            message("user", role="user", parts=[task("user-only")]),
+            message(parts=[conflicted("child", "ambiguous"), conflicted("invalid-alias", None),
+                           task("from"), task("from-id"), confirmed]),
+        ],
+        children=[native("child", parent="root"), native("ambiguous", parent="root"),
+                  native("invalid-alias", parent="root"), native("user-only", parent="root"),
+                  forked_from, forked_from_id],
+    )
+    result = normalize(payload)
+    assert [row["info"]["id"] for row in result["session_manifest"]] == ["root", "child"]
+    assert {row["info"]["sessionID"] for row in result["messages"]} == {"root", "child"}
+    assert result[NATIVE_KEY] == payload
+
+
 @pytest.mark.parametrize("mutation", [
     lambda p: p.update(schema_version=2),
     lambda p: p.update(schema_version=True),

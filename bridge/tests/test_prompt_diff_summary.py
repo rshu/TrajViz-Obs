@@ -63,6 +63,57 @@ def test_only_adjacent_assistant_steps_in_the_same_session_are_compared(tmp_path
     assert prompt_diff_pair(_detail(run, distant), run) is None
 
 
+def test_child_summary_compares_its_own_requests_across_interleaved_agents(tmp_path, monkeypatch):
+    reviewer = native("reviewer", parent="root", messages=[
+        _message("review-user", 21, sid="reviewer", role="user"),
+        _message("review-first", 22, sid="reviewer"),
+        _message("review-second", 40, sid="reviewer"),
+    ])
+    tester = native("tester", parent="root", messages=[
+        _message("test-user", 25, sid="tester", role="user"),
+        _message("test-first", 30, sid="tester"),
+    ])
+    test_call = task("tester")
+    test_call.update(id="part-test", callID="call-test")
+    source = native(messages=[
+        _message("u", 10, role="user"),
+        _message("a", 20, parts=[task("reviewer"), test_call]),
+        _message("b", 35),
+    ], children=[reviewer, tester])
+    run = load_run(str(write(tmp_path, source)))
+    root, _ = _capture(tmp_path, "a", 20, "ROOT_PLAN")
+    _, first = _capture(tmp_path, "review-first", 22, "REVIEW_BEFORE",
+                        sid="reviewer", user_message_id="review-user")
+    _capture(tmp_path, "test-first", 30, "SIBLING_TEST", sid="tester", user_message_id="test-user")
+    _capture(tmp_path, "b", 35, "ROOT_FOLLOWUP")
+    _, last = _capture(tmp_path, "review-second", 40, "REVIEW_AFTER",
+                       sid="reviewer", user_message_id="review-user")
+    bind_request_scope(run, root, "root")
+
+    indices = {step["id"]: step["index"] for step in run.steps}
+    assert indices["review-first"] < indices["test-first"] < indices["review-second"]
+    assert prompt_diff_pair(_detail(run, first), run) is None
+    assert prompt_diff_pair(_detail(run, last), run) == {
+        "before_step": indices["review-first"], "after_step": indices["review-second"],
+        "basis": "previous_verified_native_assistant_request",
+    }
+    calls = []
+
+    def model(config, system, messages):
+        calls.append(messages[0]["content"])
+        return json.dumps({"signal": "Review changed.", "implication": "Recheck the plan.", "verify": "Read the tests."})
+
+    monkeypatch.setattr(assistant, "complete_chat", model)
+    config = AnalysisLLMConfig("https://example.test/v1", "fixture-key", "fixture-model", "openai",
+                               None, 1024, 30, "session")
+    result = summarize_prompt_diff(run, last["request_id"], "en",
+                                   settings=AnalysisSettings(config=config, language="en"),
+                                   expected_baseline=first["request_id"])
+    assert "Review changed." in result
+    assert len(calls) == 1 and all(value in calls[0] for value in ("REVIEW_BEFORE", "REVIEW_AFTER"))
+    assert not any(value in calls[0] for value in ("ROOT_PLAN", "SIBLING_TEST", "ROOT_FOLLOWUP"))
+
+
 def test_summary_uses_exact_selection_and_only_changed_modules(tmp_path, monkeypatch):
     run = _trace(tmp_path)
     root, first = _capture(tmp_path, "a", 1, "Write a plan.")

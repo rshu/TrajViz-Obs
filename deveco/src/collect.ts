@@ -16,6 +16,7 @@ export type NativeSource = {
 const MAX_BYTES = 32 * 1024 * 1024
 const MAX_SESSIONS = 64
 const MAX_MESSAGES = 200_000
+const SPAWN_TOOLS = new Set(['task', 'subagent', 'agent'])
 const encoder = new TextEncoder()
 export const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -46,13 +47,16 @@ function messages(value: unknown, sessionID: string): NativeMessage[] {
 
 function childReferences(rows: NativeMessage[]): string[] {
   const refs = new Set<string>()
-  for (const row of rows) for (const part of row.parts) {
-    if (part.type !== 'tool' || !['task', 'subagent'].includes(String(part.tool))) continue
-    const metadata = record(record(part.state).metadata)
-    const lower = metadata.sessionId, upper = metadata.sessionID
-    if (lower !== undefined && upper !== undefined && lower !== upper) continue
-    const id = lower ?? upper
-    if (validID(id)) refs.add(id)
+  for (const row of rows) {
+    if (row.info.role !== 'assistant') continue
+    for (const part of row.parts) {
+      if (part.type !== 'tool' || typeof part.tool !== 'string' || !SPAWN_TOOLS.has(part.tool.toLowerCase())) continue
+      const metadata = record(record(part.state).metadata)
+      const lower = metadata.sessionId, upper = metadata.sessionID
+      if (lower !== undefined && upper !== undefined && lower !== upper) continue
+      const id = lower ?? upper
+      if (validID(id)) refs.add(id)
+    }
   }
   return [...refs]
 }
@@ -70,7 +74,8 @@ export async function captureSession(client: HostClient, sessionID: string, dire
     if (total > MAX_BYTES) throw new Error('DevEco session family exceeds 32 MiB; export a smaller source explicitly.')
   }
   const options = (id: string) => ({ path: { id }, query: { directory }, signal, throwOnError: true })
-  const read = async (id: string, known?: Record<string, unknown>): Promise<NativeSource> => {
+  const childOptions = (id: string) => ({ ...options(id), throwOnError: false })
+  const read = async (id: string, known?: Record<string, unknown>): Promise<NativeSource | null> => {
     signal?.throwIfAborted()
     if (seen.has(id)) throw new Error('Cyclic or duplicate DevEco child session relationship.')
     if (seen.size >= MAX_SESSIONS) throw new Error('DevEco session family exceeds 64 sessions.')
@@ -82,17 +87,24 @@ export async function captureSession(client: HostClient, sessionID: string, dire
       throw new Error('DevEco session belongs to another project directory.')
     }
     account(info)
-    const rows = messages(data(await client.session.messages(options(id)), 'message read'), id)
+    const history = await client.session.messages(known ? childOptions(id) : options(id))
     signal?.throwIfAborted()
+    // The recorded delegation remains, while the bridge reports unavailable child history.
+    if (known && history?.response?.status === 404) return null
+    const rows = messages(data(history, 'message read'), id)
     account(rows)
     const children: NativeSource[] = []
     for (const childID of childReferences(rows)) {
       signal?.throwIfAborted()
       if (seen.has(childID)) throw new Error('Cyclic or duplicate DevEco child session relationship.')
-      const child = data(await client.session.get(options(childID)), 'child session read')
+      const response = await client.session.get(childOptions(childID))
+      signal?.throwIfAborted()
+      if (response?.response?.status === 404) continue
+      const child = data(response, 'child session read')
       if (!object(child) || child.id !== childID) throw new Error('DevEco child response does not match its task reference.')
       if (child.parentID !== id || child.fork || child.forkedFrom || child.forkedFromID) continue
-      children.push(await read(childID, child))
+      const captured = await read(childID, child)
+      if (captured) children.push(captured)
     }
     return { source_format: 'deveco_v1', schema_version: 1,
       directory: info.directory,

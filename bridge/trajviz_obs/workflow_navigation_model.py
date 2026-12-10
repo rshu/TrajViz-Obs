@@ -9,7 +9,7 @@ from typing import Any
 from agent_trajviz import Trajectory
 from agent_trajviz.insight.session import MAX_STEPS
 
-from .deveco import _SPAWN_TOOLS, NATIVE_KEY, _dict, is_native
+from .deveco import _SPAWN_TOOLS, NATIVE_KEY, _child_parent_matches, _dict, _spawn_targets, is_native
 
 
 def _identity(value: Any) -> str:
@@ -36,20 +36,21 @@ def _capture_sessions(source: dict) -> dict[str, tuple[str | None, dict]]:
 
 
 def _workflow_rows(steps: list[dict], messages: list, sessions: dict):
-    """Match each assistant card to the same native message used by Workflow."""
+    """Match Workflow user and assistant cards to their recorded native owners."""
     rows = []
     for step in steps:
         session = _identity(step.get("session_id"))
         message_id = _identity(step.get("id")) or _identity(step.get("message_id"))
+        role = step.get("role")
         index, position = step.get("index"), step.get("raw_index")
         if (
-            step.get("role") != "assistant" or session not in sessions or not message_id
+            role not in {"assistant", "user"} or session not in sessions or not message_id
             or type(index) is not int or index < 0 or type(position) is not int or not 0 <= position < len(messages)
         ):
             continue
         message = _dict(messages[position])
         info = _dict(message.get("info"))
-        if info.get("id") == message_id and info.get("sessionID") == session and info.get("role") == "assistant":
+        if info.get("id") == message_id and info.get("sessionID") == session and info.get("role") == role:
             rows.append((index, session, message_id, step, message))
     indices = Counter(row[0] for row in rows)
     identities = Counter((row[1], row[2]) for row in rows)
@@ -76,7 +77,7 @@ def _visible_tool_positions(step: dict) -> tuple[int, dict[tuple[str, str], int 
 
 def _confirmed_parent(captured: dict, child: str, parent: str) -> bool:
     ancestry, info = captured.get(child, (None, {}))
-    return ancestry == parent and info.get("parentID") == parent and not info.get("fork")
+    return ancestry == parent and _child_parent_matches(info, parent)
 
 
 def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
@@ -97,9 +98,9 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
         state = _dict(part.get("state"))
         metadata = _dict(state.get("metadata"))
         title = _identity(_dict(state.get("input")).get("description"))
-        targets = {_identity(metadata.get(key)) for key in ("sessionID", "sessionId")} - {""}
-        child = next(iter(targets)) if len(targets) == 1 else ""
-        if len(targets) > 1 or (call and call_counts[call] > 1):
+        targets, conflicting = _spawn_targets(metadata)
+        child = next(iter(targets)) if targets and not conflicting else ""
+        if conflicting or (call and call_counts[call] > 1):
             status = "ambiguous"
         elif not call or not child:
             status = "unconfirmed"
@@ -107,8 +108,6 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
             status = "unavailable"
         elif not _confirmed_parent(captured, child, parent) or child not in sessions:
             status = "unconfirmed"
-        elif not sessions[child]["steps"]:
-            status = "unavailable"
         else:
             status = "linked"
         if status in {"ambiguous", "unconfirmed"}:
@@ -159,16 +158,20 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             continue
         title = _identity(info.get("title"))
         sessions[session] = {"label": ("Main agent" if session == root else title or session)[:120],
-                             "steps": [], "callers": [], "shared": False, "uncertain_caller": False}
+                             "steps": [], "users": [], "callers": [], "shared": False, "uncertain_caller": False}
 
     rows = _workflow_rows(run.steps[:MAX_STEPS], messages, sessions)
-    for index, session, *_ in rows:
-        sessions[session]["steps"].append(index)
-    if root not in sessions or not sessions[root]["steps"]:
-        return None
-
+    users = {}
     steps = {}
+    if root not in sessions:
+        return None
     for index, session, message_id, step, message in rows:
+        identity = json.dumps((session, message_id), ensure_ascii=False, separators=(",", ":"))
+        if step["role"] == "user":
+            users[index] = {"id": identity, "session": session}
+            sessions[session]["users"].append(index)
+            continue
+        sessions[session]["steps"].append(index)
         tool_count, positions = _visible_tool_positions(step)
         children, uncertain = _delegations(message, session, captured, sessions, positions)
         for child_session in uncertain:
@@ -178,12 +181,17 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
                 sessions[child["session"]]["callers"].append({"step": index, "call": child["call"]})
         preview = _identity(step.get("text_preview"))
         steps[index] = {
-            "id": json.dumps((session, message_id), ensure_ascii=False, separators=(",", ":")),
+            "id": identity,
             "session": session,
             "label": " ".join(preview.split())[:100],
             "children": children,
             "tool_count": tool_count,
         }
-    for frame in sessions.values():
+    outside_view = Counter(
+        _identity(step.get("session_id")) for step in run.steps[MAX_STEPS:]
+        if step.get("role") in {"user", "assistant"}
+    )
+    for session, frame in sessions.items():
         frame["shared"] = len(frame["callers"]) > 1
-    return {"root": root, "sessions": sessions, "steps": steps}
+        frame["steps_beyond_limit"] = outside_view[session]
+    return {"root": root, "sessions": sessions, "steps": steps, "user_steps": users}
