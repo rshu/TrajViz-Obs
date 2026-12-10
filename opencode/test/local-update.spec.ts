@@ -17,7 +17,7 @@ async function fixture(options: { advance?: boolean } = {}) {
   const publisher = path.join(directory, 'publisher'), root = path.join(directory, 'checkout'), adapter = path.join(root, 'opencode')
   await mkdir(path.join(publisher, 'opencode/src'), { recursive: true })
   await writeFile(path.join(publisher, 'package.json'), JSON.stringify({ name: 'trajviz-obs', private: true }))
-  await writeFile(path.join(publisher, '.gitignore'), 'node_modules/\nopencode/dist/\nopencode/runtime/\nopencode/src/shared/\nopencode/src/types.ts\nopencode/LICENSE\n.env\n.env.*\n.pytest_cache/\n.venv/\n.ruff_cache/\n.DS_Store\n*.log\ndocs/\n.claude/\n.claude-plugin/types/\n.playwright-mcp/\nprivate.ignore\n')
+  await writeFile(path.join(publisher, '.gitignore'), 'node_modules/\nopencode/dist/\nopencode/runtime/\nopencode/src/shared/\nopencode/src/types.ts\nopencode/LICENSE\ndeveco/dist/\ndeveco/runtime/\ndeveco/LICENSE\n.env\n.env.*\n.pytest_cache/\n.venv/\n.ruff_cache/\n.DS_Store\n*.log\ndocs/\n.claude/\n.claude-plugin/types/\n.playwright-mcp/\nprivate.ignore\n')
   await mkdir(path.join(publisher, 'bridge'), { recursive: true })
   await writeFile(path.join(publisher, 'bridge/trajviz_obs_cli.py'), '# Fixture Python entry')
   await writeFile(path.join(publisher, 'opencode/src/local-update.ts'), '// Loaded fixture extension\n')
@@ -28,14 +28,30 @@ async function fixture(options: { advance?: boolean } = {}) {
   await writeFile(path.join(publisher, 'pi/package.json'), JSON.stringify({ name: 'trajviz-obs-pi', version: '0.1.1' }))
   await writeFile(path.join(publisher, 'pi/trajviz-obs.ts'), '// Pi source fixture')
   await writeFile(path.join(publisher, 'pi/src/index.ts'), '// Pi fixture implementation')
+  await mkdir(path.join(publisher, 'deveco/src'), { recursive: true })
+  await mkdir(path.join(publisher, 'deveco/scripts'), { recursive: true })
+  await writeFile(path.join(publisher, 'LICENSE'), 'Fixture license')
+  await writeFile(path.join(publisher, 'deveco/scripts/update.mjs'), '// Loaded external DevEco updater entry')
+  await writeFile(path.join(publisher, 'deveco/src/index.ts'), "export const version = '0.1.1'\n")
+  await writeFile(path.join(publisher, 'deveco/src/tui.ts'), "export const tuiVersion = '0.1.1'\n")
+  await writeFile(path.join(publisher, 'deveco/build.ts'), `import { mkdir, copyFile } from 'node:fs/promises'
+const built = await Bun.build({ entrypoints: ['./src/index.ts', './src/tui.ts'], outdir: './dist', target: 'bun' })
+if (!built.success) throw new Error('DevEco fixture bundle failed')
+await mkdir('runtime/bridge', { recursive: true })
+await copyFile('../bridge/trajviz_obs_cli.py', 'runtime/bridge/trajviz_obs_cli.py')
+await copyFile('../LICENSE', 'LICENSE')
+`)
+  const devecoManifest = (version: string) => JSON.stringify({ name: 'trajviz-obs-deveco', version, private: true, scripts: { build: 'bun run build.ts' } })
+  await writeFile(path.join(publisher, 'deveco/package.json'), devecoManifest('0.1.1'))
   await runLocalUpdateCommand('bun', ['install', '--ignore-scripts'], path.join(publisher, 'opencode'))
+  await runLocalUpdateCommand('bun', ['install', '--ignore-scripts'], path.join(publisher, 'deveco'))
   await git(publisher, 'init', '-b', 'main'); await git(publisher, 'config', 'user.email', 'fixture@example.invalid'); await git(publisher, 'config', 'user.name', 'Fixture')
   await git(publisher, 'add', '.'); await git(publisher, 'commit', '-m', 'Base fixture')
   await git(directory, 'clone', publisher, root); await git(root, 'remote', 'set-url', 'origin', origin)
   await git(root, 'config', `url.${publisher}.insteadOf`, origin)
   await git(root, 'config', 'user.email', 'fixture@example.invalid'); await git(root, 'config', 'user.name', 'Fixture')
   const current = (await git(root, 'rev-parse', 'HEAD')).trim()
-  const advance = async () => { await writeFile(path.join(publisher, 'opencode/package.json'), manifest('0.5.6')); await writeFile(path.join(publisher, 'pi/package.json'), JSON.stringify({ name: 'trajviz-obs-pi', version: '0.1.2' })); await git(publisher, 'add', '.'); await git(publisher, 'commit', '-m', 'Update fixture'); return (await git(publisher, 'rev-parse', 'HEAD')).trim() }
+  const advance = async () => { await writeFile(path.join(publisher, 'opencode/package.json'), manifest('0.5.6')); await writeFile(path.join(publisher, 'pi/package.json'), JSON.stringify({ name: 'trajviz-obs-pi', version: '0.1.2' })); await writeFile(path.join(publisher, 'deveco/package.json'), devecoManifest('0.1.2')); await writeFile(path.join(publisher, 'deveco/src/index.ts'), "export const version = '0.1.2'\n"); await writeFile(path.join(publisher, 'deveco/src/tui.ts'), "export const tuiVersion = '0.1.2'\n"); await git(publisher, 'add', '.'); await git(publisher, 'commit', '-m', 'Update fixture'); return (await git(publisher, 'rev-parse', 'HEAD')).trim() }
   const available = options.advance === false ? current : await advance()
   const calls: { command: string; args: string[]; signal?: AbortSignal }[] = []
   let intercept: undefined | ((command: string, args: string[]) => void | Promise<void>)
@@ -269,11 +285,20 @@ describe('server-owned local checkout updates', () => {
     for (const pid of [undefined, 0, -1, NaN, 1.5]) expect(updateProcessTreeCommand(pid, 'win32')).toBeUndefined()
   })
 
-  for (const adapter of ['opencode', 'pi'] as const) test(`a real detached ${adapter} snapshot worker survives a replacement observer and publishes a durable result`, async () => {
-    const h = await fixture(), entryURL = adapter === 'pi' ? pathToFileURL(path.join(h.root, 'pi/trajviz-obs.ts')).href : h.entryURL
-    const updater = new LocalCheckoutUpdater({ adapter, entryURL: `${entryURL}?__opencode_reload=original#old`, remoteVersion: async () => adapter === 'pi' ? '0.1.2' : '0.5.6' })
+  for (const adapter of ['opencode', 'pi', 'deveco'] as const) test(`a real detached ${adapter} snapshot worker survives a replacement observer and publishes a durable result`, async () => {
+    const h = await fixture(), entryURL = adapter === 'pi' ? pathToFileURL(path.join(h.root, 'pi/trajviz-obs.ts')).href
+      : adapter === 'deveco' ? pathToFileURL(path.join(h.root, 'deveco/scripts/update.mjs')).href : h.entryURL
+    const previousVersion = adapter === 'opencode' ? '0.5.5' : '0.1.1', installedVersion = adapter === 'opencode' ? '0.5.6' : '0.1.2'
+    const privateConfig = path.join(h.root, 'deveco/.env.local')
+    if (adapter === 'deveco') {
+      await runLocalUpdateCommand('bun', ['run', 'build'], path.join(h.root, 'deveco'))
+      await writeFile(privateConfig, 'DEVECO_PRIVATE_FIXTURE=preserve-me')
+      expect(await readFile(path.join(h.root, 'deveco/dist/index.js'), 'utf8')).toContain('0.1.1')
+      expect(await readFile(path.join(h.root, 'deveco/dist/tui.js'), 'utf8')).toContain('0.1.1')
+    }
+    const updater = new LocalCheckoutUpdater({ adapter, entryURL: `${entryURL}?__opencode_reload=original#old`, remoteVersion: async () => installedVersion })
     const checked = await updater.check(); expect(checked.state).toBe('available')
-    expect(checked.plan?.currentVersion).toBe(adapter === 'pi' ? '0.1.1' : '0.5.5')
+    expect(checked.plan?.currentVersion).toBe(previousVersion)
     const id = randomUUID(), updating = updater.apply(checked.plan!.token, { jobID: id })
     const replacement = new LocalCheckoutUpdater({ adapter, entryURL: `${entryURL}?__opencode_reload=reconnected#new` })
     let observed = await replacement.poll(id)
@@ -283,8 +308,52 @@ describe('server-owned local checkout updates', () => {
     expect(result.state).toBe('updated'); expect((await git(h.root, 'rev-parse', 'HEAD')).trim()).toBe(h.available)
     const durable = await replacement.poll(id)
     expect(durable.state).toBe('finished'); if (durable.state === 'finished') expect(durable.result).toEqual(result)
-    if (adapter === 'pi') expect(result.text).toContain('Pi reloads extensions when it is idle'); else expect(result.text).toContain('/obs update --check to verify')
+    const receipt = JSON.parse(await readFile(result.receipt!, 'utf8'))
+    expect(result).toMatchObject({ installedVersion, previousVersion, finishedAt: receipt.finishedAt })
+    expect(receipt).toMatchObject({ state: 'updated', adapter, current: h.current, installed: h.available, version: installedVersion, previousVersion, restartRequired: true })
+    if (adapter === 'deveco') {
+      expect(result.text).toContain('Fully exit and reopen DevEco Code')
+      expect(result.text).not.toContain('/obs update --check')
+      expect(await readFile(path.join(h.root, 'deveco/dist/index.js'), 'utf8')).toContain('0.1.2')
+      expect(await readFile(path.join(h.root, 'deveco/dist/tui.js'), 'utf8')).toContain('0.1.2')
+      expect(await readFile(path.join(h.root, 'deveco/runtime/bridge/trajviz_obs_cli.py'), 'utf8')).toBe('# Fixture Python entry')
+      expect(await readFile(privateConfig, 'utf8')).toBe('DEVECO_PRIVATE_FIXTURE=preserve-me')
+      expect(await readFile(path.join(h.root, 'deveco/LICENSE'), 'utf8')).toBe('Fixture license')
+      expect((await git(h.root, 'status', '--porcelain')).trim()).toBe('')
+      // Pi can have the same package version in this shared checkout. Its reload
+      // status still cannot be inferred from DevEco's worker receipt.
+      const pi = new LocalCheckoutUpdater({ adapter: 'pi', entryURL: pathToFileURL(path.join(h.root, 'pi/trajviz-obs.ts')).href, loadedAt: 0 })
+      const piStatus = await pi.check()
+      expect(piStatus).toMatchObject({ state: 'current', installedVersion })
+      expect(piStatus.restartRequired).toBeUndefined()
+      expect(piStatus.finishedAt).toBeUndefined()
+
+      const openCodeStatus = await h.updater.check()
+      expect(openCodeStatus.state).toBe('current')
+      expect(openCodeStatus.installedVersion).toBeUndefined()
+      expect(openCodeStatus.text).toContain('Rebuild the OpenCode adapter')
+      await runLocalUpdateCommand('bun', ['run', 'build'], h.adapter)
+      const rebuilt = await h.updater.check()
+      expect(rebuilt).toMatchObject({ state: 'current', installedVersion: '0.5.6' })
+      expect(rebuilt.text).not.toContain('Rebuild the OpenCode adapter')
+    } else if (adapter === 'pi') expect(result.text).toContain('Pi reloads extensions when it is idle')
+    else expect(result.text).toContain('/obs update --check to verify')
   }, 20_000)
+
+  for (const output of ['runtime/bridge/private-settings.json', 'dist/.env.local']) test(`private DevEco ${output} is preserved by refusing an unsafe update`, async () => {
+    const h = await fixture(), adapter = path.join(h.root, 'deveco')
+    await runLocalUpdateCommand('bun', ['run', 'build'], adapter)
+    const file = path.join(adapter, output)
+    await writeFile(file, 'Private DevEco settings')
+    const updater = new LocalCheckoutUpdater({ adapter: 'deveco', entryURL: pathToFileURL(path.join(adapter, 'scripts/update.mjs')).href, run: h.run, inlineWorker: true, remoteVersion: async () => '0.1.2' })
+    const checked = await updater.check()
+    expect(checked.state).toBe('blocked')
+    expect(checked.plan).toBeUndefined()
+    expect(checked.text).toContain('cannot safely replace')
+    expect(await readFile(file, 'utf8')).toBe('Private DevEco settings')
+    expect((await git(h.root, 'rev-parse', 'HEAD')).trim()).toBe(h.current)
+    expect(h.calls.some(call => call.args.includes('fetch') || call.args.includes('merge'))).toBe(false)
+  })
 
   test('host source registration is checked on inspection and again before dispatch', async () => {
     const h = await fixture(); let allowed = true; const directories: string[] = []

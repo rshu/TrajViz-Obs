@@ -76,7 +76,7 @@ Append its built entry to the singular `plugin` array in `~/.config/deveco/devec
 }
 ```
 
-Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL for trajectory diagnostics and Prompt Evolution. This adapter does not register native `/obs` commands or panes. Its optional Captured components tab shows independent component observations without inferred request links or automatic deltas.
+Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL for trajectory diagnostics and Prompt Evolution. The optional TUI entry adds native [update commands](deveco/README.md#update-remove-or-troubleshoot). The Captured components tab shows independent component observations without inferred request links or automatic deltas.
 
 A separate [complete HTTP request capture opt-in](deveco/README.md#capture-complete-provider-requests) records the serialized provider body and feeds Prompt Evolution for the host-selected native session. Native trace ancestry and the matching processor identity log provide a step link only after native assistant ownership is verified. Pending requests and title/auxiliary requests remain unlinked. See the [DevEco Code guide](deveco/README.md) for setup, commands, capture boundaries, and limitations.
 
@@ -140,7 +140,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 
 ### DevEco Code
 
-The `obs` tool can show a native update notice for an official checkout on `main`. [Update and rebuild the adapter](deveco/README.md#update-remove-or-troubleshoot), then restart DevEco Code to load it.
+With the [TUI entry configured](deveco/README.md#install-from-a-checkout), run `/obs-update-check` to review the available version and `/obs-update` to confirm the update and rebuild. Restart DevEco Code to load the build. The [DevEco guide](deveco/README.md#update-remove-or-troubleshoot) also covers updating from a regular shell and resuming a session.
 
 ## Use
 

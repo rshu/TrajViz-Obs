@@ -2,7 +2,7 @@
 
 An experimental adapter for inspecting DevEco Code session trajectories and how each model request is constructed. With complete request capture enabled, **Prompt Evolution** shows the serialized provider request and links it to its native assistant step. The adapter shares TrajViz's Python analysis engine, runtime dashboard, and separate Captured components panel with the other adapters.
 
-The adapter targets the plugin interface shipped with **DevEco Code 0.2.6**. It is separate from the OpenCode 2 adapter: DevEco Code uses a **`plugin` array (singular)** and loads the built JavaScript entry. Native panes, OpenCode 2 RPC, automatic updates, and model-assisted analysis/labeling are not provided by this adapter.
+The adapter targets the plugin interface shipped with **DevEco Code 0.2.6**. It is separate from the OpenCode 2 adapter: DevEco Code uses a **`plugin` array (singular)** and loads the built JavaScript entry. The adapter also has a separate TUI entry for update commands.
 
 ## Install from a checkout
 
@@ -24,6 +24,14 @@ Add the built entry to `~/.config/deveco/deveco.jsonc`. Preserve existing config
 }
 ```
 
+To enable native update commands, append the TUI entry to the `plugin` array in `~/.config/deveco/tui.json`:
+
+```json
+{
+  "plugin": ["file:///absolute/path/TrajViz-Obs/deveco/dist/tui.js"]
+}
+```
+
 Keep the checkout and its installed dependencies in place. A project-specific `deveco.jsonc` can use the same entry instead. Quit DevEco Code and relaunch it from the project you want to inspect:
 
 ```sh
@@ -42,11 +50,12 @@ Call the obs tool with command "help".
 Call the obs tool with command "dashboard" and show me the returned local URL.
 ```
 
-The tool input is `{ "command": "dashboard" }`. Open the returned URL in your browser. This is a custom agent tool; this adapter does not register a native `/obs` terminal command or pane. The host may use its configured coding model to select the tool, but the diagnostic tool itself makes no model calls.
+The tool input is `{ "command": "dashboard" }`. Open the returned URL in your browser. The host may use its configured coding model to select the tool. The native TUI commands handle updates separately.
 
 | Tool command | Result |
 | --- | --- |
 | `help` | Supported commands and syntax |
+| `update --check` | Loaded, installed, and official Obs versions |
 | `overview` / `brief` | Session summary / brief diagnostics |
 | `issues`, `health`, `agents`, `context`, `timeline` | Diagnostic views |
 | `view` / `view <id> --limit 25 --offset 0 --json` | View catalog / a paged diagnostic view |
@@ -165,7 +174,22 @@ These passive component observations use the private writer and evidence limits 
 
 ## Update, remove, or troubleshoot
 
-On an official checkout on `main`, using `obs` can show a native toast when a newer release is available. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in DevEco Code’s launch environment to turn it off. To update, fast-forward the checkout, rerun the locked install and build in `deveco`, and fully restart DevEco Code. To remove the adapter, remove its config entry and restart.
+In the TUI, run `/obs-update-check` to see the installed and available revisions. Run `/obs-update` to review and confirm the update. It requires a clean official checkout on `main` tracking `origin/main`. Finish work in any session using the checkout before confirming. The updater fast-forwards to the reviewed revision, installs locked dependencies, and builds both entries.
+
+When other adapters share this checkout, the Git update also advances their source. Rebuild their bundles separately, or use separate checkouts for independent updates.
+
+Fully quit and reopen DevEco Code afterward. From the project directory, use `deveco --continue` for its most recent session or `deveco --session <id>` to resume a specific session.
+
+For installs without the TUI entry, run these commands from the TrajViz-Obs checkout in a terminal:
+
+```sh
+bun deveco/scripts/update.mjs --check
+bun deveco/scripts/update.mjs
+```
+
+If you are upgrading from a build that predates the updater, first fast-forward the checkout and rebuild with the installation commands above.
+
+On an official checkout on `main`, using `obs` can show a native update toast. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in DevEco Code’s launch environment to turn it off. To remove Obs, remove its entries from the DevEco and TUI config files and restart.
 
 If the `obs` tool is missing, check the singular `plugin` array, the absolute `dist/index.js` path, the build output, and the full process restart. If runtime setup fails, verify Python/uv and network access, then invoke `doctor` again. DevEco account/model setup belongs to the host and is independent of TrajViz capture. If the host requires product agreements before dispatch, review them with `deveco auth consent`.
 

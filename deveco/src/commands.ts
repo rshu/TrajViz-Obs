@@ -1,5 +1,6 @@
 import { parseArgs } from '../../hooks/lib/args.js'
 import { Backend } from './backend.js'
+import { describeDevEcoUpdate, UPDATE_COMMAND } from './update-notice.js'
 
 export const HELP = `TrajViz Obs for DevEco Code
 Invoke the obs tool with {"command":"dashboard"}, or ask DevEco Code to invoke it.
@@ -16,6 +17,7 @@ Commands
   sessions [1–500]          Native sessions in this project
   json                     Export trajectory and views into private session artifacts
   doctor                   Analysis-runtime health
+  update --check           Loaded, installed, and official Obs versions
   help
 
 No command calls an analysis model or enables prompt capture. The host may use its
@@ -36,6 +38,11 @@ const rendered = (value: Record<string, unknown>) => {
 export async function runCommand(backend: Backend, sessionID: string, input = '', signal?: AbortSignal): Promise<string> {
   if (input.length > 8192 || input.includes('\0')) throw new Error('The obs command is too long or contains NUL.')
   const { sub, positional, flags } = parseArgs(input)
+  if (sub === 'update') {
+    if (input.trim() === 'update') return UPDATE_COMMAND
+    if (input.trim() === 'update --check') return describeDevEcoUpdate(signal)
+    throw new Error('Usage: update --check. ' + UPDATE_COMMAND)
+  }
   const allowed = sub === 'view' ? ['limit', 'offset', 'json', 'request-id'] : sub === 'dashboard' ? ['port'] : []
   if (Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Unsupported option. ${HELP}`)
   if (sub === 'help') return HELP

@@ -88,7 +88,9 @@ test('commands use bounded structured bridge arguments and reject unsupported wr
   h.backend.inspect = async (...args) => { calls.push(args); return { text: 'Fixture diagnostics' } }
   expect(await runCommand(h.backend, 'ses_main', 'issues')).toBe('Fixture diagnostics')
   expect(calls[0]!.slice(0, 3)).toEqual(['ses_main', 'view', ['issues', '--limit', '25', '--offset', '0', '--json']])
-  for (const input of ['json --out /some/file', 'dashboard --html /some/file', 'view anything --limit 999999', 'view --offset -1', 'analyze explain', 'update', 'view ../../secret']) {
+  expect(await runCommand(h.backend, '', 'update')).toContain('bun deveco/scripts/update.mjs --check')
+  expect(calls).toHaveLength(1)
+  for (const input of ['json --out /some/file', 'dashboard --html /some/file', 'view anything --limit 999999', 'view --offset -1', 'analyze explain', 'update --yes', 'view ../../secret']) {
     await expect(runCommand(h.backend, 'ses_main', input)).rejects.toThrow()
   }
   expect(calls).toHaveLength(1)
