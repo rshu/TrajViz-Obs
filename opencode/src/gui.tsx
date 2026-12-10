@@ -12,7 +12,10 @@ import { errorMessage as errorText, safeText, TABS, compact, duration, failures,
 import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments } from './presentation.js'
 
 const PANEL = 'main'
-const declaration = Plugin.define({ stores: { settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean) }), { watch: null, statusline: null }) } })
+const declaration = Plugin.define({ stores: {
+  settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean) }), { watch: null, statusline: null }),
+  updateNotices: Store.global(Schema.Struct({ values: Schema.Record(Schema.String, Schema.Struct({ checkedAt: Schema.Number, shown: Schema.optionalKey(Schema.String) })) }), { values: {} }),
+} })
 type GuiContext = Parameters<Plugin.Setup<typeof declaration>>[0]
 const css = `
 .obs-ui{--obs-danger:color-mix(in srgb,var(--v2-state-fg-danger,var(--text-diff-delete-base,var(--text-on-critical-base,var(--icon-critical-base,light-dark(#b82d35,#f17471))))) 70%,var(--text-strong));--obs-success:color-mix(in srgb,var(--v2-state-fg-success,var(--text-diff-add-base,var(--text-on-success-base,var(--icon-success-base,light-dark(#198b43,#6bd586))))) 55%,var(--text-strong));--obs-warning:color-mix(in srgb,var(--v2-state-fg-warning,var(--icon-warning-base,light-dark(#cb9f34,#f2cf76))) 45%,var(--text-strong));--obs-agent:color-mix(in srgb,var(--icon-agent-plan-base) 85%,var(--text-strong));--obs-info:color-mix(in srgb,var(--text-interactive-base) 90%,var(--text-strong));--obs-neutral:color-mix(in srgb,var(--text-base) 85%,var(--text-strong));font:inherit;font-size:13px;line-height:1.5;color:inherit;min-width:0;box-sizing:border-box}
@@ -60,6 +63,7 @@ export function setup(ctx: GuiContext): () => void {
   const notice = (text: string, error = false) => { ctx.toast.show({ title: 'TrajViz Obs', description: safeText(text), variant: error ? 'error' : 'default' }) }
   const controller = new GuiController({
     changed: () => setRevision(value => value + 1), notice,
+    updateNoticeStorage: { read: key => ctx.stores.updateNotices.value.values[key], write: (key, value) => ctx.stores.updateNotices.set({ values: { ...ctx.stores.updateNotices.value.values, [key]: value } }) },
     confirm,
   }, ctx.signal)
   const key = `${ctx.id}:${PANEL}`
@@ -104,6 +108,7 @@ export function setup(ctx: GuiContext): () => void {
         throw new Error(invalid)
       }
       const source = session ? origin(session) : await currentOrigin(), parsed = parseArgs(args)
+      if (parsed.sub !== 'update' && parsed.sub !== 'cancel') controller.checkUpdateNotice(source)
       if (parsed.sub === 'cancel') { await controller.cancel(source); return }
       if (parsed.sub === 'watch' || parsed.sub === 'statusline') {
         const option = parsed.positional[0]

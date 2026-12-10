@@ -165,7 +165,7 @@ These passive component observations use the private writer and evidence limits 
 
 ## Update, remove, or troubleshoot
 
-Update your checkout and rerun the locked install/build in `deveco`, then fully restart DevEco Code. Remove its entry from the configuration and restart to disable the adapter. There is no adapter-managed update command.
+On an official checkout on `main`, using `obs` can show a native toast when a newer release is available. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in DevEco Code’s launch environment to turn it off. To update, fast-forward the checkout, rerun the locked install and build in `deveco`, and fully restart DevEco Code. To remove the adapter, remove its config entry and restart.
 
 If the `obs` tool is missing, check the singular `plugin` array, the absolute `dist/index.js` path, the build output, and the full process restart. If runtime setup fails, verify Python/uv and network access, then invoke `doctor` again. DevEco account/model setup belongs to the host and is independent of TrajViz capture. If the host requires product agreements before dispatch, review them with `deveco auth consent`.
 

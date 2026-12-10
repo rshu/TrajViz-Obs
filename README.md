@@ -105,9 +105,11 @@ In Claude Code, OpenCode TUI or Desktop, and Pi TUI:
 
 The check is read-only. Wait for active tasks to finish before updating. Configuration and telemetry preferences are preserved.
 
+Your coding agent may already announce package updates. For eligible installs that need an Obs notice, the plugin checks in the background when you use `/obs` (the `obs` tool in DevEco Code). Obs checks at most daily and shows each available release once. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the agent’s launch environment, or the OpenCode server’s environment, to turn off Obs notices.
+
 ### Claude Code plugin
 
-Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. In the interactive terminal, `/obs update` requests a plugin reload when Claude Code is idle. If the host declines it, run `/reload-plugins` yourself. Other Claude Code surfaces require `/reload-plugins` or a restart. Local checkouts require a manual update; administrator-managed installations require your administrator.
+Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. In the interactive terminal, `/obs update` requests a plugin reload when Claude Code is idle. If the host declines it, run `/reload-plugins` yourself. Upgrading from 0.3.11 or earlier requires this one-time reload to activate automatic reloads. Other Claude Code surfaces require `/reload-plugins` or a restart. Local checkouts require a manual update; administrator-managed installations require your administrator.
 
 If `/obs update` is unavailable, update from your shell:
 
@@ -124,17 +126,21 @@ To remove a user installation, run `claude plugin uninstall trajviz-obs@trajviz-
 
 Host-managed packages use OpenCode's native updater and reload affected plugin instances. For a clean local checkout on the official repository's `main` branch tracking `origin/main`, `/obs update` confirms the revision, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Exact version and commit pins stay pinned; local changes or custom branches require manual attention.
 
-After a local update, restart the connected server with its matching-version CLI and original launch environment, then reopen the TUI or Desktop. Quitting Desktop alone can leave its server running. See the [OpenCode guide](opencode/README.md#update-or-remove) for restart commands, older-plugin upgrades, and remote servers.
+OpenCode can reload a local build after it changes. Run `/obs update --check` after the interface reconnects to verify the loaded versions. If the earlier build is still loaded, restart the connected server with its matching-version CLI and reopen the TUI or Desktop. See the [OpenCode guide](opencode/README.md#update-or-remove) for restart commands and remote servers.
 
 To remove the plugin, delete its entry from your `plugins` configuration, then restart the server and interface.
 
 ### Pi TUI
 
-Pi-managed Git installations use Pi's package manager. Clean local source checkouts on the official repository's `main` branch tracking `origin/main` update after confirmation, without a Bun build. Pi reloads when the update finishes if it is still idle; otherwise run `/reload` after current work finishes. Other sessions sharing the checkout also need `/reload`. Explicit refs stay pinned, and local changes or custom branches require manual attention.
+Pi-managed Git installations use Pi's package manager. Clean local source checkouts on the official repository's `main` branch tracking `origin/main` update after confirmation, without a Bun build. Pi reloads after the update when the session is idle. If automatic reload cannot finish, run `/reload` after current work ends. Other sessions sharing the checkout also need `/reload`. Explicit refs stay pinned, and local changes or custom branches require manual attention.
 
 For an older Git-installed plugin without `/obs update`, run `pi update git:github.com/rshu/TrajViz-Obs`, then restart Pi or run `/reload`. For a local checkout, see the manual update steps in the [Pi guide](pi/README.md#update-or-remove).
 
 To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`; for a local checkout, pass its path instead. Add `--local` for a project installation and run it from that trusted project. Restart Pi or run `/reload` afterward. See the [Pi guide](pi/README.md#update-or-remove) for details.
+
+### DevEco Code
+
+The `obs` tool can show a native update notice for an official checkout on `main`. [Update and rebuild the adapter](deveco/README.md#update-remove-or-troubleshoot), then restart DevEco Code to load it.
 
 ## Use
 

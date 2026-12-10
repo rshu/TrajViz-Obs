@@ -43,11 +43,11 @@ For a local checkout, use `pi install /absolute/path/to/TrajViz-Obs`. Keep the c
 
 ### Update or remove
 
-For project installations, run update and removal commands from that project after approving its settings in Pi.
+For project installations, run update and removal commands from that project after approving its settings in Pi. Pi announces managed package updates on startup. On a supported local checkout, the first interactive `/obs` use can show a newer release. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` to turn off the latter notice.
 
 Run `/obs update --check` to inspect this plugin’s installation and available revision. Local source checkouts also show the installed and available versions. Wait for Pi to finish its task, then run `/obs update`. Pi-managed Git installations use Pi's package manager; local source checkouts show a confirmation and fast-forward the reviewed revision automatically. Local updates require a clean official checkout on `main` tracking `origin/main`; no Bun build is needed for Pi source installations.
 
-Pi reloads its extensions when the update finishes and Pi is still idle. If new work starts, run `/reload` afterward. Other sessions using the checkout also need `/reload`. Explicit refs, local changes, custom branches, linked worktrees, built local packages, and ambiguous registrations require manual attention. Failed remote checks show the available revision or version as unknown.
+Pi reloads its extensions after the update when the session is idle, including after work that started during the update. If automatic reload cannot finish, run `/reload` after current work ends. Other sessions using the checkout also need `/reload`. Explicit refs, local changes, custom branches, linked worktrees, built local packages, and ambiguous registrations require manual attention. Failed remote checks show the available revision or version as unknown.
 
 If an older plugin does not recognize `/obs update`, run `pi update git:github.com/rshu/TrajViz-Obs` for its managed Git installation, then restart Pi or run `/reload`. Use that native command to repair an incomplete managed update. For a local checkout, run `git pull --ff-only` in the checkout instead; a failed local update reports its repair state under `.git/trajviz-obs-update`.
 

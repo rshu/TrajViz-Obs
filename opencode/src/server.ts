@@ -14,6 +14,11 @@ import { LocalCheckoutUpdater } from './shared/local-update.js'
 import { LocalUpdateJobs } from './local-update-jobs.js'
 import { PromptCapture } from './shared/prompt-capture.js'
 import { registerPromptCapture } from './prompt-capture.js'
+import path from 'node:path'
+import { checkFileUpdateNotice } from './shared/update-notice-store.js'
+import { newerRelease, updateNoticesEnabled } from './shared/update-notice.js'
+import { packageNoticeEligible } from './update-notice.js'
+import manifest from '../package.json' with { type: 'json' }
 
 const optionsSchema = z.object({
   python: z.string().optional(), trajvizSource: z.string().min(1).optional(), cacheRoot: z.string().min(1).optional(),
@@ -30,6 +35,7 @@ const optionsSchema = z.object({
 export default Plugin.define({
   id: 'trajviz-obs',
   async setup(ctx) {
+    const loadedAt = Date.now()
     const backend = new Backend(ctx, optionsSchema.parse(ctx.options))
     const promptCapture = new PromptCapture({ adapter: 'opencode', bridge: backend.runtime.bridge,
       python: () => backend.runtime.telemetryPython(), hostVersion: ctx.app?.version })
@@ -64,7 +70,7 @@ export default Plugin.define({
       return directory
     }
     const localUpdater = new LocalCheckoutUpdater({
-      adapter: 'opencode', loadedAt: Date.now(), entryURL: import.meta.url, workerSource: fileURLToPath(new URL('./shared/local-update.ts', import.meta.url)),
+      adapter: 'opencode', loadedAt, entryURL: import.meta.url, workerSource: fileURLToPath(new URL('./shared/local-update.ts', import.meta.url)),
       validateSource: async directory => { if (!samePath(await localSource(), directory)) throw new Error('The local Obs installation changed before its update.') },
     })
     const localUpdates = new LocalUpdateJobs(localUpdater, async () => {
@@ -116,6 +122,25 @@ export default Plugin.define({
       }
     }
     const rpc = await ctx.rpc.register(Obs, {
+      localUpdateStatus: async () => { await localSource(); return { version: manifest.version, loadedAt } },
+      updateNotice: async (_input, call) => {
+        if (!updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) return { enabled: false }
+        if (localUpdates.busy) return { enabled: true }
+        const rows = (await ctx.plugin.list()).data.filter(row => row.id === 'trajviz-obs' && row.state.status === 'active')
+        if (rows.length !== 1) return { enabled: true }
+        const source = rows[0]!.source
+        if (source.type === 'package') return { enabled: true, ...(packageNoticeEligible(source.target) && !source.updating ? { package: { target: source.target } } : {}) }
+        if (source.type !== 'local') return { enabled: true }
+        const directory = await localSource(source.path)
+        const notice = await checkFileUpdateNotice({ directory: path.join(backend.runtime.cache, 'update-notices'), key: `opencode:${directory}`,
+          signal: AbortSignal.any([call.signal, lifetime.signal, AbortSignal.timeout(10_000)]),
+          check: async signal => {
+            const release = await localUpdater.checkReleaseVersion(signal)
+            return release ? newerRelease(release.installed, release.available) : undefined
+          },
+        })
+        return { enabled: true, ...(notice ? { notice } : {}) }
+      },
       localUpdateCheck: async (input, call) => { await localSource(input.sourcePath); return localUpdater.check(call.signal) },
       localUpdateStart: async (input, call) => { await localSource(input.sourcePath); call.signal.throwIfAborted(); return localUpdates.start(input) },
       localUpdatePoll: async input => { await localSource(input.sourcePath); return localUpdates.poll(input) },

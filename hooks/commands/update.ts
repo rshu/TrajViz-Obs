@@ -13,7 +13,7 @@ const UPDATE_TIMEOUT_MS = 120_000
 const MAX_JSON = 1024 * 1024
 const RELOAD_GUIDANCE = 'Run /reload-plugins or restart Claude Code to load updated files.'
 type Installation = { id: string; scope: 'user' | 'project' | 'local' | 'managed'; version: string; installPath: string; readFromFolder?: string; projectPath?: string }
-type Marketplace = { source?: { source?: unknown; repo?: unknown; ref?: unknown; path?: unknown }; installLocation?: unknown }
+type Marketplace = { source?: { source?: unknown; repo?: unknown; ref?: unknown; path?: unknown }; installLocation?: unknown; autoUpdate?: unknown }
 type PluginEntry = { name?: unknown; version?: unknown }
 type Target = { installation: Installation; marketplace: string; metadata: Marketplace }
 type Available = { version?: string; source: string }
@@ -83,8 +83,8 @@ async function nativeConfiguration($: EngineInterface): Promise<string> {
   return stat.realPath
 }
 
-async function inventory($: EngineInterface, configuration: string): Promise<Installation[]> {
-  const result = await $.process.run(['claude', 'plugin', 'list', '--json'], { cwd: await $.session.cwd(), env: { CLAUDE_CONFIG_DIR: configuration }, timeoutMs: READ_TIMEOUT_MS, stdin: '' })
+async function inventory($: EngineInterface, configuration: string, timeoutMs = READ_TIMEOUT_MS): Promise<Installation[]> {
+  const result = await $.process.run(['claude', 'plugin', 'list', '--json'], { cwd: await $.session.cwd(), env: { CLAUDE_CONFIG_DIR: configuration }, timeoutMs, stdin: '' })
   if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Cannot read the native Claude Code plugin inventory. Run claude plugin list in your shell.')
   return installedRows(json(result.stdout))
 }
@@ -185,7 +185,7 @@ function catalogVersion(value: unknown, marketplace: string): string | undefined
 }
 
 /** A remote check reads the configured ref, including pins; it never refreshes a marketplace. */
-async function remoteCatalog($: EngineInterface, found: Target): Promise<Available | undefined> {
+async function remoteCatalog($: EngineInterface, found: Target, timeoutMs = 10_000): Promise<Available | undefined> {
   const source = found.metadata.source
   if (source?.source !== 'github' || typeof source.repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repo)) return undefined
   if (source.ref !== undefined && (typeof source.ref !== 'string' || !source.ref || source.ref.length > 256)) return undefined
@@ -195,13 +195,42 @@ async function remoteCatalog($: EngineInterface, found: Target): Promise<Availab
   const deadline = new Promise<undefined>(resolve => { expire = () => resolve(undefined) })
   let timer: { cancel(): void } | undefined
   try {
-    timer = $.clock.after(10_000, expire)
+    timer = $.clock.after(timeoutMs, expire)
     const response = await Promise.race([$.http.fetch(url), deadline])
     if (!response?.ok) return undefined
     const version = catalogVersion(json(response.text), found.marketplace)
     return version ? { version, source: `remote catalog (${clean(ref)})` } : undefined
   } catch { return undefined }
   finally { timer?.cancel() }
+}
+
+/** Passive notices only inspect an official, unpinned, host-managed installation. */
+export async function updateNoticeInstallation($: EngineInterface, active: () => boolean): Promise<Target | undefined> {
+  if (running || !active() || $.plugin.name !== NAME) return
+  const configuration = await nativeConfiguration($)
+  if (!active()) return
+  const found = await target($, await inventory($, configuration, 2_000), configuration)
+  if (!active() || !found || found.installation.scope === 'managed' || found.installation.readFromFolder) return
+  const source = found.metadata.source
+  if (source?.source !== 'github' || typeof source.repo !== 'string' || source.repo.toLowerCase() !== 'rshu/trajviz-obs' || source.ref !== undefined) return
+  await targetIdentity($, found, configuration)
+  if (!active()) return
+  const declared = await $.settings.read({ key: 'extraKnownMarketplaces' })
+  const value = object(declared) ? declared[found.marketplace] : undefined
+  const entry = object(value) ? value : undefined
+  if (entry?.source !== undefined && sourceIdentity(entry.source) !== sourceIdentity(source)) return
+  const autoUpdate = entry?.autoUpdate ?? found.metadata.autoUpdate
+  if (autoUpdate !== undefined && autoUpdate !== false) return
+  const manifest = json(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
+  if (!object(manifest) || manifest.name !== NAME || manifest.version !== found.installation.version) return
+  return active() ? found : undefined
+}
+
+/** No cache fallback: a notice must have fresh release evidence. */
+export async function updateNoticeVersion($: EngineInterface, found: Target): Promise<string | undefined> {
+  if (running) return
+  const latest = await remoteCatalog($, found, 3_000)
+  return running ? undefined : latest?.version
 }
 
 async function available($: EngineInterface, found: Target): Promise<Available> {
