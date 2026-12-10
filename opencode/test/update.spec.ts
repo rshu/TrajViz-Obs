@@ -14,6 +14,7 @@ function harness() {
   const server = { info: mock(async (_options?: unknown) => ({ version: '2.2.5', urls: ['https://private:secret@server.example:4096/path?token=hidden'] })) }
   const session = { active: mock(async (_options?: unknown): Promise<Record<string, { type: 'running' }>> => ({})) }
   const local = {
+    localUpdateStatus: mock(async (_input: unknown, _options?: unknown) => ({ version: manifest.version, loadedAt: Date.now() })),
     localUpdateCheck: mock(async (_input: unknown, _options?: unknown): Promise<LocalUpdateResult> => ({
       state: 'available', text: 'Installed: 1.0.0 · aaaa\nAvailable: 1.0.1 · bbbb',
       plan: { token: 'reviewed-local-plan', root: '/server/TrajViz-Obs', branch: 'main', remote: 'https://github.com/rshu/TrajViz-Obs.git', effectiveRemote: '/server/update-mirror', current: 'a'.repeat(40), available: 'b'.repeat(40), version: '1.0.0', currentVersion: '1.0.0', availableVersion: '1.0.1', expiresAt: Date.now() + 60_000, steps: ['Fast-forward the shared checkout', 'bun install --frozen-lockfile', 'bun run build', 'Restart after the build finishes'] },
@@ -28,6 +29,41 @@ function harness() {
 }
 
 describe('OpenCode plugin updates', () => {
+  test('a current checkout verifies both loaded generations and clears a prebuild restart receipt after a versioned update', async () => {
+    const h = harness(); h.info.source = { type: 'local', path: '/server/TrajViz-Obs/opencode' }; h.options.check = true
+    h.local.localUpdateCheck.mockResolvedValue({ state: 'current', text: 'The checkout is current.', installedVersion: manifest.version, previousVersion: '0.0.1', finishedAt: 2000, restartRequired: true })
+    h.local.localUpdateStatus.mockResolvedValue({ version: manifest.version, loadedAt: 1000 })
+    const result = await h.run()
+    expect(result.text).toContain(`Loaded server version: ${manifest.version}`)
+    expect(result.text).toContain('loaded UI and server match')
+    expect(result.restartRequired).toBeUndefined()
+    expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.plugin.update).not.toHaveBeenCalled()
+  })
+
+  test('stale, unavailable and same-version loaded generations retain restart fallback without forcing a reload', async () => {
+    for (const kind of ['stale', 'unavailable', 'same-version']) {
+      const h = harness(); h.info.source = { type: 'local', path: '/server/TrajViz-Obs/opencode' }; h.options.check = true
+      h.local.localUpdateCheck.mockResolvedValue({ state: 'current', text: 'The checkout is current.', installedVersion: manifest.version, previousVersion: kind === 'same-version' ? manifest.version : '0.0.1', finishedAt: 2000, restartRequired: true })
+      if (kind === 'stale') h.local.localUpdateStatus.mockResolvedValue({ version: '0.0.1', loadedAt: 3000 })
+      if (kind === 'unavailable') h.local.localUpdateStatus.mockRejectedValue(new Error('RPC not available'))
+      const result = await h.run()
+      expect(result.restartRequired).toBe(true)
+      expect(result.text).toContain('restart the connected server')
+      expect(result.text).not.toContain('loaded UI and server match')
+      expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.plugin.update).not.toHaveBeenCalled()
+    }
+  })
+
+  test('a restarted server clears conservative same-version receipt guidance instead of requiring another restart forever', async () => {
+    const h = harness(); h.info.source = { type: 'local', path: '/server/TrajViz-Obs/opencode' }; h.options.check = true
+    h.local.localUpdateCheck.mockResolvedValue({ state: 'current', text: 'The checkout is current.', installedVersion: manifest.version, finishedAt: 2000 })
+    h.local.localUpdateStatus.mockResolvedValue({ version: manifest.version, loadedAt: 3000 })
+    const result = await h.run()
+    expect(result.restartRequired).toBeUndefined()
+    expect(result.text).toContain('server started after the recorded build')
+    expect(result.text).not.toContain('retained its version number')
+  })
+
   test('only the exact configured target and connected-server location are updated', async () => {
     const h = harness()
     const result = await h.run()

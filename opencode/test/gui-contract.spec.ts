@@ -16,6 +16,7 @@ function connection(server = 'server-a', id = 'ses_shared') {
   const completed = new Map<string, CommandResult>()
   const phase = (input: { runID: string; confirmationID?: string }) => JSON.stringify([input.runID, input.confirmationID ?? ''])
   const rpc = {
+    updateNotice: mock(async (_input: object, _options?: Options): Promise<{ enabled: boolean; notice?: { id: string; available: string } }> => ({ enabled: false })),
     sync: mock(async (_input: unknown, _options?: Options) => ({ sessionID: id })),
     resolve: mock(async (_input: unknown, _options?: Options): Promise<{ sessionID: string; path?: string }> => ({ sessionID: id })),
     run: mock(async (_input: RunInput, _options?: Options): Promise<CommandResult> => ({ text: 'Done', snapshot: structuredClone(snapshot), sessionID: id })),
@@ -722,7 +723,10 @@ function desktop(options: Record<string, unknown> = {}, preferences: Preferences
   const model = { providerID: 'composer-provider', modelID: 'composer-model', variant: 'high' }
   const context = {
     id: 'trajviz-obs', signal: lifetime.signal, options,
-    stores: { settings: { get value() { return stored() }, ready: () => true, set: (value: Preferences['value']) => { preferences.value = { ...value }; setStored(value) } } },
+    stores: {
+      settings: { get value() { return stored() }, ready: () => true, set: (value: Preferences['value']) => { preferences.value = { ...value }; setStored(value) } },
+      updateNotices: { value: { values: {} }, set(value: { values: object }) { this.value = value as typeof this.value } },
+    },
     add: (registry: { id: string }, item: Contribution) => { contributions.set(registry.id, [...contributions.get(registry.id) ?? [], item]); return () => {} },
     toast: { show: notify }, dialogs: { open: dialogs, confirm },
     sessions: { current }, screen: { current: () => current() ? { composer: { model: () => model, submit: () => { throw new Error('Obs must never submit an agent prompt') } } } : undefined },
@@ -749,6 +753,17 @@ function desktop(options: Record<string, unknown> = {}, preferences: Preferences
 }
 
 describe('built Desktop GUI contract', () => {
+  test('human Desktop commands show one quiet update notice without invoking the updater', async () => {
+    const h = desktop()
+    h.a.rpc.updateNotice.mockResolvedValue({ enabled: true, notice: { id: '0.5.10', available: '0.5.10' } })
+    try {
+      await h.command('help'); await tick(); await h.command('help')
+      expect(h.a.rpc.updateNotice).toHaveBeenCalledTimes(1)
+      expect(h.notify.mock.calls.some(([value]) => JSON.stringify(value).includes('0.5.10'))).toBe(true)
+      expect(h.a.plugin.update).not.toHaveBeenCalled()
+    } finally { h.dispose() }
+  })
+
   test('native connection reactivity dismisses an update confirmation on reconnect or disconnect', async () => {
     for (const disconnect of [false, true]) {
       const h = desktop(), entered = Promise.withResolvers<void>(), closed = mock(() => {})

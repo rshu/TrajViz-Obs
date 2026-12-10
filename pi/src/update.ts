@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DefaultPackageManager, SettingsManager, getAgentDir, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { LocalCheckoutUpdater } from '../../shared/local-update.js'
+import { newerRelease, type UpdateNotice } from '../../shared/update-notice.js'
 
 type SourceInfo = { path: string; source: string; scope: 'user' | 'project' | 'temporary'; origin: 'package' | 'top-level' }
 type Manager = Pick<DefaultPackageManager, 'listConfiguredPackages' | 'update'>
@@ -14,7 +15,7 @@ export type UpdateOptions = {
   settings?: SettingsManager; git?: Git; manager?: (settings: SettingsManager) => Manager
   localLoadedAt?: number
   confirm?: (question: { title: string; message: string }, signal: AbortSignal) => Promise<boolean>
-  localUpdater?: (options: ConstructorParameters<typeof LocalCheckoutUpdater>[0]) => Pick<LocalCheckoutUpdater, 'check' | 'apply'>
+  localUpdater?: (options: ConstructorParameters<typeof LocalCheckoutUpdater>[0]) => Pick<LocalCheckoutUpdater, 'check' | 'apply' | 'checkReleaseVersion'>
 }
 const inside = (root: string, file: string) => { const relative = path.relative(root, file); return !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)) }
 export function manualUpdateCommand(root: string, platform = process.platform): string | undefined {
@@ -57,13 +58,10 @@ async function localRoot(entry: string): Promise<string> {
   return found
 }
 function offline(): boolean { return /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '') }
-async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted' | 'isIdle' | 'hasPendingMessages'>, check: boolean, signal: AbortSignal, entry: string, info: SourceInfo, options: UpdateOptions): Promise<UpdateResult> {
+async function localUpdater(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted' | 'isIdle' | 'hasPendingMessages'>, entry: string, info: SourceInfo, options: UpdateOptions, applying: () => boolean = () => false) {
   const trusted = ctx.isProjectTrusted()
-  if (info.scope === 'project' && !trusted) return { text: 'Approve this project’s settings in Pi before updating its plugin.', outcome: 'rejected' }
-  if (offline()) return { text: 'Local TrajViz Obs checkout\nAvailable revision: unknown (Pi offline mode). No update performed.', outcome: check ? 'success' : 'rejected' }
   const original = JSON.stringify([info.path, info.source, info.scope, info.origin])
-  let applying = false
-  const idle = () => { if (applying && (!ctx.isIdle() || ctx.hasPendingMessages())) throw new Error('Pi started new work. Wait for it to finish before updating.') }
+  const idle = () => { if (applying() && (!ctx.isIdle() || ctx.hasPendingMessages())) throw new Error('Pi started new work. Wait for it to finish before updating.') }
   const validateSource = async (adapter: string) => {
     idle()
     if (ctx.isProjectTrusted() !== trusted || offline()) throw new Error('Trust or offline settings changed. Review a new update plan.')
@@ -88,7 +86,37 @@ async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted
   let workerSource = fileURLToPath(new URL('../runtime/local-update.ts', import.meta.url))
   try { if ((await lstat(sourceWorker)).isFile()) workerSource = sourceWorker } catch { /* Bundled installs package their own standalone worker. */ }
   const factory = options.localUpdater ?? (options => new LocalCheckoutUpdater(options))
-  const updater = factory({ adapter: 'pi', entryURL: pathToFileURL(options.entryPath ?? info.path).href, workerSource, validateSource, loadedAt: options.localLoadedAt })
+  return factory({ adapter: 'pi', entryURL: pathToFileURL(options.entryPath ?? info.path).href, workerSource, validateSource, loadedAt: options.localLoadedAt })
+}
+
+/** Managed Git/npm packages already receive Pi's native startup update banner. */
+export async function localUpdateNoticeTarget(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted' | 'isIdle' | 'hasPendingMessages'>, options: UpdateOptions = {}): Promise<{ key: string; check(signal: AbortSignal): Promise<UpdateNotice | undefined> } | undefined> {
+  const info = options.sourceInfo
+  if (offline() || !info || info.scope === 'temporary' || gitSource(info.source) || info.source.startsWith('npm:') || (info.scope === 'project' && !ctx.isProjectTrusted())) return
+  const entry = await realpath(options.entryPath ?? info.path)
+  const identity = JSON.stringify([info.path, info.source, info.scope, info.origin])
+  return {
+    key: JSON.stringify(['pi', entry]),
+    async check(signal) {
+      signal.throwIfAborted()
+      if (offline()) return
+      const updater = await localUpdater(ctx, entry, info, options)
+      const release = await updater.checkReleaseVersion(signal)
+      signal.throwIfAborted()
+      if (offline() || !release) return
+      const current = options.currentSourceInfo ? options.currentSourceInfo() : info
+      if (!current || JSON.stringify([current.path, current.source, current.scope, current.origin]) !== identity
+        || (info.scope === 'project' && !ctx.isProjectTrusted()) || await realpath(current.path) !== entry) return
+      return newerRelease(release.installed, release.available)
+    },
+  }
+}
+
+async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted' | 'isIdle' | 'hasPendingMessages'>, check: boolean, signal: AbortSignal, entry: string, info: SourceInfo, options: UpdateOptions): Promise<UpdateResult> {
+  if (info.scope === 'project' && !ctx.isProjectTrusted()) return { text: 'Approve this project’s settings in Pi before updating its plugin.', outcome: 'rejected' }
+  if (offline()) return { text: 'Local TrajViz Obs checkout\nAvailable revision: unknown (Pi offline mode). No update performed.', outcome: check ? 'success' : 'rejected' }
+  let applying = false
+  const updater = await localUpdater(ctx, entry, info, options, () => applying)
   const inspected = await updater.check(signal)
   signal.throwIfAborted()
   if (check || inspected.state !== 'available' || !inspected.plan) return { text: inspected.text, outcome: inspected.state === 'blocked' ? 'rejected' : inspected.state === 'error' ? 'error' : inspected.state === 'cancelled' ? 'cancelled' : 'success' }

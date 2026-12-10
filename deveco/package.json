@@ -1,6 +1,6 @@
 {
   "name": "trajviz-obs-deveco",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only trajectory and prompt observability for DevEco Code",
   "type": "module",
   "license": "MIT",
