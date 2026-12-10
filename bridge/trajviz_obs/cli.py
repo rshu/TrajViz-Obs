@@ -29,7 +29,7 @@ SUBCOMMANDS: dict[str, Handler] = {}
 
 #: Handler modules, each exposing ``add_parser(sub)``; every task appends its own.
 MODULES: tuple[str, ...] = ("doctor", "sessions", "snapshot", "views_cmd", "bundle_cmd", "compare_cmd", "llm_cmd",
-                             "dashboard_cmd", "passthrough")
+                             "dashboard_cmd", "paired_experiment", "passthrough")
 
 
 def register(name: str) -> Callable[[Handler], Handler]:

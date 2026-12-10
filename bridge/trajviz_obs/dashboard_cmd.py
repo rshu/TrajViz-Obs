@@ -282,33 +282,47 @@ def _display_source(transcript_path: str, session_id: str | None, display_path: 
         raise
 
 
-def build_preloaded_insight(transcript_path: str, *, window: int | None = None,
+def build_preloaded_insight(transcript_path: str | None, *, window: int | None = None,
                             labels_path: str | None = None, session_id: str | None = None,
                             display_path: str | None = None, dark: bool = False,
                             inline_plotly: bool = False, prompt_capture_root: Path | None = None,
                             prompt_session_id: str | None = None, prompt_claude_raw: Path | None = None,
                             prompt_live_source: Path | None = None,
                             request_capture_root: Path | None = None,
-                            request_session_id: str | None = None) -> gr.Blocks:
-    """The Insight dashboard that loads *transcript_path* when the page opens (unchanged if that cannot be wired)."""
-    display, temporary = _display_source(transcript_path, session_id, display_path)
-    alias = display if Path(display).resolve() != Path(transcript_path).resolve() else None
+                            request_session_id: str | None = None,
+                            ab_study: dict | None = None) -> gr.Blocks:
+    """Build Insight with an optional preloaded trajectory and paired study."""
+    display, temporary = _display_source(transcript_path, session_id, display_path) if transcript_path else (None, None)
     try:
         app = _dashboard().insight_app()
         from .label_quality import install_chart
 
         install_chart()
-        _apply_context_window(app, transcript_path, window, session_id=session_id, display_path=alias,
-                              request_capture_root=request_capture_root, request_session_id=request_session_id)
-        _apply_capture_default(app, transcript_path, display, session_id)
-        preloaded = _add_preload(app, display)
-        labels_preloaded = labels_path is not None and _add_labels_preload(app, transcript_path, labels_path,
-            session_id=session_id, display_path=display)
-        from .prompt_explorer import mount_prompt_explorer
+        preloaded = labels_preloaded = False
+        if transcript_path is not None and display is not None:
+            alias = display if Path(display).resolve() != Path(transcript_path).resolve() else None
+            _apply_context_window(app, transcript_path, window, session_id=session_id, display_path=alias,
+                                  request_capture_root=request_capture_root, request_session_id=request_session_id)
+            _apply_capture_default(app, transcript_path, display, session_id)
+            preloaded = _add_preload(app, display)
+            labels_preloaded = labels_path is not None and _add_labels_preload(
+                app, transcript_path, labels_path, session_id=session_id, display_path=display)
+            from .prompt_explorer import mount_prompt_explorer
 
-        mount_prompt_explorer(app, transcript_path=transcript_path, session_id=prompt_session_id,
-                              capture_root=prompt_capture_root, claude_raw=prompt_claude_raw, live_source=prompt_live_source)
-        configure_insight(app, dark=dark, inline_plotly=inline_plotly)
+            mount_prompt_explorer(app, transcript_path=transcript_path, session_id=prompt_session_id,
+                                  capture_root=prompt_capture_root, claude_raw=prompt_claude_raw,
+                                  live_source=prompt_live_source)
+        configure_insight(app, dark=dark, inline_plotly=inline_plotly, ab_study=ab_study)
+        if ab_study is not None and transcript_path is None:
+            import gradio as gr
+
+            for block in app.children:
+                if isinstance(block, gr.Tabs):
+                    comparison = next((tab for tab in block.children if tab.label == "Comparison"), None)
+                    if comparison is not None:
+                        comparison.id = "obs-paired-comparison"
+                        block.selected = comparison.id
+                        break
         page = decorate_dashboard(app, "insight", dark=dark)
         page._obs_display_path, page._obs_display_owner = display, temporary
         page._obs_preloaded, page._obs_labels_preloaded = preloaded, labels_preloaded
@@ -368,13 +382,13 @@ def _attach_usage(app: gr.Blocks, usage: DashboardUsage | None, kind: str) -> No
         print(f"Could not attach usage telemetry ({type(exc).__name__}).", file=sys.stderr)
 
 
-def serve_insight(transcript_path: str, port: int | None, *, exit_on_stdin: bool = False,
+def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdin: bool = False,
                   window: int | None = None, labels_path: str | None = None, session_id: str | None = None,
                   display_path: str | None = None, dark: bool = False, inline_plotly: bool = False,
                   usage: DashboardUsage | None = None, prompt_capture_root: Path | None = None,
                   prompt_session_id: str | None = None, prompt_claude_raw: Path | None = None,
                   prompt_live_source: Path | None = None, request_capture_root: Path | None = None,
-                  request_session_id: str | None = None) -> None:
+                  request_session_id: str | None = None, ab_study: dict | None = None) -> None:
     """Serve the preloaded Insight dashboard until terminated; ``{"url"}`` is the first stdout line.
 
     When the preload cannot be wired (a TrajViz release changed the upload row) the dashboard still starts and
@@ -387,14 +401,15 @@ def serve_insight(transcript_path: str, port: int | None, *, exit_on_stdin: bool
                                   dark=dark, inline_plotly=inline_plotly, prompt_capture_root=prompt_capture_root,
                                   prompt_session_id=prompt_session_id, prompt_claude_raw=prompt_claude_raw,
                                   prompt_live_source=prompt_live_source, request_capture_root=request_capture_root,
-                                  request_session_id=request_session_id)
+                                  request_session_id=request_session_id, ab_study=ab_study)
     try:
         _attach_usage(app, usage, "dashboard")
+        allowed = [path for path in (app._obs_display_path, labels_path) if path is not None]
         with contextlib.redirect_stdout(sys.stderr):  # Gradio's prints: the URL stays the first stdout line
             _, url, _ = app.launch(**dashboard_server_options(port), prevent_thread_lock=True, quiet=True,
-                                   allowed_paths=[app._obs_display_path, *([labels_path] if labels_path is not None else [])],
+                                   allowed_paths=allowed,
                                    **presentation("insight", dashboard.insight_presentation()))
-        _announce(url, **({} if app._obs_preloaded else {"preloaded": False}),
+        _announce(url, **({"preloaded": False} if transcript_path is not None and not app._obs_preloaded else {}),
                   **({"labels_preloaded": app._obs_labels_preloaded} if labels_path is not None else {}))
         _wait_for_shutdown(exit_on_stdin=exit_on_stdin)
     finally:
@@ -446,7 +461,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     port_help = "The port, 1 to 65535 (default: Gradio's first free one from 7860)."
     stdin_help = "Stop when stdin closes (standalone pipe use; default: serve until terminated)."
     p = sub.add_parser("dashboard", help="Open the preloaded Insight dashboard or write an offline HTML snapshot.")
-    p.add_argument("--transcript", required=True, help="The session transcript.")
+    p.add_argument("--transcript", help="The session transcript.")
+    p.add_argument("--ab-study", type=Path, help="A local paired study JSON file or model results directory.")
     p.add_argument("--window", type=_positive_int, default=None, help="The preloaded session's context window.")
     p.add_argument("--session-id", type=capture_session_id, help="The exact session inside a saved OTLP capture.")
     p.add_argument("--labels", type=Path, default=None, help="A labels sidecar to preload in the live dashboard.")
@@ -475,6 +491,24 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 @register("dashboard")
 def _serve_dashboard(args: argparse.Namespace) -> dict | None:
     usage = DashboardUsage.from_environment(args.usage_adapter, args.usage_version, args.usage_agent_version) if args.html is None else None
+    study = None
+    if args.ab_study is not None:
+        if args.html is not None:
+            raise BridgeError("invalid_dashboard_options", "Paired studies are available in the live dashboard.")
+        from .paired_experiment import read_study
+
+        study = read_study(args.ab_study)
+    if args.transcript is None:
+        if study is None:
+            raise BridgeError("invalid_dashboard_options", "Provide --transcript or --ab-study.")
+        if any(value is not None for value in (args.html, args.labels, args.window, args.session_id,
+                args.prompt_capture_root, args.prompt_session_id, args.prompt_claude_raw, args.prompt_live_source,
+                args.request_capture_root, args.request_session_id)):
+            raise BridgeError("invalid_dashboard_options", "The selected trajectory options require --transcript.")
+        load_plugins()
+        serve_insight(None, args.port, exit_on_stdin=args.exit_on_stdin, dark=args.dark,
+                      inline_plotly=args.inline_plotly, usage=usage, ab_study=study)
+        return None
     # The same directory selector accepted by /obs and /obs view must preload
     # its real parent file, so Gradio keeps its sibling subagent discovery.
     path = resolve_input_path(args.transcript)
@@ -503,7 +537,8 @@ def _serve_dashboard(args: argparse.Namespace) -> dict | None:
                   session_id=args.session_id, dark=args.dark, inline_plotly=args.inline_plotly, usage=usage,
                   prompt_capture_root=args.prompt_capture_root, prompt_session_id=args.prompt_session_id,
                   prompt_claude_raw=args.prompt_claude_raw, prompt_live_source=args.prompt_live_source,
-                  request_capture_root=args.request_capture_root, request_session_id=args.request_session_id)
+                  request_capture_root=args.request_capture_root, request_session_id=args.request_session_id,
+                  ab_study=study)
     return None
 
 

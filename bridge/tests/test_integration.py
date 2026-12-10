@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from conftest import BBB3
+from test_paired_experiment_study import _request_fixture
 
 from trajviz_obs import cli
 
@@ -78,5 +79,11 @@ def test_every_subcommand_runs_on_fixture(run_cli, fixture_session, synthetic_se
     converge = ok(["converge-cli", "--artifacts", str(tmp_artifacts), "--", str(fixture_session), synthetic_session])
     assert converge["exit"] == 0 and Path(converge["path"]).is_file()
     assert ok(["collect", "--", "--version"])["exit"] == 0
+
+    model_study = tmp_path / "model-study"
+    model_study.mkdir()
+    _request_fixture(model_study)
+    exported = ok(["ab-study", "--source", str(model_study), "--output", str(tmp_path / "paired-study.json")])
+    assert exported["pairs"] == 1 and Path(exported["path"]).is_file()
 
     assert ran | set(EXCLUDED) == set(cli.SUBCOMMANDS), "a subcommand is neither run here nor excluded"
