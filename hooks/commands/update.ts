@@ -11,6 +11,7 @@ const UPDATE_USAGE = 'Usage: /obs update [--check]'
 const READ_TIMEOUT_MS = 30_000
 const UPDATE_TIMEOUT_MS = 120_000
 const MAX_JSON = 1024 * 1024
+const RELOAD_GUIDANCE = 'Run /reload-plugins or restart Claude Code to load updated files.'
 type Installation = { id: string; scope: 'user' | 'project' | 'local' | 'managed'; version: string; installPath: string; readFromFolder?: string; projectPath?: string }
 type Marketplace = { source?: { source?: unknown; repo?: unknown; ref?: unknown; path?: unknown }; installLocation?: unknown }
 type PluginEntry = { name?: unknown; version?: unknown }
@@ -245,7 +246,7 @@ function manualUpdateCommand(root: string, windows: boolean): string | undefined
 }
 
 /** The native updater may move the cache path; scope and project identify the resulting record. */
-async function verifiedVersion($: EngineInterface, before: Installation, configuration: string): Promise<string> {
+async function verifiedInstallation($: EngineInterface, before: Installation, configuration: string): Promise<Installation> {
   const windows = /^windows/i.test((await $.env.get('OS')) ?? '')
   const project = before.projectPath ? await realDirectory($, before.projectPath, windows) : undefined
   const matches: Installation[] = []
@@ -257,7 +258,7 @@ async function verifiedVersion($: EngineInterface, before: Installation, configu
     matches.push(row)
   }
   if (matches.length !== 1) throw new Error('The native update finished, but its installed version could not be verified. Inspect the installation in /plugin before retrying.')
-  return clean(matches[0]!.version)
+  return matches[0]!
 }
 
 /** Updates only this native installation; the host decides pins, downloads, and approval. */
@@ -303,13 +304,34 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
     await revalidateTarget($, configuration, identity)
     $.ui.status('obs update: updating this plugin…')
     const result = await $.process.run(['claude', 'plugin', 'update', row.id, '--scope', row.scope, '--json'], { cwd: nativeCwd, env: { CLAUDE_CONFIG_DIR: configuration }, timeoutMs: UPDATE_TIMEOUT_MS, stdin: '' })
-    if (result.exitCode !== 0 || nativeDocument(result)?.outcome !== 'ok') {
+    const update = nativeDocument(result)
+    if (result.exitCode !== 0 || update?.outcome !== 'ok') {
       return { text: markOutcome(ctx.telemetry, 'error', `${header}\nPlugin update did not complete: ${nativeMessage(result)}\nComplete the update in /plugin or your shell. No approval was accepted automatically.`), exitCode: 1 }
     }
-    const installedVersion = await verifiedVersion($, row, configuration)
-    const claimedVersion = nativeDocument(result)?.newVersion
-    if (typeof claimedVersion === 'string' && claimedVersion !== installedVersion) throw new Error('The native updater’s result and installed version disagree. Inspect the installation in /plugin before retrying.')
-    return { text: `${header}\nVerified installed: ${installedVersion} · ${row.scope}\nRun /reload-plugins or restart Claude Code to load updated files. Your current session keeps its loaded plugin until then.` }
+    const installed = await verifiedInstallation($, row, configuration)
+    if (typeof update.newVersion === 'string' && update.newVersion !== installed.version) throw new Error('The native updater’s result and installed version disagree. Inspect the installation in /plugin before retrying.')
+    const verified = `${header}\nVerified installed: ${installed.version} · ${row.scope}`
+    // Native updates also exit successfully when there is nothing to install.
+    // Some Claude Code versions omit updateOutcome, so compare the inventory too.
+    if (update.updateOutcome !== 'updated' && installed.version === row.version && installed.installPath === row.installPath) {
+      return { text: `${verified}\nTrajViz Obs is already at the latest version offered by this marketplace.` }
+    }
+    let reload = `${RELOAD_GUIDANCE} Your current session keeps its loaded plugin until then.`
+    if (ctx.interactiveTerminal) {
+      try {
+        // A waiting command hook cannot queue another command. Return its
+        // result first; the native host then queues the reload until idle.
+        // A successful self-reload unloads this environment, so do not rely
+        // on a continuation to report success or clean up resources.
+        $.clock.after(100, () => {
+          void $.command.run({ command: 'reload-plugins' }).catch(() => {
+            $.ui.log(`Obs updated, but automatic reload did not complete. ${RELOAD_GUIDANCE}`)
+          })
+        })
+        reload = 'Automatic /reload-plugins scheduled for when Claude Code is idle. If it does not apply, run /reload-plugins yourself or restart Claude Code.'
+      } catch { /* Keep the verified update and manual guidance if scheduling is unavailable. */ }
+    }
+    return { text: `${verified}\n${reload}` }
   } catch (error) {
     const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : 'The native plugin update could not be completed.'
     return { text: markOutcome(ctx.telemetry, 'error', `obs update: ${diagnostic(detail)}\nUpdate through /plugin if the native CLI or installation metadata is unavailable.`), exitCode: 1 }

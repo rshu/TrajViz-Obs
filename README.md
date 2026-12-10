@@ -107,7 +107,7 @@ The check is read-only. Wait for active tasks to finish before updating. Configu
 
 ### Claude Code plugin
 
-Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. Run `/reload-plugins` or restart Claude Code afterward. Local checkouts require a manual update; administrator-managed installations require your administrator.
+Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. In the interactive terminal, `/obs update` requests a plugin reload when Claude Code is idle. If the host declines it, run `/reload-plugins` yourself. Other Claude Code surfaces require `/reload-plugins` or a restart. Local checkouts require a manual update; administrator-managed installations require your administrator.
 
 If `/obs update` is unavailable, update from your shell:
 
