@@ -22,6 +22,8 @@ export type CommandContext = {
   options: PluginOptions
   presentation?: CommandPresentation
   personRequested?: boolean
+  /** Only the interactive terminal permits plugin-origin native reloads. */
+  interactiveTerminal?: boolean
   telemetry?: OutcomeTracker
 }
 

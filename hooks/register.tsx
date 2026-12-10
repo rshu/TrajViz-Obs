@@ -15,6 +15,7 @@ import { paneUsage, renderPane, renderPaneFailure } from './render/pane'
 
 export const register: Register = (on, options) => {
   let started = false
+  let interactiveTerminal = false
   let promptCapture = createPromptCapture(options)
 
   // Observe prompt components without changing their text or claiming an agent/request scope.
@@ -75,6 +76,7 @@ export const register: Register = (on, options) => {
     }
   })
   on('session.start', async ($, e, next) => {
+    interactiveTerminal = e.isInteractive && e.surface === 'terminal'
     if (promptCapture.stopped) promptCapture = createPromptCapture(options)
     // Session state survives a reload; the old environment's operations do
     // not. A duplicate start in this live environment must retain its locks.
@@ -113,7 +115,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'obs' }, async ($, e) => {
     try {
       const personRequested = e.origin?.kind === 'composer' || e.origin?.kind === 'bridge'
-      return await dispatch($, { args: e.args, parsed: parseArgs(e.args), options, presentation: e.presentation, personRequested })
+      return await dispatch($, { args: e.args, parsed: parseArgs(e.args), options, presentation: e.presentation, personRequested, interactiveTerminal })
     } catch (error) {
       return { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
     }
