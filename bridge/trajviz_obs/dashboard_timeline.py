@@ -36,9 +36,18 @@ def timeline_builder():
     from agent_trajviz.i18n import localize_figure
     from agent_trajviz.insight.charts import gantt
 
-    from .native_quality import _clone_native_function
+    from .native_quality import _clone_native_function, distinct_lane_labels
 
-    build = gantt.build_execution_gantt_chart
+    def bind_distinct(steps):
+        colors, labels, identity = gantt.bind_timeline_agents(steps)
+        first_steps = {}
+        for step in steps:
+            first_steps.setdefault(identity(step), step.get("index"))
+        return colors, distinct_lane_labels(
+            labels, first_steps, reserved=(gantt._USER_LANE_LABEL, gantt._WAIT_LANE_LABEL)
+        ), identity
+
+    build = _clone_native_function(gantt.build_execution_gantt_chart, {"bind_timeline_agents": bind_distinct})
     original_axis = getattr(gantt, "_IdleGapAxis", None)
     if original_axis is None or "user_times" in inspect.signature(original_axis).parameters:
         # Newer engines fix prompt gaps natively; the plugin still owns its

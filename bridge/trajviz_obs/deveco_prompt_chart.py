@@ -8,9 +8,17 @@ from __future__ import annotations
 
 import html
 from collections import Counter
+from colorsys import hsv_to_rgb
 
 _COLORS = ("#2563eb", "#b45309", "#7c3aed", "#0d9488", "#be185d", "#475569", "#9333ea", "#0369a1")
 _LANES = ("Instructions", "Tools", "Context edits / compaction")
+
+
+def _context_color(index: int) -> str:
+    if index < len(_COLORS):
+        return _COLORS[index]
+    rgb = hsv_to_rgb((index * .61803398875) % 1, .77, .60)
+    return "#" + "".join(f"{round(channel * 255):02x}" for channel in rgb)
 
 
 def _text(en: str, zh: str, language: str) -> str:
@@ -52,7 +60,7 @@ def _contexts(rows: list[dict], language: str) -> tuple[dict, list[dict]]:
             base = _text("Unidentified subagent", "未识别子代理", language)
         used[base] += 1
         label = base if used[base] == 1 else f"{base} · {used[base]}"
-        owners[key] = {"label": label, "color": _COLORS[len(owners) % len(_COLORS)]}
+        owners[key] = {"label": label, "color": _context_color(len(owners))}
     return owners, switches
 
 
@@ -158,8 +166,8 @@ def evolution_chart(data: dict, selected_id: str, language: str = "en"):
             legend = " · ".join(f"<span style='color:{owner['color']}'>●</span> "
                                 + html.escape(owner["label"]) for owner in list(owners.values())[:6])
             if len(owners) > 6:
-                legend += _text(f" · +{len(owners) - 6} more contexts (hover markers)",
-                                f" · 另有{len(owners) - 6}个上下文（悬停查看）", language)
+                legend += _text(f" · +{len(owners) - 6} contexts (see Agent coverage)",
+                                f" · 另有{len(owners) - 6}个上下文（见智能体覆盖情况）", language)
             annotation.text = first + "<br>" + note + "<br>" + legend
             top = figure.layout.margin.t or 85
             inner = max(1, (figure.layout.height or 520) - top - (figure.layout.margin.b or 0))

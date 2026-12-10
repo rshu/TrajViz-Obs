@@ -121,11 +121,13 @@ A missing or ambiguous baseline makes the comparison unavailable; it does not me
 
 **Trace navigation** shows the agent call path, the trace step number, and the current position within that agent. **Step into** follows a recorded delegation. Choose a child agent first when the step has several calls. **Step over** stays within the current agent. **Step out** returns to the recorded parent step and highlights the calling tool.
 
-The **Agent** picker opens the first recorded assistant step of any captured agent. Each agent has its own step list. If an agent has several possible callers and you opened it directly, choose a recorded caller before using **Step out**.
+The **Agent** picker lists every verified session in the loaded trace, including nested sub-agents. It opens the first visible assistant step, or a recorded user step if no assistant step is visible. Agents with no visible steps show whether their history is empty or outside the Workflow step limit. If you entered an agent directly and it has several possible callers, choose a recorded caller before using **Step out**.
 
 Step controls keep the navigator in view. **Inspect step** moves to the selected step’s details. The detail pane has a **Back to trace navigation** button. **Captured request** opens the verified request in Prompt Evolution, and **Mark step** saves a return point in the current trace.
 
 ### Read the evolution chart
+
+For each agent, the coverage list shows how many assistant steps have a verified HTTP request. You can open an agent’s latest verified request or follow its link to Workflow when a step is visible. Agents with missing captures remain in the list.
 
 The chart orders requests as recorded, including requests from independent child agents. Colored request markers identify each agent context; dotted separators mark context switches. Compare requests within the same context when following its growth. A sudden drop at a switch can reflect a child agent's shorter history; prompt size alone does not establish compaction.
 

@@ -149,6 +149,28 @@ def test_only_native_spawn_and_parent_agreement_authorize_children(tmp_path, key
     assert any("no confirmed native subagent spawn" in row for row in run.warnings)
 
 
+def test_runtime_visualizations_separate_same_named_children_with_matching_short_ids(tmp_path):
+    from trajviz_obs.compat import project_view
+    from trajviz_obs.dashboard_timeline import timeline_builder
+
+    children = ["reviewer-east-collision", "reviewer-west-collision"]
+    second = task(children[1])
+    second.update(id="part-second", callID="call-second")
+    run = load_run(str(write(tmp_path, native(
+        messages=[message(parts=[task(children[0]), second])],
+        children=[native(child, parent="root", messages=[message(sid=child)]) for child in children],
+    ))))
+
+    lanes = project_view(run, run.view("agent_swimlane")).data["lanes"]
+    summaries = project_view(run, run.view("agents")).data
+    chart = timeline_builder()(run.steps)
+    for labels in ([lane["label"] for lane in lanes], [row["label"] for row in summaries],
+                   list(chart.layout.yaxis.categoryarray)):
+        assert len(labels) == len(set(labels)) == 3
+        assert any(label.endswith("· #1") for label in labels)
+        assert any(label.endswith("· #2") for label in labels)
+
+
 def test_normalization_excludes_user_spawns_conflicting_targets_and_fork_aliases():
     def conflicted(child, other):
         part = task(child)

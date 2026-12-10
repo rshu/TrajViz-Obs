@@ -131,3 +131,57 @@ def test_install_fails_closed_when_core_version_or_callback_shape_changes(monkey
     with pytest.raises(BridgeError, match="render seam changed"):
         install(app)
     assert [entry.fn for entry in app.fns.values()] == before
+
+
+def test_mixed_capture_coverage_includes_same_name_nested_and_empty_agents(tmp_path, monkeypatch):
+    from test_deveco import message, native, task, write
+    from test_deveco_requests import captured, view
+
+    from trajviz_obs.compat import load_run
+    from trajviz_obs.deveco_request_ui import _coverage_panel
+
+    def session(sid, parent, children=(), *, assistant=True):
+        messages = [message("u", sid=sid, role="user")]
+        calls = [task(child["session"]["id"]) for child in children]
+        for number, call in enumerate(calls):
+            call.update(id=f"part-{number}", callID=f"call-{number}")
+        if assistant:
+            messages.append(message("a", sid=sid, parts=calls or None))
+        fixture = native(sid, messages=messages, parent=parent, children=list(children))
+        fixture["session"]["title"] = "Reviewer" if sid.startswith("reviewer") else sid
+        return fixture
+
+    nested = session("nested", "reviewer-first")
+    first = session("reviewer-first", "root", [nested])
+    second = session("reviewer-second", "root")
+    empty = session("empty", "root", assistant=False)
+    run = load_run(str(write(tmp_path, session("root", None, [first, second, empty]))))
+    capture_root, *_ = captured(tmp_path)
+    _, request, *_ = captured(tmp_path, sid="reviewer-first")
+    _, retry, *_ = captured(tmp_path, sid="reviewer-first", observed_at="2026-11-26T10:00:02Z")
+    captured(tmp_path, sid="reviewer-second", purpose="title")
+    data = view(run, capture_root, request["request_id"])
+    assert {point["session_id"] for point in data["evolution"]} == {"root", "reviewer-first", "reviewer-second"}
+
+    panel = _coverage_panel(run, data["selected_request"])
+    steps = {step["session_id"]: step["index"] for step in run.steps if step["role"] == "assistant"}
+    assert f"Reviewer · #{steps['reviewer-first']}" in panel
+    assert f"Reviewer · #{steps['reviewer-second']}" in panel
+    assert f"data-request-id='{retry['request_id']}'" in panel
+    assert "data-session-id='reviewer-first' data-depth='1' data-assistant-steps='1' data-verified-steps='1'" in panel
+    assert "data-session-id='reviewer-second' data-depth='1' data-assistant-steps='1' data-verified-steps='0'" in panel
+    assert "data-session-id='nested' data-depth='2' data-assistant-steps='1' data-verified-steps='0'" in panel
+    assert "data-session-id='empty' data-depth='1' data-assistant-steps='0' data-verified-steps='0'" in panel
+    assert "No verified requests" in panel and "暂无已验证请求" in panel
+    assert "No assistant steps recorded" in panel and "未记录助手步骤" in panel
+    assert panel.count("data-request-id=") == 2
+
+    fallback = _render_binding(prompt_tab)(run)[2]
+    assert "obs-deveco-agent-coverage" in fallback
+    assert "data-session-id='nested'" in fallback and "data-request-id=" not in fallback
+
+    nested_user = next(step["index"] for step in run.steps if step["session_id"] == "nested" and step["role"] == "user")
+    monkeypatch.setattr("agent_trajviz.insight.session.MAX_STEPS", steps["nested"])
+    limited = _coverage_panel(run, data["selected_request"])
+    row = limited.split("data-session-id='nested'", 1)[1].split("</li>", 1)[0]
+    assert f"href='#tv-step-{nested_user}'" in row

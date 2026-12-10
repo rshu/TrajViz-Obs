@@ -36,6 +36,27 @@ def _clone_native_function(function, replacements):
     return copied
 
 
+def distinct_lane_labels(labels, first_steps, *, reserved=()):
+    # The core abbreviates session IDs. Two distinct agents can still have
+    # the same chart label, which Plotly would turn into a single category.
+    counts = Counter(labels.values())
+    used = set(labels.values()).union(reserved)
+    result = dict(labels)
+    for number, (agent, label) in enumerate(labels.items(), 1):
+        if counts[label] == 1 and label not in reserved:
+            continue
+        step = first_steps.get(agent)
+        base = f"{label} · #{step}" if type(step) is int else f"{label} · {number}"
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base} ({suffix})"
+            suffix += 1
+        result[agent] = candidate
+        used.add(candidate)
+    return result
+
+
 def _number(value):
     try:
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -379,6 +400,10 @@ class _Projection:
             if step.get("role") == "assistant":
                 grouped[effective_agent(step)].append(step)
         rows = copy.deepcopy(self._original.agent_summaries)
+        labels = distinct_lane_labels({row["agent_id"]: row["label"] for row in rows},
+                                      {agent: items[0]["index"] for agent, items in grouped.items()})
+        for row in rows:
+            row["label"] = labels[row["agent_id"]]
         origins = spawn_origins(self.steps, self._original.raw) if NATIVE_KEY in self._original.raw else None
         for row in rows:
             if origins is not None:
@@ -603,7 +628,16 @@ def project_view(run, view):
         for row in data["steps"]:
             row["tokens_observed"] = _observed(steps[row["step"]], "tokens.total")
     elif view.id == "agent_swimlane":
+        from agent_trajviz.insight.chart_data import USER_LANE_ID, USER_LANE_LABEL
+
+        agent_lanes = [lane for lane in data["lanes"] if lane["id"] != USER_LANE_ID]
+        labels = distinct_lane_labels({lane["id"]: lane["label"] for lane in agent_lanes},
+                                      {lane["id"]: lane["segments"][0]["start"] for lane in agent_lanes
+                                       if lane["segments"]},
+                                      reserved=(USER_LANE_LABEL,))
         for lane in data["lanes"]:
+            if lane["id"] in labels:
+                lane["label"] = labels[lane["id"]]
             for segment in lane["segments"]:
                 if any(not _observed(steps[index], "tokens.total") for index in range(
                         segment["start"], segment["end"] + 1) if index in steps):

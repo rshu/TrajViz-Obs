@@ -73,7 +73,7 @@ def test_nested_parallel_and_repeated_calls_keep_exact_caller_steps(tmp_path):
     assert data["sessions"]["grand"]["callers"] == [{"step": positions["a", "nested"], "call": "launch-grand"}]
 
 
-def test_missing_or_ambiguous_evidence_does_not_offer_a_child_step(tmp_path):
+def test_verified_empty_session_keeps_its_caller_and_unverified_edges_do_not_link(tmp_path):
     wrong_parent = _session("wrong", [_message("wrong", "work", 20)], parent="other")
     recorded = _session("recorded", [_message("recorded", "work", 21)], parent="root")
     empty = _session("empty", [], parent="root")
@@ -87,9 +87,13 @@ def test_missing_or_ambiguous_evidence_does_not_offer_a_child_step(tmp_path):
     children = data["steps"][_positions(data)["root", "launch"]]["children"]
     assert [(row["call"], row["status"], row["session"]) for row in children] == [
         ("missing", "unavailable", None), ("wrong", "unconfirmed", None),
-        ("empty", "unavailable", None), ("conflict", "ambiguous", None), ("same-id", "ambiguous", None),
+        ("empty", "linked", "empty"), ("conflict", "ambiguous", None), ("same-id", "ambiguous", None),
     ]
     assert data["sessions"]["recorded"]["callers"] == []
+    empty_frame = data["sessions"]["empty"]
+    assert empty_frame["callers"] == [{"step": 0, "call": "empty"}]
+    assert empty_frame["steps"] == empty_frame["users"] == []
+    assert empty_frame["steps_beyond_limit"] == 0
     assert "wrong" not in data["sessions"]
 
 
@@ -113,9 +117,33 @@ def test_native_user_cards_retain_their_agent_context(tmp_path):
     ], children=[child])
     run = _load(tmp_path, source)
     data = workflow_navigation_data(run)
-    assert data["user_steps"] == {step["index"]: step["session_id"] for step in run.steps if step["role"] == "user"}
-    assert set(data["user_steps"].values()) == {"root", "child"}
+    owners = {step["index"]: step["session_id"] for step in run.steps if step["role"] == "user"}
+    assert {index: record["session"] for index, record in data["user_steps"].items()} == owners
+    for index, session in owners.items():
+        assert data["sessions"][session]["users"] == [index]
+        assert json.loads(data["user_steps"][index]["id"])[0] == session
+    assert set(owners.values()) == {"root", "child"}
     assert not data["steps"].keys() & data["user_steps"].keys()
+
+
+def test_verified_user_only_session_has_a_card_and_exact_caller(tmp_path):
+    child = _session("child", [_message("child", "work requested", 20, role="user")], parent="root")
+    native = _session("root", [_message("root", "launch", 10, _call("spawn", "child"))], children=[child])
+    data = workflow_navigation_data(_load(tmp_path, native))
+    frame = data["sessions"]["child"]
+    assert frame["users"] == [1]
+    assert frame["steps"] == []
+    assert frame["callers"] == [{"step": 0, "call": "spawn"}]
+    assert data["steps"][0]["children"][0]["session"] == "child"
+    assert data["user_steps"][1]["session"] == "child"
+
+
+def test_user_only_root_has_a_workflow_entry(tmp_path):
+    native = _session("root", [_message("root", "waiting", 10, role="user")])
+    data = workflow_navigation_data(_load(tmp_path, native))
+    assert data["sessions"]["root"]["steps"] == []
+    assert data["sessions"]["root"]["users"] == [0]
+    assert data["user_steps"][0]["session"] == "root"
 
 
 def test_unrecognized_sources_have_no_navigation_model():
@@ -128,7 +156,20 @@ def test_navigation_respects_the_native_workflow_step_limit(tmp_path, monkeypatc
     native = _session("root", [_message("root", "launch", 10, _call("spawn", "child"))], children=[child])
     data = workflow_navigation_data(_load(tmp_path, native))
     assert data["sessions"]["child"]["steps"] == []
-    assert data["steps"][0]["children"][0]["status"] == "unavailable"
+    assert data["sessions"]["child"]["steps_beyond_limit"] == 1
+    assert data["sessions"]["child"]["callers"] == [{"step": 0, "call": "spawn"}]
+    assert data["steps"][0]["children"][0]["session"] == "child"
+    assert data["steps"][0]["children"][0]["status"] == "linked"
+
+
+def test_child_remains_selectable_when_its_parent_step_is_beyond_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow_navigation_model, "MAX_STEPS", 1)
+    child = _session("child", [_message("child", "answer", 10)], parent="root")
+    native = _session("root", [_message("root", "launch", 20, _call("spawn", "child"))], children=[child])
+    data = workflow_navigation_data(_load(tmp_path, native))
+    assert data["sessions"]["root"]["steps_beyond_limit"] == 1
+    assert data["sessions"]["child"]["steps"] == [0]
+    assert data["sessions"]["child"]["callers"] == []
 
 
 @pytest.mark.parametrize("other_target", ["unseen", None, ""])

@@ -74,7 +74,8 @@ export async function captureSession(client: HostClient, sessionID: string, dire
     if (total > MAX_BYTES) throw new Error('DevEco session family exceeds 32 MiB; export a smaller source explicitly.')
   }
   const options = (id: string) => ({ path: { id }, query: { directory }, signal, throwOnError: true })
-  const read = async (id: string, known?: Record<string, unknown>): Promise<NativeSource> => {
+  const childOptions = (id: string) => ({ ...options(id), throwOnError: false })
+  const read = async (id: string, known?: Record<string, unknown>): Promise<NativeSource | null> => {
     signal?.throwIfAborted()
     if (seen.has(id)) throw new Error('Cyclic or duplicate DevEco child session relationship.')
     if (seen.size >= MAX_SESSIONS) throw new Error('DevEco session family exceeds 64 sessions.')
@@ -86,17 +87,24 @@ export async function captureSession(client: HostClient, sessionID: string, dire
       throw new Error('DevEco session belongs to another project directory.')
     }
     account(info)
-    const rows = messages(data(await client.session.messages(options(id)), 'message read'), id)
+    const history = await client.session.messages(known ? childOptions(id) : options(id))
     signal?.throwIfAborted()
+    // The recorded delegation remains, while the bridge reports unavailable child history.
+    if (known && history?.response?.status === 404) return null
+    const rows = messages(data(history, 'message read'), id)
     account(rows)
     const children: NativeSource[] = []
     for (const childID of childReferences(rows)) {
       signal?.throwIfAborted()
       if (seen.has(childID)) throw new Error('Cyclic or duplicate DevEco child session relationship.')
-      const child = data(await client.session.get(options(childID)), 'child session read')
+      const response = await client.session.get(childOptions(childID))
+      signal?.throwIfAborted()
+      if (response?.response?.status === 404) continue
+      const child = data(response, 'child session read')
       if (!object(child) || child.id !== childID) throw new Error('DevEco child response does not match its task reference.')
       if (child.parentID !== id || child.fork || child.forkedFrom || child.forkedFromID) continue
-      children.push(await read(childID, child))
+      const captured = await read(childID, child)
+      if (captured) children.push(captured)
     }
     return { source_format: 'deveco_v1', schema_version: 1,
       directory: info.directory,

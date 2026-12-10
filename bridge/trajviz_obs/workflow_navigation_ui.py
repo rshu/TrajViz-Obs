@@ -81,6 +81,7 @@ NAVIGATION_CSS = """
 .obs-trace-nav select { width: 100%; appearance: auto; font-weight: 400; }
 .obs-trace-notice { margin: 0; overflow-wrap: anywhere; }
 .obs-trace-return { color: var(--trace-accent); font-weight: 600; }
+.gradio-container:has(.obs-trace-nav[data-agent-only]) #wf-detail-content { display: none; }
 #wf-detail-content .dp-header[tabindex="-1"] { scroll-margin-top: 64px; }
 #wf-detail-content .dp-header:focus-visible {
   outline: 2px solid var(--ov-accent, #1d4ed8); outline-offset: 3px;
@@ -133,7 +134,7 @@ NAVIGATION_JS = r"""(root) => {
     unavailable: ["Child steps unavailable", "子智能体步骤不可用"],
     unconfirmed: ["Delegation unconfirmed", "委派关系未确认"],
     ambiguous: ["Delegation ambiguous", "委派关系有歧义"],
-    missingCaller: ["Caller unavailable in this capture", "此轨迹未记录调用方"],
+    missingCaller: ["Caller unavailable in this view", "此视图中无法查看调用方"],
     uncertainCaller: ["Some callers could not be confirmed", "部分调用方尚未确认"],
     chooseBeforeInto: ["Select a child agent to step into.", "先选择要进入的子智能体。"],
     chooseBeforeOut: ["Select a recorded caller to step out.", "先选择要返回的已记录调用方。"],
@@ -145,6 +146,16 @@ NAVIGATION_JS = r"""(root) => {
       "请选择一个智能体步骤以使用轨迹导航"
     ],
     noAssistantSteps: ["This agent has no recorded assistant steps.", "此智能体没有已记录的助手步骤。"],
+    noVisibleSteps: ["No steps in this view", "当前视图中无步骤"],
+    noRecordedSteps: ["This agent has no recorded steps.", "此智能体没有已记录的步骤。"],
+    oneStepBeyondLimit: [
+      "One recorded step for this agent is outside the Workflow step limit.",
+      "此智能体有一条已记录的步骤超出工作流显示上限。"
+    ],
+    outsideStepLimit: [
+      "{count} recorded steps for this agent are outside the Workflow step limit.",
+      "此智能体有 {count} 条已记录的步骤超出工作流显示上限。"
+    ],
     step: ["Step", "步骤"],
     position: ["{current} of {total} in this agent", "本智能体第 {current} / {total} 步"]
   };
@@ -163,7 +174,8 @@ NAVIGATION_JS = r"""(root) => {
   let trace = null;
   let indexById = new Map();
   let index = null;
-  let nativeOnly = null;
+  let agentOnly = null;
+  let untrackedIndex = null;
   let path = [];
   let mark = null;
   let returnedCall = null;
@@ -171,7 +183,10 @@ NAVIGATION_JS = r"""(root) => {
   let callerChoice = "";
   let queued = false;
 
+  const recordAt = position => trace?.steps[position] ?? trace?.user_steps?.[position];
   const current = () => trace?.steps[index];
+  const currentSession = () => recordAt(index)?.session ?? agentOnly;
+  const firstVisibleStep = frame => frame.steps[0] ?? frame.users[0];
   const baseSessionLabel = session => {
     if (session === trace.root) return local("main");
     const label = trace.sessions[session].label;
@@ -179,8 +194,8 @@ NAVIGATION_JS = r"""(root) => {
   };
   const stepNumber = position => local("step") + " #" + position;
   const stepLabel = position => {
-    const step = trace.steps[position];
-    return stepNumber(position) + (step.label ? " · " + step.label : "");
+    const label = trace.steps[position]?.label;
+    return stepNumber(position) + (label ? " · " + label : "");
   };
   const hashIndex = () => {
     const match = browser.location.hash.match(/^#step-(\d+)$/);
@@ -226,20 +241,27 @@ NAVIGATION_JS = r"""(root) => {
   }
 
   function select(position, savedPath) {
-    const step = trace?.steps[position];
+    const step = recordAt(position);
     if (!step) return false;
-    const previous = current();
-    path = restorePath(step.session, savedPath ?? (previous?.session === step.session ? path : []));
-    if (previous?.id !== step.id) {
+    path = restorePath(step.session, savedPath ?? (currentSession() === step.session ? path : []));
+    if (recordAt(index)?.id !== step.id) {
       childChoice = callerChoice = "";
       returnedCall = null;
     }
     index = position;
+    agentOnly = untrackedIndex = null;
     return true;
   }
 
+  function selectAgentWithoutStep(session, savedPath) {
+    path = restorePath(session, savedPath);
+    index = untrackedIndex = returnedCall = null;
+    childChoice = callerChoice = "";
+    agentOnly = session;
+  }
+
   function remember() {
-    const step = current();
+    const step = recordAt(index);
     if (!step || hashIndex() !== index || browser.history.state?.tvTab !== "Workflow") return;
     const state = browser.history.state;
     const location = {root: trace.root, step: step.id, path, returnedCall};
@@ -250,11 +272,20 @@ NAVIGATION_JS = r"""(root) => {
 
   function openStep(position, targetPath, options, call) {
     if (typeof browser.tvGotoWorkflowStep !== "function" || !select(position, targetPath)) return;
-    nativeOnly = null;
     if (call !== undefined) returnedCall = call;
     browser.tvGotoWorkflowStep(position, options ?? {navigatorAction: "step"});
     remember();
     render();
+  }
+
+  function openAgent(session, targetPath) {
+    const target = firstVisibleStep(trace.sessions[session]);
+    if (Number.isInteger(target)) {
+      openStep(target, targetPath);
+    } else {
+      selectAgentWithoutStep(session, targetPath);
+      render();
+    }
   }
 
   function openRequest(id) {
@@ -269,17 +300,19 @@ NAVIGATION_JS = r"""(root) => {
   function synchronize(position, saved) {
     const native = Number.isInteger(position) ? position : hashIndex();
     if (native === null || !trace) return;
-    if (!trace.steps[native]) {
-      if (nativeOnly !== native && root.querySelector("#wf-card-" + native + ".wf-active")) {
-        nativeOnly = native;
+    const step = recordAt(native);
+    if (!step) {
+      if (untrackedIndex !== native && root.querySelector("#wf-card-" + native + ".wf-active")) {
+        index = agentOnly = returnedCall = null;
+        untrackedIndex = native;
+        path = [];
         render();
       }
       return;
     }
-    nativeOnly = null;
-    const context = saved?.root === trace.root && saved.step === trace.steps[native].id ? saved.path : undefined;
+    const context = saved?.root === trace.root && saved.step === step.id ? saved.path : undefined;
     select(native, context);
-    if (context) returnedCall = current().children.some(link => link.call === saved.returnedCall)
+    if (context) returnedCall = current()?.children.some(link => link.call === saved.returnedCall)
       ? saved.returnedCall : null;
     remember();
     render();
@@ -289,7 +322,7 @@ NAVIGATION_JS = r"""(root) => {
     root.querySelector(".obs-trace-call-returned")?.classList.remove("obs-trace-call-returned");
     const step = current();
     const activeCard = root.querySelector(".wf-card.wf-active");
-    if (!step || Number(activeCard?.dataset.stepIdx) !== index) return;
+    if (!recordAt(index) || Number(activeCard?.dataset.stepIdx) !== index) return;
 
     const detail = root.querySelector("#wf-detail-content .dp-header");
     if (detail) {
@@ -305,7 +338,7 @@ NAVIGATION_JS = r"""(root) => {
       }
       back.textContent = local("back");
     }
-    if (!returnedCall) return;
+    if (!step || !returnedCall) return;
 
     const toolPanels = [...root.querySelectorAll("#wf-detail-content .dp-section-tool, "
       + "#wf-detail-content .dp-section-tool-error")];
@@ -325,24 +358,28 @@ NAVIGATION_JS = r"""(root) => {
   }
 
   function render() {
-    if (!panel || !current()) return;
+    if (!panel || !trace) return;
     const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.control : undefined;
     const step = current();
-    const sessionId = nativeOnly === null ? step.session : trace.user_steps?.[nativeOnly];
+    const sessionId = currentSession();
     const session = trace.sessions[sessionId ?? trace.root];
     const steps = session.steps;
     const position = steps.indexOf(index);
     const agents = Object.entries(trace.sessions)
-      .filter(([id, frame]) => id !== trace.root && frame.steps.length)
-      .sort((left, right) => left[1].steps[0] - right[1].steps[0]);
+      .filter(([id]) => id !== trace.root)
+      .sort((left, right) => (firstVisibleStep(left[1]) ?? Number.MAX_SAFE_INTEGER)
+        - (firstVisibleStep(right[1]) ?? Number.MAX_SAFE_INTEGER));
     agents.unshift([trace.root, trace.sessions[trace.root]]);
     const agentNames = new Map(agents.map(([id]) => [id, baseSessionLabel(id)]));
     const nameCounts = new Map();
     for (const name of agentNames.values()) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    const agentNumbers = new Map(agents.map(([id], offset) => [id, offset + 1]));
     const sessionLabel = id => {
-      const name = agentNames.get(id) ?? baseSessionLabel(id);
-      return id !== trace.root && agentNames.has(id) && nameCounts.get(name) > 1
-        ? name + " · " + stepNumber(trace.sessions[id].steps[0]) : name;
+      const name = agentNames.get(id);
+      if (id === trace.root || nameCounts.get(name) < 2) return name;
+      const first = firstVisibleStep(trace.sessions[id]);
+      const qualifier = Number.isInteger(first) ? stepNumber(first) : local("chooseAgent") + " #" + agentNumbers.get(id);
+      return name + " · " + qualifier;
     };
     const content = panel.querySelector(".obs-trace-content");
     const pathControl = panel.querySelector(".obs-trace-path");
@@ -350,12 +387,15 @@ NAVIGATION_JS = r"""(root) => {
     const heading = panel.querySelector("h3");
     heading.textContent = local("title");
     panel.setAttribute("aria-label", local("title"));
+    panel.toggleAttribute("data-agent-only", agentOnly !== null);
     pathControl.setAttribute("aria-label", local("callPath"));
     pathControl.hidden = !sessionId;
-    const location = nativeOnly === null
-      ? stepNumber(index) + " · " + local("position")
-        .replace("{current}", String(position + 1)).replace("{total}", String(steps.length))
-      : stepNumber(nativeOnly);
+    const visibleIndex = index ?? untrackedIndex;
+    let location = Number.isInteger(visibleIndex) ? stepNumber(visibleIndex) : local("noVisibleSteps");
+    if (step) {
+      location += " · " + local("position")
+        .replace("{current}", String(position + 1)).replace("{total}", String(steps.length));
+    }
     if (location !== status.textContent) status.textContent = location;
     const jumpAvailable = typeof browser.tvGotoWorkflowStep === "function";
     const button = (text, action, enabled = true, id) => {
@@ -403,14 +443,12 @@ NAVIGATION_JS = r"""(root) => {
     };
     const targets = element("div", "", "obs-trace-targets");
     if (agents.length > 1) {
-      const choices = agents.map(([id, frame]) => ({value: frame.steps[0], label: sessionLabel(id)}));
-      targets.append(picker("chooseAgent", choices,
-        sessionId && steps.length ? String(steps[0]) : "", value => {
-          if (value) openStep(Number(value), []);
-        }, nativeOnly !== null && (!sessionId || !steps.length)));
+      const choices = agents.map(([id]) => ({value: id, label: sessionLabel(id)}));
+      targets.append(picker("chooseAgent", choices, sessionId ?? "", value => {
+        if (value) openAgent(value, []);
+      }, !sessionId));
     }
 
-    const currentPath = !sessionId || sessionId === step.session ? path : knownPath(sessionId);
     const separator = text => {
       const item = element("span", text, "obs-trace-muted");
       item.setAttribute("aria-hidden", "true");
@@ -418,15 +456,15 @@ NAVIGATION_JS = r"""(root) => {
     };
     const breadcrumbs = [];
     if (sessionId) {
-      const top = currentPath.length ? trace.steps[indexById.get(currentPath[0].step)].session : sessionId;
+      const top = path.length ? trace.steps[indexById.get(path[0].step)].session : sessionId;
       if (top !== trace.root) {
-        breadcrumbs.push(button(local("main"), () => openStep(trace.sessions[trace.root].steps[0], []),
+        breadcrumbs.push(button(local("main"), () => openAgent(trace.root, []),
           jumpAvailable, "path-root"), separator("…"));
       }
-      currentPath.forEach((edge, offset) => {
+      path.forEach((edge, offset) => {
         const caller = indexById.get(edge.step);
         breadcrumbs.push(button(sessionLabel(trace.steps[caller].session),
-          () => openStep(caller, currentPath.slice(0, offset), undefined, edge.call), jumpAvailable, "path-" + offset),
+          () => openStep(caller, path.slice(0, offset), undefined, edge.call), jumpAvailable, "path-" + offset),
         separator("›"));
       });
       const pathEnd = element("span", sessionLabel(sessionId), "obs-trace-current");
@@ -435,26 +473,63 @@ NAVIGATION_JS = r"""(root) => {
     }
     pathControl.replaceChildren(...breadcrumbs);
 
-    if (nativeOnly !== null) {
+    const entered = path.at(-1);
+    const caller = session.callers[Number(callerChoice) - 1];
+    const selectedCaller = entered ? indexById.get(entered.step) : caller?.step;
+    const out = button(local("out"), () => openStep(selectedCaller, entered ? path.slice(0, -1) : [],
+      undefined, entered?.call ?? caller?.call), jumpAvailable && Number.isInteger(selectedCaller), "out");
+    const inspect = button(local("inspect"), () => openStep(index, undefined, {navigatorAction: "inspect"}),
+      jumpAvailable && Number.isInteger(index), "inspect");
+    const callerPicker = !entered && session.callers.length && (session.shared || session.uncertain_caller)
+      ? picker("chooseCaller", session.callers.map((entry, callerIndex) => {
+        const parent = trace.steps[entry.step];
+        const repeatedStep = session.callers.some(other => other !== entry && other.step === entry.step);
+        const number = repeatedStep ? " · " + local("call") + " " +
+          (parent.children.findIndex(child => child.call === entry.call) + 1) : "";
+        return {value: callerIndex + 1, label: sessionLabel(parent.session) + " · " + stepLabel(entry.step) + number};
+      }), callerChoice, value => { callerChoice = value; render(); }) : null;
+    const notices = [];
+    if (session.steps_beyond_limit === 1) {
+      notices.push(local("oneStepBeyondLimit"));
+    } else if (session.steps_beyond_limit > 1) {
+      notices.push(local("outsideStepLimit").replace("{count}", String(session.steps_beyond_limit)));
+    }
+    if (session.shared) notices.push(local("shared"));
+    if (!entered && session.uncertain_caller) notices.push(local("uncertainCaller"));
+    if (callerPicker && !caller) notices.push(local("chooseBeforeOut"));
+    if (sessionId && sessionId !== trace.root && !session.callers.length) notices.push(local("missingCaller"));
+    const showNotices = () => {
+      if (notices.length) content.append(element("p", notices.join(" · "), "obs-trace-muted obs-trace-notice"));
+    };
+
+    if (!step) {
       if (steps.length) {
         targets.append(picker("chooseStep", steps.map(value => ({value, label: stepLabel(value)})), "", value => {
-          if (value) openStep(Number(value), currentPath);
+          if (value) openStep(Number(value));
         }));
+        notices.unshift(local("chooseAssistantStep"));
+      } else if (session.users.length) {
+        if (session.users.length > 1) {
+          targets.append(picker("chooseStep", session.users.map(value => ({value, label: stepLabel(value)})),
+            String(index), value => openStep(Number(value)), false));
+        }
+        if (!session.steps_beyond_limit) notices.unshift(local("noAssistantSteps"));
+      } else if (!session.steps_beyond_limit) {
+        notices.unshift(local("noRecordedSteps"));
       }
-      content.replaceChildren(
-        element("p", local(steps.length ? "chooseAssistantStep" : "noAssistantSteps"),
-          "obs-trace-muted obs-trace-notice"),
-        targets
-      );
+      if (callerPicker) targets.append(callerPicker);
+
+      const controls = element("div", "", "obs-trace-actions");
+      if (sessionId && sessionId !== trace.root) controls.append(out);
+      if (recordAt(index)) controls.append(inspect);
+      content.replaceChildren(controls, targets);
+      showNotices();
       commitRender();
       return;
     }
 
     const children = step.children;
     const selectedChild = children.length === 1 ? children[0] : children[Number(childChoice) - 1];
-    const entered = path.at(-1);
-    const caller = session.callers[Number(callerChoice) - 1];
-    const selectedCaller = entered ? indexById.get(entered.step) : caller?.step;
     const hasMark = mark && indexById.has(mark.step);
     const markedHere = Boolean(hasMark && mark.step === step.id);
 
@@ -465,13 +540,9 @@ NAVIGATION_JS = r"""(root) => {
       group.setAttribute("aria-label", local(key));
       return group;
     };
-    const into = button(local("into"), () => openStep(trace.sessions[selectedChild.session].steps[0],
+    const into = button(local("into"), () => openAgent(selectedChild.session,
       [...path, {step: step.id, child: selectedChild.session, call: selectedChild.call}]),
       jumpAvailable && Boolean(selectedChild?.session), "into");
-    const out = button(local("out"), () => openStep(selectedCaller, entered ? path.slice(0, -1) : [],
-      undefined, entered?.call ?? caller?.call), jumpAvailable && Number.isInteger(selectedCaller), "out");
-    const inspect = button(local("inspect"), () => openStep(index, undefined, {navigatorAction: "inspect"}),
-      jumpAvailable, "inspect");
     const primary = into.disabled ? inspect : into;
     primary.dataset.emphasis = "primary";
     const stepping = actionGroup("stepping");
@@ -509,32 +580,16 @@ NAVIGATION_JS = r"""(root) => {
       });
       targets.append(picker("chooseChild", choices, childChoice, value => { childChoice = value; render(); }));
     }
-    if (!entered && session.callers.length && (session.shared || session.uncertain_caller)) {
-      const choices = session.callers.map((caller, callerIndex) => {
-        const parent = trace.steps[caller.step];
-        const repeatedStep = session.callers.some(other => other !== caller && other.step === caller.step);
-        const number = repeatedStep ? " · " + local("call") + " " +
-          (parent.children.findIndex(child => child.call === caller.call) + 1) : "";
-        return {value: callerIndex + 1, label: sessionLabel(parent.session) + " · " + stepLabel(caller.step) + number};
-      });
-      targets.append(picker("chooseCaller", choices, callerChoice, value => { callerChoice = value; render(); }));
-    }
-    const notices = [];
+    if (callerPicker) targets.append(callerPicker);
     if (children.length > 1 && !selectedChild && children.some(child => child.session)) {
       notices.push(local("chooseBeforeInto"));
     }
     if (children.length > 1 && children.every(child => !child.session)) notices.push(local("unavailable"));
-    if (session.shared) notices.push(local("shared"));
-    if (!entered && session.uncertain_caller) notices.push(local("uncertainCaller"));
-    if (!entered && !caller && session.callers.length && (session.shared || session.uncertain_caller)) {
-      notices.push(local("chooseBeforeOut"));
-    }
-    if (step.session !== trace.root && !session.callers.length) notices.push(local("missingCaller"));
     if (children.length === 1 && !selectedChild.session) {
       notices.push(local(labels[selectedChild.status] ? selectedChild.status : "unavailable"));
     }
     content.replaceChildren(toolbar, targets);
-    if (notices.length) content.append(element("p", notices.join(" · "), "obs-trace-muted obs-trace-notice"));
+    showNotices();
     const returned = step.children.find(child => child.call === returnedCall);
     if (returned) {
       content.append(element("p", local("returned") + " · " + returned.label,
@@ -548,9 +603,6 @@ NAVIGATION_JS = r"""(root) => {
     const source = root.querySelector(".obs-workflow-navigation .obs-trace-data");
     const value = source?.getAttribute("data-obs-trace");
     if (source === template && value === payload && panel?.isConnected) return;
-    if (nativeOnly !== null && (value !== payload || !root.querySelector("#wf-card-" + nativeOnly + ".wf-active"))) {
-      nativeOnly = null;
-    }
     template = source;
     payload = value;
     if (!template) {
@@ -559,7 +611,8 @@ NAVIGATION_JS = r"""(root) => {
       return;
     }
     const oldRoot = trace?.root;
-    const oldId = current()?.id;
+    const oldId = recordAt(index)?.id;
+    const oldAgentOnly = agentOnly;
     const oldIndex = index;
     const oldHash = hashIndex();
     const oldReturnedCall = returnedCall;
@@ -568,12 +621,13 @@ NAVIGATION_JS = r"""(root) => {
     } catch {
       trace = null;
     }
-    if (!trace?.sessions[trace.root]?.steps.length) {
+    if (!trace?.sessions[trace.root]) {
       panel?.remove();
       panel = null;
       return;
     }
-    indexById = new Map(Object.entries(trace.steps).map(([key, step]) => [step.id, Number(key)]));
+    const records = [...Object.entries(trace.steps), ...Object.entries(trace.user_steps)];
+    indexById = new Map(records.map(([key, step]) => [step.id, Number(key)]));
     const sameRun = oldRoot === trace.root;
     const retained = sameRun ? indexById.get(oldId) : undefined;
     const saved = browser.history.state?.obsTraceLocation;
@@ -584,12 +638,17 @@ NAVIGATION_JS = r"""(root) => {
     }
     const initial = !oldRoot && (!saved || saved.root === trace.root)
       ? (saved ? indexById.get(saved.step) : oldHash) : null;
-    const savedPath = saved?.root === trace.root && saved.step === trace.steps[initial]?.id ? saved.path : undefined;
+    const savedPath = saved?.root === trace.root && saved.step === recordAt(initial)?.id ? saved.path : undefined;
+    const retainedAgent = sameRun && oldAgentOnly && trace.sessions[oldAgentOnly] ? oldAgentOnly : null;
     if (!select(retained ?? initial, Number.isInteger(retained) ? path : savedPath)) {
-      select(trace.sessions[trace.root].steps[0], []);
+      const selectedAgent = retainedAgent ?? trace.root;
+      const selectedPath = retainedAgent ? path : [];
+      if (!select(firstVisibleStep(trace.sessions[selectedAgent]), selectedPath)) {
+        selectAgentWithoutStep(selectedAgent, selectedPath);
+      }
     }
     const call = Number.isInteger(retained) ? oldReturnedCall : savedPath ? saved.returnedCall : null;
-    returnedCall = current().children.some(link => link.call === call) ? call : null;
+    returnedCall = current()?.children.some(link => link.call === call) ? call : null;
     panel?.remove();
     panel = element("div", "", "obs-trace-nav");
     panel.setAttribute("role", "group");
@@ -604,15 +663,10 @@ NAVIGATION_JS = r"""(root) => {
     render();
     const priorSelection = oldHash !== null && (oldHash === oldIndex || saved?.step === oldId);
     const staleLocation = saved?.root && saved.root !== trace.root;
-    const newTrace = Boolean(staleLocation || (oldRoot && (!sameRun || !Number.isInteger(retained))));
+    const newTrace = Boolean(staleLocation || (oldRoot && (!sameRun || (!retainedAgent && retained === undefined))));
     const workflowActive = browser.tvActiveMainTab?.() === "Workflow";
-    if (workflowActive && !newTrace && Number.isInteger(initial) && trace.user_steps?.[initial]) {
-      if (root.querySelector("#wf-card-" + initial + ".wf-active")) {
-        synchronize(initial, saved);
-      } else {
-        browser.tvGotoWorkflowStep?.(initial, {restore: true});
-      }
-    } else if (workflowActive && (priorSelection || (newTrace && oldHash !== null) || Number.isInteger(initial))) {
+    if (workflowActive && Number.isInteger(index)
+        && (priorSelection || (retainedAgent && !agentOnly) || (newTrace && oldHash !== null) || Number.isInteger(initial))) {
       const active = root.querySelector("#wf-card-" + index + ".wf-active");
       const clearedDetail = root.querySelector("#wf-detail-content [data-wf-detail-placeholder]");
       if (newTrace || oldHash !== index || !active || clearedDetail) {
@@ -643,7 +697,7 @@ NAVIGATION_JS = r"""(root) => {
   browser.addEventListener("popstate", event => {
     const saved = event.state?.obsTraceLocation;
     if (event.state?.tvTab === "Workflow" && saved?.root && template?.isConnected
-        && current() && saved.root !== trace.root) {
+        && recordAt(index) && saved.root !== trace.root) {
       // This history entry points to a different trace with its own step indices.
       browser.queueMicrotask(() => openStep(index, path, {restore: true}, returnedCall));
       return;

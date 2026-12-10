@@ -24,7 +24,7 @@ from uuid import UUID
 
 import prompt_capture as capture
 
-from .deveco import NATIVE_KEY
+from .deveco import NATIVE_KEY, is_native
 
 MAX_REQUESTS = 512
 MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -396,6 +396,53 @@ def verified_workflow_requests(raw: dict, steps: list[dict], evidence: RequestEv
         if mapping["status"] == "verified" and step is not None:
             links.setdefault(step["index"], []).append(record["request_id"])
     return links
+
+
+def agent_prompt_coverage(raw: dict, steps: list[dict], requests=()) -> list[dict]:
+    """List every confirmed native session and its verified prompt coverage."""
+    manifest = raw.get("session_manifest")
+    if not is_native(raw.get(NATIVE_KEY)) or not isinstance(manifest, list):
+        return []
+    agents = {}
+    for entry in manifest:
+        if not isinstance(entry, dict) or not isinstance(entry.get("info"), dict):
+            continue
+        info = entry["info"]
+        sid, depth = _text(info.get("id")), entry.get("depth")
+        if not sid or type(depth) is not int or depth < 0:
+            continue
+        agents[sid] = {"session_id": sid, "title": _text(info.get("title"))[:120],
+                       "depth": depth, "first_step": None, "first_assistant_step": None,
+                       "assistant_steps": 0, "verified_steps": 0, "latest_request_id": None}
+    assistants = set()
+    for step in steps:
+        sid = step.get("session_id")
+        index = step.get("index")
+        if sid not in agents or type(index) is not int or index < 0:
+            continue
+        agent = agents[sid]
+        if agent["first_step"] is None:
+            agent["first_step"] = index
+        if step.get("role") == "assistant":
+            if agent["first_assistant_step"] is None:
+                agent["first_assistant_step"] = index
+            assistants.add((sid, index))
+            agent["assistant_steps"] += 1
+
+    verified = {}
+    for request in requests:
+        owner = request.get("session_id"), request.get("step_index")
+        if (owner in assistants and request.get("native_mapping", {}).get("status") == "verified"
+                and _identity(request.get("id"))):
+            verified[owner] = request["id"]
+
+    latest = {}
+    for (sid, step), request_id in verified.items():
+        agents[sid]["verified_steps"] += 1
+        if step >= latest.get(sid, -1):
+            latest[sid] = step
+            agents[sid]["latest_request_id"] = request_id
+    return list(agents.values())
 
 
 def _record_detail(entry: dict, native: dict, indexed: dict, root_session: str, traces: dict,

@@ -9,8 +9,10 @@ from __future__ import annotations
 import functools
 import inspect
 import types
+from collections import Counter
 from html import escape
 
+from .deveco_requests import agent_prompt_coverage
 from .errors import BridgeError
 from .native_quality import _clone_native_function
 
@@ -118,6 +120,71 @@ def _presenters(core):
     return summary, changes
 
 
+def _coverage_panel(run, detail: dict | None) -> str:
+    from agent_trajviz.i18n import paired_text as p
+    from agent_trajviz.insight.session import MAX_STEPS
+
+    detail = detail or {}
+    agents = agent_prompt_coverage(getattr(run, "raw", {}), run.steps, detail.get("request_catalog", ()))
+    if not agents:
+        return ""
+    labels = Counter(agent["title"] for agent in agents if agent["depth"])
+    rows = []
+    for number, agent in enumerate(agents, start=1):
+        depth = agent["depth"]
+        title = agent["title"]
+        if depth:
+            name = escape(title) if title else p("Sub-agent", "子智能体")
+            if not title or labels[title] > 1:
+                first_assistant = agent["first_assistant_step"]
+                name += " · #" + str(first_assistant) if first_assistant is not None else " · " + p(
+                    f"Session {number}", f"会话 {number}")
+        else:
+            name = p("Main agent", "主智能体")
+        count, covered = agent["assistant_steps"], agent["verified_steps"]
+        steps = "assistant step" if count == 1 else "assistant steps"
+        if not count:
+            status = p("No assistant steps recorded", "未记录助手步骤")
+        elif not covered:
+            status = p(f"No verified requests · {count} {steps}", f"暂无已验证请求 · {count} 个助手步骤")
+        else:
+            status = p(f"Verified requests for {covered}/{count} {steps}",
+                       f"{covered}/{count} 个助手步骤有已验证请求")
+
+        links = []
+        first = agent["first_assistant_step"]
+        if first is None or first >= MAX_STEPS:
+            first = agent["first_step"]
+        if first is not None and first < MAX_STEPS:
+            links.append(f"<a href='#tv-step-{first}'>" + p("Open in Workflow", "在工作流中打开") + "</a>")
+        if agent["latest_request_id"]:
+            links.append("<button type='button' data-request-id='" + escape(agent["latest_request_id"], quote=True)
+                         + "'>" + p("Open captured request", "打开已捕获请求") + "</button>")
+        sid = escape(agent["session_id"], quote=True)
+        selected = " aria-current='true'" if agent["session_id"] == detail.get("session_id") else ""
+        rows.append(f"<li data-session-id='{sid}' data-depth='{depth}' data-assistant-steps='{count}' "
+                    f"data-verified-steps='{covered}'{selected} style='margin-inline-start:{min(depth, 4)}rem'>"
+                    f"<strong>{name}</strong><span> · {status}</span>"
+                    + ("<span style='margin-inline-start:.65rem'>" + " · ".join(links) + "</span>" if links else "")
+                    + "</li>")
+    return ("<details class='pc-quality obs-deveco-agent-coverage' open><summary><strong>"
+            + p("Agent coverage", "智能体覆盖情况") + f"</strong> · {len(agents)}</summary>"
+            + "<ul style='max-height:13rem;overflow:auto;overflow-wrap:anywhere;padding-inline-start:1.25rem'>"
+            + "".join(rows) + "</ul></details>")
+
+
+_COVERAGE_JS = """
+  element.addEventListener('click', event => {
+    const request = event.target.closest?.('.obs-deveco-agent-coverage [data-request-id]')?.dataset.requestId;
+    if (!request) return;
+    const select = document.querySelector('#pc-select-request button, button#pc-select-request');
+    if (select && window.tvSetGradioText?.('#pc-request-bridge', request)) {
+      queueMicrotask(() => select.click());
+    }
+  });
+"""
+
+
 def _render_binding(core, summary_control=None):
     from .deveco_prompt_chart import evolution_chart
 
@@ -128,8 +195,11 @@ def _render_binding(core, summary_control=None):
     def outputs(run, request_id=None, language="en"):
         result = native_outputs(run, request_id, language)
         detail = result[5]
-        if getattr(run, "format", None) != "deveco" or not _body(detail):
+        if getattr(run, "format", None) != "deveco":
             return result
+        coverage = _coverage_panel(run, detail)
+        if not _body(detail):
+            return (*result[:2], coverage + result[2], *result[3:])
         if isinstance(detail.get("component_inventory"), list) and isinstance(detail.get("component_delta"), dict):
             from .deveco_prompt_inspector import render_changes, render_inventory, request_choices
 
@@ -140,8 +210,8 @@ def _render_binding(core, summary_control=None):
             # The header's component count reflects the exact inventory, including settings.
             summary_detail = {**detail, "components": detail["component_inventory"]}
             control = summary_control(detail, run, language) if summary_control is not None else ""
-            return (selector, result[1], summary(summary_detail, run), render_inventory(detail), render_changes(detail, control), detail)
-        return (*result[:2], summary(detail, run), result[3], changes(detail), detail)
+            return (selector, result[1], coverage + summary(summary_detail, run), render_inventory(detail), render_changes(detail, control), detail)
+        return (*result[:2], coverage + summary(detail, run), result[3], changes(detail), detail)
 
     return outputs
 
@@ -198,9 +268,13 @@ def install(app, *, summary_control=None) -> None:
         show = helper_vars.get("show") if expected == ("move",) else helper
         if not inspect.isfunction(show) or "outputs" not in show.__code__.co_names:
             raise BridgeError("dashboard_incompatible", "TrajViz's Prompt Evolution output binding changed.")
+    panel = entries[0].outputs[2]
+    if any(entry.outputs[2] is not panel for entry in entries):
+        raise BridgeError("dashboard_incompatible", "TrajViz's Prompt Evolution summary component changed.")
     output = _render_binding(core, summary_control)
     memo = {}
     replacements = [(entry, _clone_callback(entry.fn, output, core.__name__, memo)) for entry in entries]
     for entry, callback in replacements:
         entry.fn = callback
+    panel.js_on_load = (panel.js_on_load or "") + "\n" + _COVERAGE_JS
     app._trajviz_deveco_request_ui = True

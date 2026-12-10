@@ -60,6 +60,41 @@ describe('DevEco legacy native history', () => {
     expect(h.calls.filter(call => call.method === 'get').map(call => call.options.path.id)).toEqual(['root', 'child', 'nested'])
   })
 
+  test('keeps verified siblings when a recorded child session or its history returns 404', async () => {
+    const h = reader({
+      root: info('root'), 'no-history': info('no-history', 'root'), visible: info('visible', 'root'),
+    }, {
+      root: [row('root', 'spawn', [task('not-found'), task('no-history'), task('visible')])],
+      visible: [row('visible', 'work')],
+    })
+    const get = h.client.session.get
+    const messages = h.client.session.messages
+    h.client.session.get = async options => {
+      if (options.path.id !== 'not-found') return get(options)
+      expect(options.throwOnError).toBe(false)
+      return { response: new Response(null, { status: 404 }) }
+    }
+    h.client.session.messages = async options => {
+      if (options.path.id !== 'no-history') return messages(options)
+      expect(options.throwOnError).toBe(false)
+      return { response: new Response(null, { status: 404 }) }
+    }
+
+    const captured = await captureSession(h.client, 'root', '/demo')
+    expect(captured.messages).toHaveLength(1)
+    expect(captured.messages[0]!.parts).toHaveLength(3)
+    expect(captured.children.map(child => child.session.id)).toEqual(['visible'])
+    expect(captured.children[0]!.messages[0]!.info.id).toBe('work')
+
+    h.client.session.messages = async options => options.path.id === 'root'
+      ? messages(options)
+      : { response: new Response(null, { status: 503 }) }
+    await expect(captureSession(h.client, 'root', '/demo')).rejects.toThrow('message read failed')
+
+    h.client.session.messages = async () => ({ response: new Response(null, { status: 404 }) })
+    await expect(captureSession(h.client, 'root', '/demo')).rejects.toThrow('message read failed')
+  })
+
   test('does not silently replace missing child history or SDK errors with an empty session', async () => {
     const h = reader({ root: info('root'), child: info('child', 'root') }, { root: [row('root', 'spawn', [task('child')])] })
     await expect(captureSession(h.client, 'root', '/demo')).rejects.toThrow('message read failed')

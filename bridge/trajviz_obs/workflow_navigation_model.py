@@ -108,8 +108,6 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
             status = "unavailable"
         elif not _confirmed_parent(captured, child, parent) or child not in sessions:
             status = "unconfirmed"
-        elif not sessions[child]["steps"]:
-            status = "unavailable"
         else:
             status = "linked"
         if status in {"ambiguous", "unconfirmed"}:
@@ -160,22 +158,20 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             continue
         title = _identity(info.get("title"))
         sessions[session] = {"label": ("Main agent" if session == root else title or session)[:120],
-                             "steps": [], "callers": [], "shared": False, "uncertain_caller": False}
+                             "steps": [], "users": [], "callers": [], "shared": False, "uncertain_caller": False}
 
     rows = _workflow_rows(run.steps[:MAX_STEPS], messages, sessions)
     users = {}
-    for index, session, _, step, _ in rows:
-        if step["role"] == "user":
-            users[index] = session
-        else:
-            sessions[session]["steps"].append(index)
-    if root not in sessions or not sessions[root]["steps"]:
-        return None
-
     steps = {}
+    if root not in sessions:
+        return None
     for index, session, message_id, step, message in rows:
-        if step["role"] != "assistant":
+        identity = json.dumps((session, message_id), ensure_ascii=False, separators=(",", ":"))
+        if step["role"] == "user":
+            users[index] = {"id": identity, "session": session}
+            sessions[session]["users"].append(index)
             continue
+        sessions[session]["steps"].append(index)
         tool_count, positions = _visible_tool_positions(step)
         children, uncertain = _delegations(message, session, captured, sessions, positions)
         for child_session in uncertain:
@@ -185,12 +181,17 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
                 sessions[child["session"]]["callers"].append({"step": index, "call": child["call"]})
         preview = _identity(step.get("text_preview"))
         steps[index] = {
-            "id": json.dumps((session, message_id), ensure_ascii=False, separators=(",", ":")),
+            "id": identity,
             "session": session,
             "label": " ".join(preview.split())[:100],
             "children": children,
             "tool_count": tool_count,
         }
-    for frame in sessions.values():
+    outside_view = Counter(
+        _identity(step.get("session_id")) for step in run.steps[MAX_STEPS:]
+        if step.get("role") in {"user", "assistant"}
+    )
+    for session, frame in sessions.items():
         frame["shared"] = len(frame["callers"]) > 1
+        frame["steps_beyond_limit"] = outside_view[session]
     return {"root": root, "sessions": sessions, "steps": steps, "user_steps": users}
