@@ -272,6 +272,31 @@ The experimental **Captured components** tab in the browser dashboard shows prom
 
 DevEco's [complete HTTP request capture](deveco/README.md#capture-complete-provider-requests) is a separate opt-in path that supplies Prompt Evolution with actual request bodies and verified native assistant links. Both private capture stores remain excluded from ordinary session exports and usage telemetry. An explicit DevEco `view prompt_construction` result can write the captured body to its view artifact JSON. Ordinary trajectory exports can still include native prompt evidence already recorded by the host; review them before sharing.
 
+### Compare paired prompt experiments
+
+Open **Comparison → Paired A/B experiments** in the dashboard. Upload a study JSON and choose a recorded pair to see A and B together. The view shows each arm's independent grade, test counts, and measured changes in tokens, elapsed time, request count, and cost. **Inspect prompt and responses** opens a text diff and the available response evidence.
+
+For agent runs, the aligned rows keep tool order within each arm. Observed actions, agent scope, and targets anchor matching. Phase labels describe the events, and unmatched actions stay in the comparison. Single-request trials show the responses and evaluation without an agent timeline.
+
+To open an existing local model comparison directory from the Prompt Evolution study, run from this checkout:
+
+```sh
+uv run --project bridge python bridge/trajviz_obs_cli.py dashboard --ab-study /path/to/model-study
+```
+
+The results directory contains `request-results.json` and `agent-results.json`. When present, `private-trial-evidence.tar.gz` supplies archived prompts, replies, and native trajectory records. The prompt diff identifies the recorded boundary as submitted task text or archived request messages. The browser labels unavailable evidence explicitly.
+
+Create a portable file for the dashboard upload using:
+
+```sh
+uv run --project bridge python bridge/trajviz_obs_cli.py ab-study \
+  --source /path/to/model-study --output /local/path/paired-study.json
+```
+
+Keep the portable JSON private when it includes archived prompts, responses, or tool details.
+
+For studies that track downstream effects, each arm can record `source`, `behavior`, `build`, `launch`, and `interaction` under `downstream`. Set each stage's `status` to `observed`, `pass`, `fail`, `blocked`, or `not_run`, and use `detail` and `detail_zh` for brief observations. Use operation `model` when the model changes and the prompt stays fixed.
+
 ### Usage telemetry
 
 Usage telemetry is on by default in the Claude Code, OpenCode 2, and Pi plugins; saved opt-outs are preserved. Run `/obs disable_telemetry` to stop recording and pause uploads, `/obs enable_telemetry` to turn it back on, and `/obs telemetry` to check delivery. The default collector is local at `127.0.0.1:8765`. Use `/obs telemetry_destination <URL>` to change it during a session. The initial DevEco Code adapter does not collect usage telemetry.

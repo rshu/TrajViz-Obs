@@ -454,7 +454,8 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool = False) -> None:
+def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool = False,
+                      ab_study: dict | None = None) -> None:
     """Use the native callbacks with options scoped to this Insight app."""
     from agent_trajviz.insight.session import LoadedSession
     from agent_trajviz.insight.ui import upload
@@ -474,6 +475,7 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     _scope_overview_issues(app)
     _scope_gantt_hover(app)
     from .deveco_request_ui import install as install_deveco_request_ui
+    from .paired_experiment_ui import mount_paired_experiments
     from .prompt_diff_summary_ui import mount_prompt_diff_summary, render_summary_control
     from .workflow_details import mount_workflow_details
     from .workflow_navigation import mount_workflow_navigation
@@ -482,6 +484,7 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     mount_prompt_diff_summary(app)
     mount_workflow_navigation(app)
     mount_workflow_details(app)
+    mount_paired_experiments(app, ab_study)
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
     if not exports:
