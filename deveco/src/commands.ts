@@ -21,10 +21,12 @@ Commands
   help
 
 No command calls an analysis model or enables prompt capture. The host may use its
-coding model to route a natural-language request to this tool. Prompt capture needs
-trusted launch-time opt-in and records components, not verified provider payloads.
-An open dashboard receives coalesced native copies; use its Load action to reload
-trajectory views, and Refresh captures in Captured components for prompt observations.`
+coding model to route a natural-language request to this tool. Prompt capture uses
+trusted launch-time opt-in. Captured components shows individual observations.
+Use the capture launcher to inspect complete serialized HTTP requests from
+selected providers in Prompt Evolution.
+An open dashboard receives coalesced native copies. Use Load to reload trajectory
+views, and Refresh captures in Captured components to update observations.`
 
 const views: Record<string, string> = { issues: 'issues', health: 'health', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)

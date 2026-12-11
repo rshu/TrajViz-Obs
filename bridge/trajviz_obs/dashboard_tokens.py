@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
+import json
+from functools import cache, wraps
 from html import escape
+
+import gradio as gr
+
+from .errors import BridgeError
+from .native_quality import _clone_native_function, dashboard_field_observed
 
 _COUNTS = {
     "total": ("Total", "总量"), "input": ("Input", "输入"), "output": ("Output", "输出"),
@@ -49,15 +57,14 @@ def _estimation_method(token_explain, paired_text):
             + "".join(f"<li>{explanation}</li>" for explanation in explanations) + "</ol></details>")
 
 
-def token_presenters(clone):
-    """Bind the native presenters to the same coverage as the plugin's charts."""
+@cache
+def _token_presenters():
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.insight import token_explain
-    from agent_trajviz.insight.presenters.overview import build_token_summary_html
     from agent_trajviz.insight.rendering import _diag_jump_onclick
     from agent_trajviz.insight.telemetry_quality import is_otel_step
 
-    from .native_quality import dashboard_field_observed
+    clone = _clone_native_function
 
     def remainder_text(english, chinese):
         prefix = "- System prompt and tool definitions ≈ "
@@ -103,11 +110,120 @@ def token_presenters(clone):
                 )
         return native_render(step, index, previous, users)
 
+    contexts = clone(token_explain._step_contexts, {"field_observed": dashboard_field_observed})
+    hint = token_explain.build_token_step_panel_html([])
+    method = _estimation_method(token_explain, paired_text)
+
+    def panel(steps):
+        return hint + method if steps else hint
+
+    return panel, contexts, render, method
+
+
+def token_presenters(clone):
+    """Use the same evidence coverage for the summary and the selected step."""
+    from agent_trajviz.insight.presenters.overview import build_token_summary_html
+
     return {
         "build_token_summary_html": clone(build_token_summary_html, {"field_observed": dashboard_field_observed}),
-        "build_token_step_panel_html": clone(token_explain.build_token_step_panel_html, {
-            "_METHOD_DETAILS_HTML": _estimation_method(token_explain, paired_text),
-            "_step_contexts": clone(token_explain._step_contexts, {"field_observed": dashboard_field_observed}),
-            "_render_token_step": render,
-        }),
+        "build_token_step_panel_html": _token_presenters()[0],
     }
+
+
+_TOKEN_DETAIL_JS = """() => {
+    if (window.obsSelectTokenStep) return [];
+    const delivery = document.querySelector('#obs-token-step-delivery');
+    if (!delivery) return [];
+    const panel = () => document.querySelector('.token-step-explain [data-obs-chart-revision]');
+    let serial = 0;
+    let pending;
+    window.obsSelectTokenStep = (index, revision) => {
+        if (!Number.isSafeInteger(index) || !revision || panel()?.dataset.obsChartRevision !== revision) return;
+        const button = document.querySelector('#obs-select-token-step button, button#obs-select-token-step');
+        const intent = {index, revision, token: ++serial};
+        if (!button || !window.tvSetGradioText?.('#obs-token-step-input', JSON.stringify(intent))) return;
+        pending = intent;
+        queueMicrotask(() => button.click());
+    };
+    const apply = () => {
+        if (!pending) return;
+        const data = delivery.querySelector('[data-obs-token-response]')?.dataset.obsTokenResponse;
+        if (!data) return;
+        let result;
+        try { result = JSON.parse(data); } catch { return; }
+        const target = panel();
+        if (result.revision !== pending.revision || result.token !== pending.token || result.index !== pending.index
+            || target?.dataset.obsChartRevision !== result.revision || typeof result.html !== 'string') return;
+        target.innerHTML = result.html;
+        pending = null;
+    };
+    new MutationObserver(apply).observe(delivery, {childList: true, subtree: true,
+        attributes: true, attributeFilter: ['data-obs-token-response']});
+    return [];
+}"""
+
+
+def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
+    """Render the clicked bar's explanation from dashboard state on demand."""
+    from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
+
+    loader = next(entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load")
+    original_load = loader.fn
+    slots = inspect.getclosurevars(inspect.unwrap(loader.fn)).nonlocals["slots"]
+    target = slots["token_step_html"]
+    plot_callback = next((entry for entry in app.fns.values()
+                          if "window.tvBindTokenStepExplain = function" in (entry.js or "")), None)
+    start = "const panel = document.querySelector('.token-step-explain');"
+    end = "gd.__tvTokenExplainHandler = handler;"
+    if plot_callback is None or plot_callback.js.count(start) != 1 or plot_callback.js.count(end) != 1:
+        raise BridgeError("dashboard_incompatible", "TrajViz's token chart click binding changed.")
+    head, _, tail = plot_callback.js.partition(start)
+    _, found, tail = tail.partition(end)
+    if not found:
+        raise BridgeError("dashboard_incompatible", "TrajViz's token chart click binding changed.")
+    plot_callback.js = head + """window.obsSelectTokenStep?.(n, gd.layout?.meta?.obsChartRevision);
+                        };
+                        """ + end + tail
+
+    _, contexts, render, method = _token_presenters()
+
+    @safe_callback("Token explanation")
+    def select_token_step(steps, run, revision, value, request: gr.Request | None = None):
+        session = getattr(request, "session_hash", None)
+        if not steps or run is None or not is_latest_run(session, run) or not isinstance(value, str) or len(value) > 256:
+            return gr.skip()
+        try:
+            intent = json.loads(value)
+        except ValueError:
+            return gr.skip()
+        if not revision or not isinstance(intent, dict) or intent.get("revision") != revision:
+            return gr.skip()
+        index, token = intent.get("index"), intent.get("token")
+        if type(index) is not int or not 0 <= index < len(steps) or type(token) is not int or not 0 < token < 2**53:
+            return gr.skip()
+        previous, users = contexts(steps)[index]
+        detail = render(steps[index], index, previous, users)
+        if not is_latest_run(session, run):
+            return gr.skip()
+        markup = f"<div class='tv-token-step-detail' data-step='{index}'>{detail}</div>{method}"
+        response = json.dumps({"revision": revision, "index": index, "token": token, "html": markup})
+        return f'<span data-obs-token-response="{escape(response, quote=True)}"></span>'
+
+    with app:
+        step = gr.Textbox(elem_id="obs-token-step-input", elem_classes=["obs-token-control"])
+        button = gr.Button("Show token explanation", elem_id="obs-select-token-step", elem_classes=["obs-token-control"])
+        delivery = gr.HTML(elem_id="obs-token-step-delivery", elem_classes=["obs-token-control"])
+        button.click(select_token_step, [slots["state_steps"], slots["state_run"], chart_revision, step], delivery,
+                     api_name="obs_token_step_detail", api_visibility="private", trigger_mode="always_last", show_progress="hidden")
+        app.load(fn=None, js=_TOKEN_DETAIL_JS)
+
+    @wraps(original_load)
+    def load_with_token_panel(*args, **kwargs):
+        outputs = original_load(*args, **kwargs)
+        revision = outputs[chart_revision]
+        outputs[target] = f'<div data-obs-chart-revision="{revision}">{outputs[target]}</div>'
+        outputs[delivery] = ""
+        return outputs
+
+    loader.fn = load_with_token_panel
+    loader.outputs = [*loader.outputs, delivery]
