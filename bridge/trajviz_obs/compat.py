@@ -441,9 +441,11 @@ def _dashboard_load_packer():
     from agent_trajviz.insight.presenters import overview, workflow
     from agent_trajviz.insight.ui import load
 
+    from .dashboard_step_charts import overview_figure
     from .dashboard_timeline import timeline_builder
     from .dashboard_tokens import token_presenters
     from .native_quality import dashboard_field_observed
+    from .workflow_details import detail_store
 
     def build_brief(session):
         return (project_brief(session.shown) if session.shown is not None
@@ -452,6 +454,7 @@ def _dashboard_load_packer():
     clone = _clone_native_function
     workflow_outputs = clone(workflow.build_workflow_outputs, {
         "render_workflow_html": clone(workflow.render_workflow_html, {"field_observed": dashboard_field_observed}),
+        "_prerender_step_details": detail_store,
     })
     packers = {
         "shell": clone(load.pack_shell, {"build_analysis_brief_from_session": build_brief}),
@@ -460,6 +463,7 @@ def _dashboard_load_packer():
             "build_overview_outputs": _dashboard_overview_presenter(),
             "build_chart_outputs": clone(overview.build_chart_outputs, {
                 "build_execution_gantt_chart": timeline_builder(),
+                "view_figure": overview_figure,
             }),
             **token_presenters(clone),
         }),

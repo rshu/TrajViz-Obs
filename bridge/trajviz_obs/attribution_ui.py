@@ -27,6 +27,8 @@ def _public_caption(value: str, chinese: bool) -> str:
 
 def public_translation_head(head: str, *, extra: dict[str, str] | None = None) -> str:
     """Use the native browser catalog for attribution and plugin captions."""
+    from .dashboard_chart_i18n import adapt_chart_translation
+
     marker = "window.__tvTranslations="
     prefix, found, tail = head.partition(marker)
     if not found:
@@ -40,7 +42,7 @@ def public_translation_head(head: str, *, extra: dict[str, str] | None = None) -
         # attribution_message preserves the middle-of-sentence capitalization.
         translations[attribution_message('"' + key)[1:]] = caption
     translations.update(extra or {})
-    return prefix + marker + json.dumps(translations, ensure_ascii=False).replace("<", "\\u003c") + tail[end:]
+    return adapt_chart_translation(prefix + marker + json.dumps(translations, ensure_ascii=False).replace("<", "\\u003c") + tail[end:])
 
 
 def _language_callback(original):

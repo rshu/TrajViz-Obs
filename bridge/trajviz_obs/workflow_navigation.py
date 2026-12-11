@@ -19,9 +19,9 @@ logger = logging.getLogger(__name__)
 
 _DETAIL_STORE = "var storeEl = document.querySelector('#wf-detail-store [data-b64]');"
 _STEP_EVENT = """if (idx != null) {
-                                    document.dispatchEvent(new CustomEvent('trajviz:workflow-step', {
+                                    document.dispatchEvent(Object.assign(new CustomEvent('trajviz:workflow-step', {
                                         detail: Number(idx)
-                                    }));
+                                    }), {workflowAction: opts.navigatorAction}));
                                 }
                                 """
 
