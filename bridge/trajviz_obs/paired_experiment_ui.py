@@ -8,6 +8,7 @@ from html import escape
 from agent_trajviz.i18n import paired_text as p
 
 from .errors import BridgeError
+from .paired_experiment import DOWNSTREAM_STAGES
 
 _PAIR = {"request": ("Single model response", "单次模型响应"), "agent": ("Agent run", "智能体执行")}
 _BASELINE = ("A · Baseline", "A · 基线")
@@ -205,12 +206,58 @@ def _trajectory(baseline: dict, variant: dict) -> str:
             f'</tr></thead><tbody>{"".join(renders)}</tbody></table></div></section>')
 
 
+_STAGE_LABELS = {
+    "source": ("Final source", "最终源码"),
+    "behavior": ("Behavior checks", "行为检查"),
+    "build": ("App build", "应用构建"),
+    "launch": ("App launch", "应用启动"),
+    "interaction": ("User interaction or rendering", "用户交互或界面呈现"),
+}
+_STAGE_STATUSES = {
+    "observed": ("Observed", "已观察"),
+    "pass": ("Pass", "通过"),
+    "fail": ("Fail", "未通过"),
+    "blocked": ("Blocked", "受阻"),
+    "not_run": ("Not run", "未运行"),
+}
+
+
+def _stage_result(record: dict | None) -> str:
+    if record is None:
+        return _muted(p("No evidence recorded", "无记录"))
+    status = p(*_STAGE_STATUSES[record["status"]])
+    english = record.get("detail") or ""
+    chinese = record.get("detail_zh") or english
+    detail = p(english or chinese, chinese) if english or chinese else ""
+    return f'<strong>{status}</strong>' + (f'<br>{detail}' if detail else "")
+
+
+def _downstream(baseline: dict, variant: dict) -> str:
+    before, after = baseline.get("downstream") or {}, variant.get("downstream") or {}
+    if not before and not after:
+        return ""
+    rows = "".join(
+        f'<tr><th scope="row">{p(*_STAGE_LABELS[stage])}</th>'
+        f'<td>{_stage_result(before.get(stage))}</td><td>{_stage_result(after.get(stage))}</td></tr>'
+        for stage in DOWNSTREAM_STAGES if stage in before or stage in after
+    )
+    headings = "".join(f'<th scope="col">{name}</th>' for name in
+                       (p("Stage", "阶段"), p(*_BASELINE), p(*_VARIANT)))
+    return (f'<section data-ab-downstream><h4>{p("Downstream effects", "后续影响")}</h4>'
+            f'<div class="ab-scroll"><table class="ab-table"><thead><tr>{headings}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div></section>')
+
+
+def _operation_label(operation: str) -> str:
+    return p("Model selection", "模型选择") if operation == "model" else escape(operation.title())
+
+
 def render_pair(pair: dict | None) -> str:
     if pair is None:
         return _body(_muted(p("Load a recorded experiment study to compare a pair.",
                               "加载已记录的实验以比较配对。")))
     baseline, variant = pair["baseline"], pair["variant"]
-    metadata = [p(*_PAIR[pair["level"]]), escape(pair["operation"].title()), escape(pair["model"]),
+    metadata = [p(*_PAIR[pair["level"]]), _operation_label(pair["operation"]), escape(pair["model"]),
                 p(f'Repeat {pair["repeat"]}', f'第 {pair["repeat"]} 次')]
     identity = (p("Recorded pair", "已记录配对") + f'<div><code>{escape(pair["id"])}</code></div>'
                 f'<div>{p(*_BASELINE)} <code>{escape(baseline["id"])}</code></div>'
@@ -220,6 +267,7 @@ def render_pair(pair: dict | None) -> str:
                  + _controls(pair["controls"])
                  + _details(p("Pair and trial IDs", "配对与试验 ID"), identity)
                  + _evaluation(baseline, variant)
+                 + _downstream(baseline, variant)
                  + (_trajectory(baseline, variant) if pair["level"] == "agent" else ""))
 
 
@@ -281,7 +329,8 @@ def _pairs(study: dict | None) -> list[dict]:
 
 
 def _pair_choice(pair: dict) -> tuple[str, str]:
-    label = (f'{pair["task"]} · {pair["operation"].title()} · {pair["model"]} · '
+    operation = "Model selection" if pair["operation"] == "model" else pair["operation"].title()
+    label = (f'{pair["task"]} · {operation} · {pair["model"]} · '
              f'{_PAIR[pair["level"]][0]} · Repeat {pair["repeat"]} · {pair["id"]}')
     return label, pair["id"]
 

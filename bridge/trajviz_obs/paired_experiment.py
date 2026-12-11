@@ -14,9 +14,11 @@ from .paired_experiment_alignment import MAX_PAIRED_EVENTS
 MAX_STUDY_BYTES = 16 * 1024 * 1024
 MAX_PAIRS = 96
 MAX_TEXT = 256 * 1024
-OPERATIONS = frozenset({"remove", "rewrite", "compress", "replace", "reorder", "add"})
+OPERATIONS = frozenset({"remove", "rewrite", "compress", "replace", "reorder", "add", "model"})
 LEVELS = frozenset({"request", "agent"})
 PROMPT_SCOPES = frozenset({"request_messages", "submitted_prompt"})
+DOWNSTREAM_STAGES = ("source", "behavior", "build", "launch", "interaction")
+_DOWNSTREAM_STATUSES = frozenset({"observed", "pass", "fail", "blocked", "not_run"})
 _STUDY_INPUTS = ("agent-results.json", "request-results.json", "private-trial-evidence.tar.gz")
 
 
@@ -83,12 +85,33 @@ def _events(value, field: str) -> list[dict]:
     return events
 
 
+def _downstream(value, field: str) -> dict:
+    stages = _object(value, field)
+    if set(stages) - set(DOWNSTREAM_STAGES):
+        _invalid(field, "contains an unknown stage")
+    evidence = {}
+    for stage in DOWNSTREAM_STAGES:
+        if stage not in stages:
+            continue
+        address = f"{field}.{stage}"
+        record = _object(stages[stage], address)
+        status = _text(record.get("status"), f"{address}.status")
+        if status not in _DOWNSTREAM_STATUSES:
+            _invalid(f"{address}.status", "must be a supported evidence status")
+        evidence[stage] = {
+            "status": status,
+            "detail": _text(record.get("detail"), f"{address}.detail", limit=1600, nullable=True),
+            "detail_zh": _text(record.get("detail_zh"), f"{address}.detail_zh", limit=1600, nullable=True),
+        }
+    return evidence
+
+
 def _arm(value, field: str) -> dict:
     row = _object(value, field)
     passed = row.get("passed")
     if passed is not None and type(passed) is not bool:
         _invalid(f"{field}.passed", "must be a boolean or null")
-    return {
+    arm = {
         "id": _text(row.get("id"), f"{field}.id"),
         "prompt": _text(row.get("prompt"), f"{field}.prompt", limit=MAX_TEXT, nullable=True),
         "response": _text(row.get("response"), f"{field}.response", limit=MAX_TEXT, nullable=True),
@@ -101,6 +124,9 @@ def _arm(value, field: str) -> dict:
         "cost_usd": _metric(row.get("cost_usd"), f"{field}.cost_usd", integer=False, nullable=True),
         "events": _events(row.get("events", []), f"{field}.events"),
     }
+    if row.get("downstream") is not None:
+        arm["downstream"] = _downstream(row["downstream"], f"{field}.downstream")
+    return arm
 
 
 def _pair(value, field: str) -> dict:

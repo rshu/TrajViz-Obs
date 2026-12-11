@@ -324,3 +324,11 @@ bridge/.venv/bin/python scripts/check.py
 For adapter checks, see [OpenCode development](opencode/README.md#development), [Pi development](pi/README.md#development), or [DevEco Code development](deveco/README.md#development). These checks make no external model calls. For real-session testing, see `python3 scripts/e2e.py --help`; it uses your Claude Code account and incurs model usage. Keep test output outside the repository.
 
 MIT licensed. TrajViz is a separate MIT-licensed project; this plugin is not an Anthropic product.
+
+
+Paired experiment JSON can optionally include a `downstream` object on each arm.
+Use the keys `source`, `behavior`, `build`, `launch`, and `interaction`. Each
+entry takes a `status` of `observed`, `pass`, `fail`, `blocked`, or `not_run`.
+Use `detail` and `detail_zh` for brief observations. The dashboard displays the
+same stages for both arms and marks absent evidence separately. Use operation
+`model` for a pair that changes the model while keeping the prompt fixed.

@@ -86,3 +86,33 @@ def test_gradio_keeps_pair_selection_and_raw_evidence_private():
     evidence = callbacks["inspect_pair"].fn(study, "add-2")
     assert "second arm text" in evidence
     assert callbacks["inspect_pair"].fn(None, "add-2") == ""
+
+
+def test_downstream_rows_compare_build_and_user_outcome():
+    from trajviz_obs.errors import BridgeError
+    from trajviz_obs.paired_experiment import validate_study
+
+    pair = _pair(level="request")
+    pair["operation"] = "model"
+    for arm in (pair["baseline"], pair["variant"]):
+        arm["events"] = []
+    pair["baseline"]["downstream"] = {
+        "build": {"status": "pass"},
+        "interaction": {"status": "blocked", "detail": "No <Save> screen"},
+    }
+    pair["variant"]["downstream"] = {
+        "build": {"status": "pass"},
+        "launch": {"status": "pass"},
+        "interaction": {"status": "observed", "detail": "After Save", "detail_zh": "保存后"},
+    }
+    document = {"schema_version": 1, "pairs": [pair]}
+    rendered = render_pair(validate_study(document)["pairs"][0])
+    assert "Model selection" in rendered
+    assert "Downstream effects" in rendered and "应用构建" in rendered
+    assert "No &lt;Save&gt; screen" in rendered and "保存后" in rendered
+    assert "No evidence recorded" in rendered and "Blocked" in rendered
+    assert rendered.index("App build") < rendered.index("App launch") < rendered.index("User interaction")
+    assert "Downstream effects" not in render_pair(_pair())
+    pair["variant"]["downstream"]["interaction"]["status"] = "unchecked"
+    with pytest.raises(BridgeError, match="supported evidence status"):
+        validate_study(document)
