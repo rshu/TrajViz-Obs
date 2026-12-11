@@ -136,6 +136,28 @@ def test_initial_plot_value_is_responsive_and_non_plotly_outputs_are_unchanged()
     assert responsive is not serialized and json.loads(serialized.plot)["layout"]["width"] == 900
 
 
+def test_plot_legend_and_file_timeline_layout_are_set_before_rendering():
+    paths = [f"file-{i}.py" for i in range(22)]
+    trace = go.Scatter(x=list(range(len(paths))), y=paths)
+    figure = go.Figure(trace).update_yaxes(categoryarray=paths, autorange="reversed")
+    with gr.Blocks() as native:
+        files = gr.Plot(elem_id="diag-file-chart")
+        other = gr.Plot()
+    decorate_dashboard(native, "insight")
+    layout = json.loads(files.postprocess(figure).plot)["layout"]
+    assert layout["legend"]["maxheight"] == 96
+    assert layout["yaxis"]["range"] == [21.5, -0.5]
+    assert layout["yaxis"]["autorange"] is False
+    original = json.loads(other.postprocess(figure).plot)["layout"]
+    assert "legend" not in original and original["yaxis"]["autorange"] == "reversed"
+    assert figure.layout.yaxis.range is None
+
+    many = go.Figure([trace] * 9)
+    assert json.loads(other.postprocess(many).plot)["layout"]["legend"]["maxheight"] == 96
+    many.data[0].showlegend = False
+    assert "legend" not in json.loads(other.postprocess(many).plot)["layout"]
+
+
 def test_mobile_plot_text_wraps_plain_empty_messages_and_axis_titles_only():
     plain = "No Skill-tool invocations recorded in this trajectory."
     rich = "<b>Keep this deliberately long rich annotation intact.</b>"

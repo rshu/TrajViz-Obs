@@ -1,4 +1,5 @@
-import { VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from '@earendil-works/pi-coding-agent'
+import path from 'node:path'
+import { VERSION, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, matchesKey, Text, truncateToWidth, stripTerminalSequences, type Component } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
 import { Backend } from './backend.js'
@@ -7,7 +8,9 @@ import { runCommand, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
 import { FramedComponent, ObsPane, renderOverview, type PaneState } from './ui.js'
-import { prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
+import { localUpdateNoticeTarget, prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
+import { formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
+import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
 
 export type RefreshOutcome = 'success' | 'error' | 'cancelled'
 
@@ -65,6 +68,11 @@ export class Controller {
   private widget = false
   private closed = false
   private closing?: Promise<void>
+  private nextNoticeCheckAt = 0
+  private noticeAbort?: AbortController
+  private noticeTask?: Promise<void>
+  private pendingNotice?: UpdateNotice
+  private reloadAbort?: AbortController
   private readonly localLoadedAt = Date.now()
   constructor(readonly backend: Backend, ctx: ExtensionContext, hostVersion = VERSION, private readonly updateOptions: () => UpdateOptions = () => ({})) {
     this.ctx = ctx
@@ -93,6 +101,7 @@ export class Controller {
   /** Only refresh after the user activates Obs, or while a dashboard is open. */
   schedule(ctx: ExtensionContext): void {
     this.ctx = ctx
+    this.showUpdateNotice(ctx)
     if (this.closed || !this.state.watch || this.selection || (!this.state.snapshot && !this.backend.servers.size)) return
     clearTimeout(this.refreshTimer)
     this.refreshTimer = setTimeout(() => { this.refreshTimer = undefined; void this.refresh() }, 200)
@@ -276,7 +285,13 @@ export class Controller {
       catch { ctx.ui.notify('Obs could not stop cleanly. No plugin update was started. Run /reload after the current task finishes, or restart Pi.', 'error'); return }
       const applied = await this.applyUpdate(result.applyUpdate, ctx)
       if (applied.reload) {
-        if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify(`${applied.text}\nPi started new work. Run /reload after it finishes to load the updated plugin.`, 'info'); return }
+        if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+          if (typeof ctx.waitForIdle === 'function') {
+            ctx.ui.notify(`${applied.text}\nPi started new work. Obs will reload when it finishes if no messages remain queued.`, 'info')
+            this.deferReload(ctx)
+          } else ctx.ui.notify(`${applied.text}\nPi started new work. Run /reload after it finishes to load the updated plugin.`, 'info')
+          return
+        }
         ctx.ui.notify(`${applied.text} Reloading Pi extensions.`, 'info')
         try { await ctx.reload() }
         catch {
@@ -289,6 +304,46 @@ export class Controller {
       return
     }
     await this.present(result, ctx)
+    this.scheduleUpdateNotice(input, ctx)
+  }
+  private showUpdateNotice(ctx: ExtensionContext): void {
+    if (!updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) { this.pendingNotice = undefined; return }
+    if (!this.pendingNotice || this.closed || ctx.mode !== 'tui' || !ctx.hasUI || !ctx.isIdle() || ctx.hasPendingMessages()) return
+    const notice = this.pendingNotice; this.pendingNotice = undefined
+    ctx.ui.notify(formatUpdateNotice(notice), 'info')
+  }
+  private scheduleUpdateNotice(input: string, ctx: ExtensionCommandContext): void {
+    if (this.closed || this.noticeAbort || Date.now() < this.nextNoticeCheckAt || ctx.mode !== 'tui' || !ctx.hasUI || ['update', 'cancel'].includes(parseArgs(input).sub)
+      || !updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) return
+    this.nextNoticeCheckAt = Date.now() + UPDATE_NOTICE_INTERVAL_MS
+    const abort = new AbortController(); this.noticeAbort = abort
+    this.noticeTask = (async () => {
+      const options = this.updateOptions()
+      const target = await localUpdateNoticeTarget(ctx, { ...options, localLoadedAt: this.localLoadedAt })
+      if (!target || abort.signal.aborted) return
+      const notice = await checkFileUpdateNotice({ directory: path.join(options.agentDir ?? getAgentDir(), 'trajviz-obs-update-notices'), key: target.key, check: target.check, signal: abort.signal })
+      if (!notice || abort.signal.aborted || this.closed || !updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) return
+      this.pendingNotice = notice
+      this.showUpdateNotice(ctx)
+    })().catch(() => { /* Update checks never interfere with diagnostics or report private source errors. */ })
+      .finally(() => { if (this.noticeAbort === abort) this.noticeAbort = undefined })
+  }
+  private deferReload(ctx: ExtensionCommandContext): void {
+    const abort = new AbortController(); this.reloadAbort = abort
+    let cancelled = () => {}
+    const stopped = new Promise<void>(resolve => { cancelled = resolve; abort.signal.addEventListener('abort', cancelled, { once: true }) })
+    const manual = () => {
+      try { ctx.ui.notify('Obs was updated. Run /reload when Pi is idle to load it.', 'info') } catch { /* The original session may have been replaced. */ }
+    }
+    void (async () => {
+      // Finish the initiating command so Pi can accept input and drain its queue.
+      await Promise.race([ctx.waitForIdle(), stopped])
+      if (abort.signal.aborted) return
+      if (!ctx.isIdle() || ctx.hasPendingMessages()) { manual(); return }
+      ctx.ui.notify('Reloading Pi extensions after the Obs update.', 'info')
+      await ctx.reload()
+    })().catch(() => { if (!abort.signal.aborted) manual() })
+      .finally(() => { abort.signal.removeEventListener('abort', cancelled); if (this.reloadAbort === abort) this.reloadAbort = undefined })
   }
   private async applyUpdate(apply: () => Promise<UpdateResult>, ctx: ExtensionCommandContext): Promise<UpdateResult> {
     if (ctx.mode !== 'tui') return apply()
@@ -310,12 +365,14 @@ export class Controller {
     this.paneToken = undefined; this.closePane?.(); this.closePane = undefined; this.paneRender = undefined
   }
   close(): Promise<void> {
+    this.reloadAbort?.abort()
     if (this.closing) return this.closing
     this.closed = true; clearTimeout(this.refreshTimer)
+    this.noticeAbort?.abort(); this.pendingNotice = undefined
     this.active?.abort(); this.refreshAbort?.abort(); this.dismissPane(); this.closeProgress?.()
     this.progressToken = undefined; this.closeProgress = undefined; this.progressRender = undefined
     if (this.ctx.mode === 'tui') { this.ctx.ui.setWidget('trajviz-obs', undefined); this.ctx.ui.setStatus('trajviz-obs', undefined) }
-    this.closing = (async () => { await this.promptCapture.close(); await this.usage.flush(); await this.backend.close() })()
+    this.closing = (async () => { await this.noticeTask; await this.promptCapture.close(); await this.usage.flush(); await this.backend.close() })()
     return this.closing
   }
 }

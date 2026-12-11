@@ -7,6 +7,7 @@ import { isSessionlessCommand, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { commandText, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
+import { UpdateNotices, type UpdateNoticeStorage } from './update-notice.js'
 import type { Snapshot, EmptySnapshot } from './types.js'
 
 /** An origin never changes servers while an operation is in flight. */
@@ -22,6 +23,7 @@ export type GuiTarget = { id: string; selector?: string; captureSessionID?: stri
 export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; text: string; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
 export type GuiView = { selected?: GuiTarget; tab: number; snapshots: Record<string, Snapshot | EmptySnapshot>; errors: Record<string, string>; running?: string; latest?: string }
 export type GuiHooks = {
+  updateNoticeStorage?: UpdateNoticeStorage
   changed(): void
   confirm(confirmation: NonNullable<CommandResult['confirmation']>, signal: AbortSignal): Promise<boolean>
   notice(text: string, error?: boolean): void
@@ -46,7 +48,12 @@ export class GuiController {
   private readonly dirty = new Set<string>()
   private readonly report = createInteractionReporter('desktop')
   private closed = false
-  constructor(readonly hooks: GuiHooks, readonly lifetime?: AbortSignal) {}
+  private readonly updateNotices: UpdateNotices
+  constructor(readonly hooks: GuiHooks, readonly lifetime?: AbortSignal) { this.updateNotices = new UpdateNotices(text => hooks.notice(text), hooks.updateNoticeStorage) }
+  checkUpdateNotice(origin: GuiOrigin): void {
+    const client = origin.client()
+    this.updateNotices.check(client, origin.location(), () => !this.closed && !this.lifetime?.aborted && origin.client() === client && origin.connected?.() !== false)
+  }
   view(origin: GuiOrigin): GuiView {
     let view = this.views.get(origin.key)
     if (!view) { view = { tab: 0, snapshots: {}, errors: {} }; this.views.set(origin.key, view) }
@@ -172,6 +179,7 @@ export class GuiController {
       if (feature) this.interaction(origin, feature, 'rejected', started)
       throw new Error(refusal)
     }
+    if (parseArgs(args).sub !== 'update' && parseArgs(args).sub !== 'cancel') this.checkUpdateNotice(origin)
     const id = crypto.randomUUID(), controller = this.controller(), client = origin.client()
     const job: GuiJob = { id, args, origin, text: `Running /obs ${args || 'overview'}…`, pending: true }
     this.jobs.set(id, job); this.active.set(id, { controller, client, ...(parseArgs(args).sub === 'update' ? { nativeUpdate: true as const } : {}) }); view.running = id; view.latest = id
@@ -318,6 +326,7 @@ export class GuiController {
   }
   dispose() {
     this.closed = true
+    this.updateNotices.close()
     for (const timer of this.timers.values()) clearTimeout(timer)
     for (const controller of this.refreshes.values()) controller.abort()
     for (const [id, job] of this.active) { job.controller.abort(); if (!job.nativeUpdate) this.cancelRemote(job.client, id, job.location) }

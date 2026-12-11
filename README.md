@@ -76,7 +76,7 @@ Append its built entry to the singular `plugin` array in `~/.config/deveco/devec
 }
 ```
 
-Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL for trajectory diagnostics and Prompt Evolution. This adapter does not register native `/obs` commands or panes. Its optional Captured components tab shows independent component observations without inferred request links or automatic deltas.
+Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL for trajectory diagnostics and Prompt Evolution. The optional TUI entry adds native [update commands](deveco/README.md#update-remove-or-troubleshoot). The Captured components tab shows independent component observations without inferred request links or automatic deltas.
 
 A separate [complete HTTP request capture opt-in](deveco/README.md#capture-complete-provider-requests) records the serialized provider body and feeds Prompt Evolution for the host-selected native session. Native trace ancestry and the matching processor identity log provide a step link only after native assistant ownership is verified. Pending requests and title/auxiliary requests remain unlinked. See the [DevEco Code guide](deveco/README.md) for setup, commands, capture boundaries, and limitations.
 
@@ -105,9 +105,11 @@ In Claude Code, OpenCode TUI or Desktop, and Pi TUI:
 
 The check is read-only. Wait for active tasks to finish before updating. Configuration and telemetry preferences are preserved.
 
+Your coding agent may already announce package updates. For eligible installs that need an Obs notice, the plugin checks in the background when you use `/obs` (the `obs` tool in DevEco Code). Obs checks at most daily and shows each available release once. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the agent’s launch environment, or the OpenCode server’s environment, to turn off Obs notices.
+
 ### Claude Code plugin
 
-Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. Run `/reload-plugins` or restart Claude Code afterward. Local checkouts require a manual update; administrator-managed installations require your administrator.
+Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. In the interactive terminal, `/obs update` requests a plugin reload when Claude Code is idle. If the host declines it, run `/reload-plugins` yourself. Upgrading from 0.3.11 or earlier requires this one-time reload to activate automatic reloads. Other Claude Code surfaces require `/reload-plugins` or a restart. Local checkouts require a manual update; administrator-managed installations require your administrator.
 
 If `/obs update` is unavailable, update from your shell:
 
@@ -124,17 +126,21 @@ To remove a user installation, run `claude plugin uninstall trajviz-obs@trajviz-
 
 Host-managed packages use OpenCode's native updater and reload affected plugin instances. For a clean local checkout on the official repository's `main` branch tracking `origin/main`, `/obs update` confirms the revision, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Exact version and commit pins stay pinned; local changes or custom branches require manual attention.
 
-After a local update, restart the connected server with its matching-version CLI and original launch environment, then reopen the TUI or Desktop. Quitting Desktop alone can leave its server running. See the [OpenCode guide](opencode/README.md#update-or-remove) for restart commands, older-plugin upgrades, and remote servers.
+OpenCode can reload a local build after it changes. Run `/obs update --check` after the interface reconnects to verify the loaded versions. If the earlier build is still loaded, restart the connected server with its matching-version CLI and reopen the TUI or Desktop. See the [OpenCode guide](opencode/README.md#update-or-remove) for restart commands and remote servers.
 
 To remove the plugin, delete its entry from your `plugins` configuration, then restart the server and interface.
 
 ### Pi TUI
 
-Pi-managed Git installations use Pi's package manager. Clean local source checkouts on the official repository's `main` branch tracking `origin/main` update after confirmation, without a Bun build. Pi reloads when the update finishes if it is still idle; otherwise run `/reload` after current work finishes. Other sessions sharing the checkout also need `/reload`. Explicit refs stay pinned, and local changes or custom branches require manual attention.
+Pi-managed Git installations use Pi's package manager. Clean local source checkouts on the official repository's `main` branch tracking `origin/main` update after confirmation, without a Bun build. Pi reloads after the update when the session is idle. If automatic reload cannot finish, run `/reload` after current work ends. Other sessions sharing the checkout also need `/reload`. Explicit refs stay pinned, and local changes or custom branches require manual attention.
 
 For an older Git-installed plugin without `/obs update`, run `pi update git:github.com/rshu/TrajViz-Obs`, then restart Pi or run `/reload`. For a local checkout, see the manual update steps in the [Pi guide](pi/README.md#update-or-remove).
 
 To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`; for a local checkout, pass its path instead. Add `--local` for a project installation and run it from that trusted project. Restart Pi or run `/reload` afterward. See the [Pi guide](pi/README.md#update-or-remove) for details.
+
+### DevEco Code
+
+With the [TUI entry configured](deveco/README.md#install-from-a-checkout), run `/obs-update-check` to review the available version and `/obs-update` to confirm the update and rebuild. Restart DevEco Code to load the build. The [DevEco guide](deveco/README.md#update-remove-or-troubleshoot) also covers updating from a regular shell and resuming a session.
 
 ## Use
 
@@ -289,6 +295,8 @@ uv run --project bridge python bridge/trajviz_obs_cli.py ab-study \
 
 Keep the portable JSON private when it includes archived prompts, responses, or tool details.
 
+For studies that track downstream effects, each arm can record `source`, `behavior`, `build`, `launch`, and `interaction` under `downstream`. Set each stage's `status` to `observed`, `pass`, `fail`, `blocked`, or `not_run`, and use `detail` and `detail_zh` for brief observations. Use operation `model` when the model changes and the prompt stays fixed.
+
 ### Usage telemetry
 
 Usage telemetry is on by default in the Claude Code, OpenCode 2, and Pi plugins; saved opt-outs are preserved. Run `/obs disable_telemetry` to stop recording and pause uploads, `/obs enable_telemetry` to turn it back on, and `/obs telemetry` to check delivery. The default collector is local at `127.0.0.1:8765`. Use `/obs telemetry_destination <URL>` to change it during a session. The initial DevEco Code adapter does not collect usage telemetry.
@@ -324,11 +332,3 @@ bridge/.venv/bin/python scripts/check.py
 For adapter checks, see [OpenCode development](opencode/README.md#development), [Pi development](pi/README.md#development), or [DevEco Code development](deveco/README.md#development). These checks make no external model calls. For real-session testing, see `python3 scripts/e2e.py --help`; it uses your Claude Code account and incurs model usage. Keep test output outside the repository.
 
 MIT licensed. TrajViz is a separate MIT-licensed project; this plugin is not an Anthropic product.
-
-
-Paired experiment JSON can optionally include a `downstream` object on each arm.
-Use the keys `source`, `behavior`, `build`, `launch`, and `interaction`. Each
-entry takes a `status` of `observed`, `pass`, `fail`, `blocked`, or `not_run`.
-Use `detail` and `detail_zh` for brief observations. The dashboard displays the
-same stages for both arms and marks absent evidence separately. Use operation
-`model` for a pair that changes the model while keeping the prompt fixed.

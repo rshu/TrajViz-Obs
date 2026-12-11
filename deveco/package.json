@@ -1,6 +1,6 @@
 {
   "name": "trajviz-obs-deveco",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Read-only trajectory and prompt observability for DevEco Code",
   "type": "module",
   "license": "MIT",
@@ -11,17 +11,19 @@
   },
   "main": "./dist/index.js",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.js"
   },
   "files": [
     "dist/index.js",
+    "dist/tui.js",
     "runtime/bridge/**/*.py",
     "README.md",
     "LICENSE",
     "scripts/capture-run.mjs"
   ],
   "scripts": {
-    "build": "bun scripts/package.mjs && bun build src/index.ts --target=bun --external zod --outfile dist/index.js",
+    "build": "bun scripts/package.mjs && bun build src/index.ts src/tui.ts --target=bun --external zod --outdir dist",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./test",
     "prepack": "bun run build"

@@ -196,6 +196,11 @@ def read_study(path: Path) -> dict:
         return study
     if not source.is_file():
         raise BridgeError("not_found", "Provide a paired study JSON file or a model comparison results directory.")
+    return read_study_file(source)
+
+
+def read_study_file(source: Path) -> dict:
+    """Read only enough of a portable file to validate the study's size limit."""
     try:
         with source.open("rb") as stream:
             return parse_study(stream.read(MAX_STUDY_BYTES + 1))

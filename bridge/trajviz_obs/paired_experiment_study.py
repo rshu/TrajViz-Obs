@@ -284,8 +284,9 @@ def _request_pairs(summary: Any, archive: dict[str, bytes]) -> list[dict]:
         a_body, a_prompt, a_response = _request_evidence(a, archive)
         b_body, b_prompt, b_response = _request_evidence(b, archive)
         settings = _model_settings_match(a_controls, b_controls, ("temperature", "max_tokens", "response_format"))
+        same_wire_fields = None
         if a_body is not None and b_body is not None:
-            settings = {k: v for k, v in a_body.items() if k != "messages"} == {
+            same_wire_fields = {k: v for k, v in a_body.items() if k != "messages"} == {
                 k: v for k, v in b_body.items() if k != "messages"
             }
         pairs.append({
@@ -295,7 +296,8 @@ def _request_pairs(summary: Any, archive: dict[str, bytes]) -> list[dict]:
                 "identical_graders": _model_settings_match(
                     a_controls, b_controls, ("project_test_sha256", "independent_test_sha256")
                 ),
-                "non_prompt_wire_fields_equal": settings,
+                "recorded_request_settings_equal": settings,
+                "non_prompt_wire_fields_equal": same_wire_fields,
             },
             "baseline": _arm(a["trial_id"], metrics=_request_metrics(a), prompt=a_prompt, response=a_response),
             "variant": _arm(b["trial_id"], metrics=_request_metrics(b), prompt=b_prompt, response=b_response),

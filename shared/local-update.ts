@@ -13,11 +13,34 @@ export type LocalUpdatePlan = {
 export type LocalUpdateResult = {
   state: 'available' | 'current' | 'blocked' | 'error' | 'cancelled' | 'updated'
   text: string; plan?: LocalUpdatePlan; restartRequired?: true; receipt?: string
+  installedVersion?: string; previousVersion?: string; finishedAt?: number
 }
 type Provenance = { root: string; adapter: string; git: string; rootID: string; gitID: string; configID: string; remoteID: string; entry: string }
 type Prepared = { plan: LocalUpdatePlan; provenance: Provenance }
-type Adapter = 'opencode' | 'pi'
-type Options = { adapter?: Adapter; entryURL?: string; workerSource?: string; validateSource?: (directory: string) => Promise<void>; run?: Run; now?: () => number; loadedAt?: number; remoteVersion?: (commit: string, adapter: Adapter) => Promise<string>; inlineWorker?: boolean }
+type Adapter = 'opencode' | 'pi' | 'deveco'
+const activation = {
+  opencode: {
+    step: 'Verify that the connected server and interface loaded the updated build',
+    check: 'Check the loaded server and UI versions to confirm the build is active.',
+    updated: 'OpenCode can load the rebuilt plugin automatically. After the interface reconnects, run /obs update --check to verify. If the earlier build is still loaded, finish current work, restart the connected server with its matching-version CLI and original launch environment, then reopen the terminal or Desktop.',
+  },
+  pi: {
+    step: 'Reload Pi extensions after the update when Pi is idle',
+    check: 'Run /reload when Pi is idle if it has not reloaded since the checkout changed.',
+    updated: 'Pi reloads extensions when it is idle. Other sessions sharing this checkout also need a reload.',
+  },
+  deveco: {
+    step: 'Restart DevEco Code to load the rebuilt plugin',
+    check: 'Restart DevEco Code to load the rebuilt plugin.',
+    updated: 'Fully exit and reopen DevEco Code to load the rebuilt plugin. Use deveco --session <id> to resume the same session.',
+  },
+} satisfies Record<Adapter, { step: string; check: string; updated: string }>
+const requiredOutputs = {
+  opencode: ['dist/tui.js', 'dist/gui-experimental.cjs', 'runtime/bridge/trajviz_obs_cli.py'],
+  pi: ['trajviz-obs.ts', 'src/index.ts'],
+  deveco: ['dist/index.js', 'dist/tui.js', 'runtime/bridge/trajviz_obs_cli.py'],
+} satisfies Record<Adapter, string[]>
+type Options = { adapter?: Adapter; entryURL?: string; workerSource?: string; validateSource?: (directory: string) => Promise<void>; run?: Run; now?: () => number; loadedAt?: number; remoteVersion?: (ref: string, adapter: Adapter, signal?: AbortSignal) => Promise<string>; inlineWorker?: boolean }
 export type LocalUpdatePoll = { state: 'pending'; progress?: string } | { state: 'finished'; result: LocalUpdateResult } | { state: 'expired' }
 type ApplyOptions = { jobID?: string; signal?: AbortSignal; progress?: (text: string) => void; beforeApply?: () => Promise<void> }
 type WorkerInput = { adapter: Adapter; entryURL: string; root: string; token: string; prepared: Prepared; createdAt: number }
@@ -43,10 +66,11 @@ async function atomic(file: string, value: unknown): Promise<void> {
   try { await writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx' }); await rename(temporary, file) }
   finally { await unlink(temporary).catch(() => {}) }
 }
-async function versionAt(commit: string, adapter: Adapter): Promise<string> {
+async function versionAt(ref: string, adapter: Adapter, requested?: AbortSignal): Promise<string> {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000)
+  const signal = requested ? AbortSignal.any([requested, controller.signal]) : controller.signal
   try {
-    const response = await fetch(`https://raw.githubusercontent.com/rshu/TrajViz-Obs/${commit}/${adapter}/package.json`, { signal: controller.signal, redirect: 'error', credentials: 'omit' })
+    const response = await fetch(`https://raw.githubusercontent.com/rshu/TrajViz-Obs/${ref}/${adapter}/package.json`, { signal, redirect: 'error', credentials: 'omit' })
     if (!response.ok || !response.body) return 'unknown'
     const reader = response.body.getReader(), chunks: Uint8Array[] = []; let size = 0
     for (;;) { const item = await reader.read(); if (item.done) break; size += item.value.length; if (size > 65536) { await reader.cancel(); return 'unknown' }; chunks.push(item.value) }
@@ -118,10 +142,10 @@ function generated(row: string): boolean {
     || /(?:^|\/)[^/]+\.egg-info\/$/.test(file)
     || /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.DS_Store|\.coverage|[^/]+\.log|[^/]+\.py[co])$/.test(file)
     || /^(?:\.claude-plugin\/types\/|\.claude\/|\.claude\/settings\.local\.json|\.playwright-mcp\/|docs\/)$/.test(file)
-    || /^(?:opencode|pi)\/(?:dist|runtime)\/$/.test(file)
+    || /^(?:opencode|pi|deveco)\/(?:dist|runtime)\/$/.test(file)
     || /^(?:opencode|pi)\/[^/]+\.tgz$/.test(file)
     || /^opencode\/(?:src\/shared\/|src\/types\.ts|LICENSE)$/.test(file)
-    || /^pi\/LICENSE$/.test(file)
+    || /^(?:pi|deveco)\/LICENSE$/.test(file)
 }
 
 /** Server-owned plans are bound to the checkout containing this loaded module. */
@@ -148,7 +172,8 @@ export class LocalCheckoutUpdater {
     this.remoteVersion = options.remoteVersion ?? versionAt
     this.inlineWorker = options.inlineWorker ?? false
   }
-  private async provenance(): Promise<Provenance> {
+  private async provenance(signal?: AbortSignal): Promise<Provenance> {
+    abort(signal)
     const lexical = fileURLToPath(this.entryURL), entry = await realpath(lexical)
     if (CONTROL.test(entry) || entry !== lexical) throw new Error('The loaded adapter path is not an independent local source checkout. Update it manually.')
     let adapter = path.dirname(entry)
@@ -160,8 +185,8 @@ export class LocalCheckoutUpdater {
     const [rootNode, gitNode] = await Promise.all([lstat(root), lstat(git)])
     if (!rootNode.isDirectory() || !gitNode.isDirectory() || await realpath(root) !== root || await realpath(git) !== git) throw new Error('Linked worktrees and symlinked Git metadata require a manual update.')
     const provenance = { root, adapter, git, entry, rootID: nodeID(rootNode), gitID: nodeID(gitNode), configID: createHash('sha256').update(await readFile(path.join(git, 'config'))).digest('hex'), remoteID: '' }
-    const raw = await this.git(provenance, ['config', '--get-all', 'remote.origin.url'])
-    const effective = await this.git(provenance, ['remote', 'get-url', '--all', 'origin'])
+    const raw = await this.git(provenance, ['config', '--get-all', 'remote.origin.url'], signal)
+    const effective = await this.git(provenance, ['remote', 'get-url', '--all', 'origin'], signal)
     provenance.remoteID = createHash('sha256').update(JSON.stringify([raw, effective])).digest('hex')
     return provenance
   }
@@ -190,8 +215,8 @@ export class LocalCheckoutUpdater {
     if (divergence.length !== 2 || divergence.some(value => !Number.isSafeInteger(value) || value < 0) || divergence[0]! > 0) throw new Error('The checkout has local commits or unknown branch history. Preserve them with a manual update.')
     for (const file of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'BISECT_LOG']) if (await present(path.join(provenance.git, file))) throw new Error('Finish the checkout’s existing Git operation before updating.')
     const status = await this.git(provenance, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching'], signal)
-    if (status.split('\0').some(row => row && !generated(row))) throw new Error('The checkout contains local changes or files. Save them and update manually; /obs update does not discard local work.')
-    if (this.adapter === 'opencode') {
+    if (status.split('\0').some(row => row && !generated(row))) throw new Error('The checkout contains local changes or files. Save them and update manually.')
+    if (this.adapter !== 'pi') {
       // The packaging step replaces runtime/ and the UI bundles. Other ignored
       // config and caches remain in place; private files inside these outputs do not.
       for (const directory of ['runtime', 'dist']) await this.generatedOutput(provenance, directory)
@@ -213,7 +238,8 @@ export class LocalCheckoutUpdater {
         const file = path.join(directory, name), node = await lstat(file)
         if (node.isDirectory()) { await visit(file, depth + 1); continue }
         const relative = path.relative(root, file).split(path.sep).join('/')
-        let known = name === '.DS_Store' || (kind === 'dist' && /^(?:tui\.js|gui-experimental\.cjs)(?:\.map)?$/.test(relative))
+        const bundle = this.adapter === 'deveco' ? /^(?:index|tui)\.js(?:\.map)?$/ : /^(?:tui\.js|gui-experimental\.cjs)(?:\.map)?$/
+        let known = name === '.DS_Store' || (kind === 'dist' && bundle.test(relative))
         if (kind === 'runtime') {
           known = known || /(?:^|\/)__pycache__\/[^/]+\.py[co]$/.test(relative)
           const source = relative === 'local-update.ts' ? path.join(provenance.root, 'shared/local-update.ts')
@@ -231,24 +257,58 @@ export class LocalCheckoutUpdater {
     if (rows.length !== 1 || !commit || !SHA.test(commit) || ref !== 'refs/heads/main') throw new Error('The available main revision could not be verified. No update was applied.')
     return commit
   }
+  /** Background notices only read public version metadata after checking the local installation. */
+  async checkReleaseVersion(signal?: AbortSignal): Promise<{ installed: string; available: string } | undefined> {
+    try {
+      const provenance = await this.provenance(signal)
+      await this.validateSource?.(provenance.adapter)
+      const state = await this.inspect(provenance, signal)
+      // A mirror can track a different release. Leave it to an explicit check.
+      if (!officialOrigin(state.effectiveRemote)) return
+      const available = await this.remoteVersion('main', this.adapter, signal)
+      abort(signal)
+      return available === 'unknown' ? undefined : { installed: state.version, available }
+    } catch { /* Ineligible, unavailable, or cancelled notice. */ }
+  }
+
   async check(signal?: AbortSignal): Promise<LocalUpdateResult> {
     try {
-      const provenance = await this.provenance()
+      const provenance = await this.provenance(signal)
       await this.validateSource?.(provenance.adapter)
       const state = await this.inspect(provenance, signal), available = await this.available(provenance, signal)
       abort(signal)
       let availableVersion = available === state.current ? state.version : 'unknown'
       if (available !== state.current) {
-        try { availableVersion = await this.remoteVersion(available, this.adapter) } catch { /* Revision checks remain useful when version metadata is unavailable. */ }
+        try { availableVersion = await this.remoteVersion(available, this.adapter, signal) } catch { /* Revision checks remain useful when version metadata is unavailable. */ }
       }
       abort(signal)
       const header = `Local TrajViz Obs ${safe(state.version)} · ${safe(provenance.root)}\nmain → origin/main\nConfigured origin: ${safe(state.remote)}\nEffective origin: ${state.effectiveRemote}\nVersion: ${safe(state.version)} → ${safe(availableVersion)}\nInstalled: ${state.current}\nAvailable: ${available}`
       if (available === state.current) {
         const receipt = this.paths(provenance).receipt
-        let needsRestart = false
-        try { const saved = await json(receipt); needsRestart = saved.state === 'updated' && saved.installed === state.current && saved.restartRequired === true && typeof saved.finishedAt === 'number' && this.loadedAt < saved.finishedAt } catch { /* An older checkout may have no receipt. */ }
-        const restart = this.adapter === 'pi' ? 'Run /reload when Pi is idle if it has not reloaded since the checkout changed.' : 'Restart the connected server and reopen the interface if it has not restarted since the checkout changed.'
+        let finishedAt: number | undefined, previousVersion: string | undefined
+        try {
+          const saved = await json(receipt)
+          const matchesRevision = saved.state === 'updated' && saved.installed === state.current
+          const matchesAdapter = saved.adapter === this.adapter || (saved.adapter === undefined && this.adapter !== 'deveco')
+          if (matchesRevision && !matchesAdapter && typeof saved.adapter === 'string' && this.adapter !== 'pi'
+            && typeof saved.startedAt === 'number' && Number.isFinite(saved.startedAt)) {
+            const startedAt = saved.startedAt
+            const outputs = await Promise.all(requiredOutputs[this.adapter].map(file => lstat(path.join(provenance.adapter, file)).catch(() => undefined)))
+            if (outputs.some(output => !output?.isFile() || output.mtimeMs < startedAt)) {
+              const adapterName = this.adapter === 'opencode' ? 'OpenCode' : 'DevEco Code'
+              return { state: 'current', text: `Another adapter advanced this checkout to ${state.current.slice(0, 12)}. Rebuild the ${adapterName} adapter with bun install --frozen-lockfile and bun run build in the ${this.adapter} directory, then restart ${adapterName}.` }
+            }
+          }
+          if (matchesRevision && matchesAdapter && saved.version === state.version && saved.restartRequired === true
+            && typeof saved.finishedAt === 'number' && Number.isFinite(saved.finishedAt)) {
+            finishedAt = saved.finishedAt
+            if (typeof saved.previousVersion === 'string' && saved.previousVersion.length <= 128 && !CONTROL.test(saved.previousVersion)) previousVersion = saved.previousVersion
+          }
+        } catch { /* An older checkout may have no receipt. */ }
+        const needsRestart = finishedAt !== undefined && this.loadedAt < finishedAt
+        const restart = activation[this.adapter].check
         return { state: 'current', text: `${header}\nThe checkout is current.${needsRestart ? ` A completed local update was recorded. ${restart}` : ''}`,
+          installedVersion: state.version, ...(finishedAt !== undefined ? { finishedAt, previousVersion } : {}),
           ...(needsRestart ? { restartRequired: true as const, receipt } : {}) }
       }
       // An old plan is never reused across checks or retained indefinitely.
@@ -258,9 +318,9 @@ export class LocalCheckoutUpdater {
         current: state.current, available, version: state.version, currentVersion: state.version, availableVersion,
         expiresAt: this.now() + 5 * 60_000,
         steps: ['Fetch the reviewed main revision', 'Fast-forward this shared checkout without resetting local files',
-          ...(this.adapter === 'opencode' ? ['bun install --frozen-lockfile', 'bun run build', 'Restart the connected server and reopen the interface after current work finishes'] : ['Reload Pi extensions after the update when Pi is idle'])] }
+          ...(this.adapter === 'pi' ? [] : ['bun install --frozen-lockfile', 'bun run build']), activation[this.adapter].step] }
       this.plans.set(plan.token, { plan: { ...plan, steps: [...plan.steps] }, provenance })
-      return { state: 'available', plan, text: `${header}\nAn update is available. This checkout may also serve other projects and plugins; its shared files${this.adapter === 'opencode' ? ' and generated adapter outputs' : ''} will change. Configuration, credentials, and telemetry preferences are not changed. ${this.adapter === 'opencode' ? 'A server restart' : 'An extension reload'} is required afterward.` }
+      return { state: 'available', plan, text: `${header}\nAn update is available. This checkout may also serve other projects and plugins; its shared files${this.adapter === 'pi' ? '' : ' and generated adapter outputs'} will change. Configuration, credentials, and telemetry preferences are not changed. ${this.adapter === 'pi' ? 'Pi reloads when idle afterward.' : activation[this.adapter].check}` }
     } catch (error) {
       return { state: signal?.aborted ? 'cancelled' : 'blocked', text: `Obs local update: ${message(error)}` }
     }
@@ -268,7 +328,7 @@ export class LocalCheckoutUpdater {
   async apply(token: string, options: ApplyOptions = {}): Promise<LocalUpdateResult> {
     const prepared = this.plans.get(token)
     this.plans.delete(token)
-    if (!prepared || prepared.plan.expiresAt <= this.now()) return { state: 'blocked', text: 'The update plan expired or was already used. Run /obs update again to review a new plan.' }
+    if (!prepared || prepared.plan.expiresAt <= this.now()) return { state: 'blocked', text: 'The update plan expired or was already used. Run the update command again to review a new plan.' }
     try {
       abort(options.signal)
       await this.validateSource?.(prepared.provenance.adapter)
@@ -330,7 +390,7 @@ export class LocalCheckoutUpdater {
         if (JSON.stringify(await this.provenance()) !== JSON.stringify(provenance)) throw new Error('The checkout or effective origin changed before worker dispatch. Review a new plan.')
         await this.validateSource?.(provenance.adapter)
         abort(options.signal)
-        const executable = this.adapter === 'opencode' ? 'bun' : process.execPath
+        const executable = this.adapter === 'pi' ? process.execPath : 'bun'
         const argv = [...(this.adapter === 'pi' && !process.versions.bun ? ['--experimental-strip-types'] : []), path.join(directory, 'worker.ts'), '--trajviz-local-update-worker', path.join(directory, 'input.json')]
         const child = spawn(executable, argv, { cwd: provenance.root, detached: true, windowsHide: true, stdio: 'ignore', env: { ...process.env, TRAJVIZ_OBS_LOCAL_UPDATE_WORKER: id } })
         await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', () => reject(new Error('The standalone update worker could not start.'))) })
@@ -362,7 +422,7 @@ export class LocalCheckoutUpdater {
     try {
       if (path.basename(inputFile) !== 'input.json' || !UUID.test(path.basename(directory)) || process.env.TRAJVIZ_OBS_LOCAL_UPDATE_WORKER !== path.basename(directory)) throw new Error('Invalid standalone update job.')
       const input = await json(inputFile) as unknown as WorkerInput
-      if (!['opencode', 'pi'].includes(input.adapter) || !input.prepared?.plan || input.prepared.plan.token !== input.token || input.prepared.provenance.root !== input.root
+      if (!Object.hasOwn(requiredOutputs, input.adapter) || !input.prepared?.plan || input.prepared.plan.token !== input.token || input.prepared.provenance.root !== input.root
         || !SHA.test(input.prepared.plan.current) || !SHA.test(input.prepared.plan.available)) throw new Error('Invalid standalone update plan.')
       const updater = new LocalCheckoutUpdater({ adapter: input.adapter, entryURL: input.entryURL, inlineWorker: true })
       const provenance = await updater.provenance()
@@ -403,7 +463,7 @@ export class LocalCheckoutUpdater {
       await mkdir(hooks, { recursive: true, mode: 0o700 })
       if (!(await lstat(hooks)).isDirectory() || await realpath(hooks) !== hooks || (await readdir(hooks)).length) throw new Error('The update hook suppression directory is not empty and safe. Inspect it manually.')
       await revalidate(options.signal)
-      if (this.adapter === 'opencode') {
+      if (this.adapter !== 'pi') {
         const bun = (await this.run('bun', ['--version'], provenance.adapter, { signal: options.signal, timeout: 10_000 })).trim().match(/^(\d+)\.(\d+)\.(\d+)/)
         if (!bun || +bun[1]! < 1 || (+bun[1]! === 1 && +bun[2]! < 3)) throw new Error('Bun 1.3.0 or newer must be available on the server before updating.')
       }
@@ -415,34 +475,37 @@ export class LocalCheckoutUpdater {
       catch { abort(options.signal); throw new Error('Remote main is not a fast-forward of this checkout. Preserve local commits and update manually.') }
       await revalidate(options.signal)
       abort(options.signal)
-      await writeFile(paths.marker, JSON.stringify({ current: plan.current, target: plan.available, startedAt: this.now() }), { flag: 'wx', mode: 0o600 })
+      const startedAt = this.now()
+      await writeFile(paths.marker, JSON.stringify({ current: plan.current, target: plan.available, startedAt }), { flag: 'wx', mode: 0o600 })
       // After this boundary, RPC cancellation must not terminate checkout/build subprocesses.
       applying = true
       progress('Applying the Obs fast-forward. Let the update and build finish before restarting the server…')
       await this.git(provenance, ['merge', '--ff-only', '--no-edit', '--no-overwrite-ignore', plan.available])
-      if (this.adapter === 'opencode') {
+      if (this.adapter !== 'pi') {
         progress('Installing the adapter’s locked dependencies…')
         await this.run('bun', ['install', '--frozen-lockfile'], provenance.adapter, { timeout: 180_000 })
-        progress('Building the Obs terminal and Desktop adapters…')
+        progress(this.adapter === 'opencode' ? 'Building the Obs terminal and Desktop adapters…' : 'Building the Obs adapter for DevEco Code…')
         await this.run('bun', ['run', 'build'], provenance.adapter, { timeout: 180_000 })
       }
       const latest = await this.provenance()
       if (JSON.stringify(latest) !== JSON.stringify(provenance) || (await this.git(provenance, ['rev-parse', '--verify', 'HEAD'])).trim() !== plan.available
         || (await this.git(provenance, ['symbolic-ref', '--short', 'HEAD'])).trim() !== 'main'
         || (await this.git(provenance, ['rev-parse', '--abbrev-ref', '@{upstream}'])).trim() !== 'origin/main') throw new Error('The updated checkout identity or revision could not be verified.')
-      for (const file of this.adapter === 'opencode' ? ['dist/tui.js', 'dist/gui-experimental.cjs', 'runtime/bridge/trajviz_obs_cli.py'] : ['trajviz-obs.ts', 'src/index.ts']) {
+      for (const file of requiredOutputs[this.adapter]) {
         const output = path.join(provenance.adapter, file)
         if (!(await lstat(output)).isFile() || !(await readFile(output)).length) throw new Error('The adapter build did not produce every required output.')
       }
       if ((await this.git(provenance, ['diff', '--name-only', 'HEAD'])).trim()) throw new Error('The adapter build changed tracked checkout files. Inspect and repair it before restarting.')
       const version = (await json(path.join(provenance.adapter, 'package.json'))).version
       if (plan.availableVersion !== 'unknown' && version !== plan.availableVersion) throw new Error('The installed plugin version differs from the reviewed version. Inspect it before restarting.')
-      const receipt = { state: 'updated', current: plan.current, installed: plan.available, version, finishedAt: this.now(), restartRequired: true }
+      const finishedAt = this.now()
+      const receipt = { state: 'updated', adapter: this.adapter, current: plan.current, installed: plan.available, previousVersion: plan.currentVersion, version, startedAt, finishedAt, restartRequired: true }
       const temporary = `${paths.receipt}.${lockID}.tmp`
       await writeFile(temporary, JSON.stringify(receipt), { mode: 0o600, flag: 'wx' }); await rename(temporary, paths.receipt)
       await unlink(paths.marker)
-      return { state: 'updated', restartRequired: true, receipt: paths.receipt,
-        text: `Obs checkout updated${this.adapter === 'opencode' ? ' and built' : ''} · ${safe(typeof version === 'string' ? version : 'version unknown')} · ${plan.available.slice(0, 12)}.\nThe running plugin still uses its loaded code. ${this.adapter === 'opencode' ? 'Finish current work, restart the connected OpenCode server with its matching-version CLI and original launch environment, then reopen the terminal or Desktop. Use service restart for a managed service. Quitting Desktop alone can leave its server running. Other projects sharing this checkout also need a restart.' : 'Reload Pi extensions when Pi is idle. Other sessions sharing this checkout also need a reload.'}` }
+      const installedVersion = typeof version === 'string' && !CONTROL.test(version) ? version : undefined
+      return { state: 'updated', restartRequired: true, receipt: paths.receipt, installedVersion, previousVersion: plan.currentVersion, finishedAt,
+        text: `Obs checkout updated${this.adapter === 'pi' ? '' : ' and built'} · ${safe(installedVersion ?? 'version unknown')} · ${plan.available.slice(0, 12)}.\n${activation[this.adapter].updated}` }
     } catch (error) {
       const text = `Obs local update: ${message(error)}\n${applying ? 'The checkout or adapter build may be incomplete. No rollback was attempted. Repair it manually before restarting; the update marker and any receipt are retained in .git/trajviz-obs-update.' : 'No checkout update was applied. Review a new plan after resolving this problem.'}`
       if (applying) {

@@ -82,11 +82,13 @@ In either interface, `/obs help` lists commands and `/obs doctor` checks setup. 
 
 ### Update or remove
 
+When you use `/obs`, the terminal and Desktop can show a notice for a newer Obs release. Local checkouts share a daily check on the connected server and show each new release once. OpenCode handles packages configured to update automatically. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the server’s launch environment to turn off Obs notices.
+
 Run `/obs update --check` in the terminal or Desktop to inspect the connected server's Obs installation. `/obs update` applies an available host-managed package update after confirmation: click **Update** in Desktop, or press **u** in the terminal (**x** or **Esc** cancels). It targets only Obs, keeps configuration and telemetry preferences, and lets OpenCode reload the affected plugin instances. Exact version and commit pins stay pinned. On a shared or remote server, the update affects its installation for all clients; the confirmation names the server and project.
 
 For the local-checkout installation above, `/obs update --check` shows the installed and available versions and Git revisions. `/obs update` reviews the exact revision, asks for confirmation, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Finish all tasks on that server first. Automatic local updates require a clean official checkout on `main` tracking `origin/main`; local changes, custom branches, linked worktrees, or incomplete builds require manual attention. Git transport rewrites are shown in the confirmation.
 
-After a successful build, restart the connected server and reopen the interface to load the updated server code. Use the matching-version CLI and original launch environment; for Desktop's managed server, repeat the restart step above. The update changes the shared repository, so other projects or agents using the same checkout also receive its file changes. Configuration, credentials, and telemetry preferences stay in place.
+OpenCode can reload the local plugin as the built files change. After reconnecting, use `/obs update --check` to see whether both the server and the interface loaded the updated build. If the earlier build is still loaded, restart the server with its matching-version CLI and original launch environment, then reopen the interface. For Desktop's managed server, use the restart step above. Other projects sharing the checkout also receive its file changes.
 
 A reconnect closes any unconfirmed update prompt. Cancelling before dispatch leaves the package unchanged. After dispatch, cancellation stops waiting, but the server may still finish. If the plugin reloads or disconnects, wait for OpenCode to reconnect and run `/obs update --check` before trying another update. The read-only `obs` agent tool cannot update installations.
 

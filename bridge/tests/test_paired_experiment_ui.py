@@ -63,7 +63,7 @@ def test_incomplete_trajectory_does_not_claim_a_divergence():
     assert "First divergence" not in rendered and "A only" in rendered
 
 
-def test_gradio_keeps_pair_selection_and_raw_evidence_private():
+def test_gradio_keeps_pair_selection_and_raw_evidence_private(tmp_path):
     first, second = _pair(), _pair("add-2", "request")
     second["baseline"]["id"] = "base-other"
     second["variant"]["id"] = "variant-other"
@@ -80,12 +80,45 @@ def test_gradio_keeps_pair_selection_and_raw_evidence_private():
     callbacks = {entry.fn.__name__: entry for entry in app.fns.values()}
     assert set(callbacks) == {"upload_study", "choose_pair", "inspect_pair"}
     assert all(entry.api_visibility == "private" for entry in callbacks.values())
+    file_input, = callbacks["upload_study"].inputs
+    assert file_input.type == "filepath" and file_input.file_types == [".json"]
+    path = tmp_path / "study.json"
+    path.write_text("invalid JSON")
     with pytest.raises(gr.Error):
-        callbacks["upload_study"].fn(b"invalid JSON")
-    assert not callbacks["choose_pair"].fn(study, "add-2")[1]  # A change clears prior evidence.
-    evidence = callbacks["inspect_pair"].fn(study, "add-2")
+        callbacks["upload_study"].fn(str(path))
+    _, revision, chooser = callbacks["choose_pair"].inputs
+    selection = chooser.choices[1][1]
+    assert not callbacks["choose_pair"].fn(study, revision.value, selection)[1]
+    evidence = callbacks["inspect_pair"].fn(study, revision.value, selection)
     assert "second arm text" in evidence
-    assert callbacks["inspect_pair"].fn(None, "add-2") == ""
+    assert callbacks["inspect_pair"].fn(None, revision.value, selection) == gr.skip()
+
+    # A queued request from the previous upload must not reopen evidence
+    # after the study has changed, even when both have the same pair ID.
+    second["baseline"]["prompt"] = "replacement arm text"
+    path.write_text(json.dumps(study))
+    loaded, loaded_revision, update, *_ = callbacks["upload_study"].fn(str(path))
+    loaded_selection = update["choices"][1][1]
+    assert selection.partition(":")[2] == loaded_selection.partition(":")[2] == "add-2"
+    assert not callbacks["choose_pair"].preprocess and not callbacks["inspect_pair"].preprocess
+    assert callbacks["choose_pair"].fn(loaded, loaded_revision, selection) == (gr.skip(), gr.skip())
+    assert callbacks["inspect_pair"].fn(loaded, loaded_revision, selection) == gr.skip()
+    assert "replacement arm text" in callbacks["inspect_pair"].fn(loaded, loaded_revision, loaded_selection)
+
+
+def test_study_upload_rejects_an_oversized_file(tmp_path):
+    from trajviz_obs.paired_experiment import MAX_STUDY_BYTES
+
+    path = tmp_path / "oversized.json"
+    with path.open("wb") as stream:
+        stream.seek(MAX_STUDY_BYTES)
+        stream.write(b" ")
+    with gr.Blocks() as app, gr.Tabs(), gr.Tab("Comparison"):
+        gr.Markdown("Existing comparison.")
+    mount_paired_experiments(app)
+    upload = next(entry for entry in app.fns.values() if entry.fn.__name__ == "upload_study")
+    with pytest.raises(gr.Error, match="at most 16 MiB"):
+        upload.fn(str(path))
 
 
 def test_downstream_rows_compare_build_and_user_outcome():

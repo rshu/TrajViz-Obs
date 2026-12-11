@@ -44,7 +44,9 @@ test('legacy plugin exports callable hooks and help without preparing a runtime 
   expect(typeof hooks.dispose).toBe('function')
   const output = await hooks.tool!.obs!.execute({ command: 'help' }, { sessionID: 'ses_main' })
   expect(output).toContain('TrajViz Obs for DevEco Code')
-  expect(output).toContain('not verified provider payloads')
+  expect(output).toContain('Captured components shows individual observations.')
+  expect(output).toContain('Use the capture launcher to inspect complete serialized HTTP requests from')
+  expect(output).toContain('selected providers in Prompt Evolution.')
   expect(h.reads()).toBe(0)
   await hooks.dispose!()
   expect(await hooks.tool!.obs!.execute({ command: 'help' }, { sessionID: 'ses_main' })).toContain('unloading')
@@ -88,7 +90,9 @@ test('commands use bounded structured bridge arguments and reject unsupported wr
   h.backend.inspect = async (...args) => { calls.push(args); return { text: 'Fixture diagnostics' } }
   expect(await runCommand(h.backend, 'ses_main', 'issues')).toBe('Fixture diagnostics')
   expect(calls[0]!.slice(0, 3)).toEqual(['ses_main', 'view', ['issues', '--limit', '25', '--offset', '0', '--json']])
-  for (const input of ['json --out /some/file', 'dashboard --html /some/file', 'view anything --limit 999999', 'view --offset -1', 'analyze explain', 'update', 'view ../../secret']) {
+  expect(await runCommand(h.backend, '', 'update')).toContain('bun deveco/scripts/update.mjs --check')
+  expect(calls).toHaveLength(1)
+  for (const input of ['json --out /some/file', 'dashboard --html /some/file', 'view anything --limit 999999', 'view --offset -1', 'analyze explain', 'update --yes', 'view ../../secret']) {
     await expect(runCommand(h.backend, 'ses_main', input)).rejects.toThrow()
   }
   expect(calls).toHaveLength(1)

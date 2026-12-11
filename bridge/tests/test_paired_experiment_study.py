@@ -100,6 +100,8 @@ def test_model_study_connects_exact_responses_metrics_and_native_tool_outcomes(t
     assert request["variant"]["tokens"] == 9
     assert request["variant"]["outcome"] == "Output limit reached"
     assert request["variant"]["events"] == []
+    assert request["controls"]["recorded_request_settings_equal"] is True
+    assert request["controls"]["non_prompt_wire_fields_equal"] is True
 
 
 def test_flat_archives_keep_unlinked_children_distinct_and_preserve_the_main_response():
@@ -124,11 +126,36 @@ def test_metrics_only_preserve_recorded_pairs_and_report_unavailable_evidence(tm
     assert agent["controls"]["identical_initial_files"] is True
     assert agent["variant"]["id"].endswith("-variant")
     assert request["controls"]["identical_graders"] is True
+    assert request["controls"]["recorded_request_settings_equal"] is True
+    assert request["controls"]["non_prompt_wire_fields_equal"] is None
     assert request["variant"]["tokens"] == 9
     for pair in (agent, request):
         assert pair["variant"]["prompt"] is None
         assert pair["variant"]["response"] is None
         assert pair["variant"]["events"] == []
+
+
+def test_request_wire_fields_require_both_archived_bodies(tmp_path):
+    entries, rows = _request_fixture(tmp_path)
+    variant_path = f'request-level/trials/{rows[1]["trial_id"]}/request.json'
+    updated = []
+    for name, raw in entries:
+        if name == variant_path:
+            body = json.loads(raw)
+            body["top_p"] = 0.5
+            raw = _wire(body)
+            rows[1]["request_sha256"] = hashlib.sha256(raw).hexdigest()
+        updated.append((name, raw))
+    (tmp_path / "request-results.json").write_bytes(_wire(rows))
+    _pack(tmp_path, updated)
+    pair, = read_model_study(tmp_path)["pairs"]
+    assert pair["controls"]["recorded_request_settings_equal"] is True
+    assert pair["controls"]["non_prompt_wire_fields_equal"] is False
+
+    _pack(tmp_path, [(name, raw) for name, raw in updated if name != variant_path])
+    pair, = read_model_study(tmp_path)["pairs"]
+    assert pair["controls"]["recorded_request_settings_equal"] is True
+    assert pair["controls"]["non_prompt_wire_fields_equal"] is None
 
 
 def test_study_rejects_ambiguous_pairs_or_mismatched_archive_evidence(tmp_path):

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ import gradio
 import pytest
 from agent_trajviz import MissingExtraError
 
-from trajviz_obs.dashboard_cmd import _cached_label_notice, build_preloaded_insight
+from trajviz_obs.dashboard_cmd import PRELOAD_JS, _add_preload, _cached_label_notice, build_preloaded_insight
 from trajviz_obs.errors import BridgeError
 
 
@@ -67,10 +68,70 @@ def test_preload_sets_the_trajectory_file_to_the_transcript(fixture_session):
     app = build_preloaded_insight(str(fixture_session))
     files = [b for b in app.blocks.values() if isinstance(b, gradio.File) and str(b.label).startswith("Trajectory")]
     assert len(files) == 1
-    preload = [d for d in app.fns.values() if d.js and "tv-load-btn" in d.js and "setTimeout" in d.js]
+    preload = [d for d in app.fns.values() if d.fn and d.outputs == [files[0]] and not d.inputs]
     assert len(preload) == 1
     assert preload[0].outputs == [files[0]]
     assert preload[0].fn() == str(fixture_session)
+    assert preload[0].js is None
+    assert not any(d.js == PRELOAD_JS for d in app.fns.values())
+
+
+@pytest.mark.parametrize("inspect_first", [False, True])
+def test_preload_does_not_race_native_file_change_loading(fixture_session, inspect_first):
+    """An inspection that finishes after 1.5 seconds still has only one Load producer."""
+    click_load = "() => { document.querySelector('#tv-load-btn button').click(); }"
+    with gradio.Blocks() as app:
+        file = gradio.File(label="Trajectory (.jsonl)")
+        button = gradio.Button("Load Trajectory", elem_id="tv-load-btn")
+        if inspect_first:
+            selector = gradio.Dropdown(choices=[], label="Captured session")
+
+            # Completion can take arbitrarily long. The preload must wait for this chain, without
+            # creating a competing timer, and must preserve it for subsequent real file changes.
+            def inspect_capture(_upload):
+                return gradio.update(choices=["captured"], value="captured")
+
+            inspection = file.change(inspect_capture, inputs=[file], outputs=[selector])
+            inspection.then(fn=None, js=click_load)
+        else:
+            file.change(fn=None, js=click_load)
+        button.click(fn=lambda: None)
+    original = list(app.fns.values())
+    assert _add_preload(app, str(fixture_session))
+    preload = list(app.fns.values())[-1]
+    assert preload.outputs == [file] and preload.fn() == str(fixture_session)
+    assert preload.js is None
+    assert [entry for entry in app.fns.values() if entry.js == click_load] == [
+        entry for entry in original if entry.js == click_load]
+    assert len([entry for entry in app.fns.values() if entry.js and "tv-load-btn" in entry.js]) == 1
+
+
+def test_preload_retains_fallback_without_native_file_change_loader(fixture_session):
+    with gradio.Blocks() as app:
+        file = gradio.File(label="Trajectory (.jsonl)")
+        button = gradio.Button("Load Trajectory", elem_id="tv-load-btn")
+        file.change(fn=lambda _value: None, inputs=[file], outputs=[])
+        # A lookup without a click and an unrelated button's loading action are not auto-loaders.
+        file.change(fn=None, js="() => document.querySelector('#tv-load-btn button')")
+        other = gradio.Button("Another action")
+        other.click(fn=None, js="() => document.querySelector('#tv-load-btn button').click()")
+        button.click(fn=lambda: None)
+    assert _add_preload(app, str(fixture_session))
+    preload = list(app.fns.values())[-1]
+    assert preload.outputs == [file] and preload.fn() == str(fixture_session)
+    assert preload.js == PRELOAD_JS
+
+
+def test_preload_uses_direct_native_load_callback(fixture_session):
+    with gradio.Blocks() as app:
+        file = gradio.File(label="Trajectory (.jsonl)")
+
+        def _do_load(_upload):
+            return None
+
+        file.change(fn=_do_load, inputs=[file])
+    assert _add_preload(app, str(fixture_session))
+    assert list(app.fns.values())[-1].js is None
 
 
 def test_preloaded_file_keeps_its_real_path(fixture_session):
@@ -201,8 +262,33 @@ def test_token_explanations_distinguish_missing_cache_counters_from_zero(tmp_pat
 
     summary = markup("token-summary-wrap")
     assert "0% cache hit" not in summary and "Largest step" in summary
-    details = markup("token-step-explain")
-    complete, partial = details.split("data-step='1'", 1)
+    initial = markup("token-step-explain")
+    assert "tv-token-step-detail" not in initial and "How the estimates are calculated" in initial
+    detail = next(entry for entry in app.fns.values() if entry.api_name == "obs_token_step_detail")
+    steps, run, revision, _ = detail.inputs
+    revision_value = outputs[revision]
+    assert f'data-obs-chart-revision="{revision_value}"' in initial
+    token_plot = next(block for block in app.blocks.values() if block.elem_id == "token-chart")
+    assert outputs[token_plot].layout.meta["obsChartRevision"] == revision_value
+
+    def select(index, source_revision=revision_value):
+        return detail.fn(outputs[steps], outputs[run], revision_value,
+                         json.dumps({"index": index, "token": 1, "revision": source_revision}))
+
+    def explanation(index):
+        payload = re.search(r'data-obs-token-response="([^"]+)"', select(index))
+        assert payload
+        decoded = json.loads(unescape(payload[1]))
+        assert decoded["index"] == index and decoded["revision"] == revision_value
+        return decoded["html"]
+
+    complete = explanation(0)
+    partial = explanation(1)
+    assert "data-step='0'" in complete and "data-step='1'" in partial
+    assert select(2) == {"__type__": "update"}
+    reloaded = _loader(app).fn(str(source), False, "")
+    assert reloaded[revision] != revision_value
+    assert select(0, reloaded[revision]) == {"__type__": "update"}
     assert "Available token counts" in partial and "Some token counts are unavailable" in partial
     assert "&lt;demo-model&gt;" in partial and "tvGotoWorkflowStep(1)" in partial
     assert "Open step in Workflow" in partial and "No prefix cache hits" not in partial
@@ -211,7 +297,7 @@ def test_token_explanations_distinguish_missing_cache_counters_from_zero(tmp_pat
     assert "Cache read" in partial and "Unavailable" in partial
     assert "No prefix cache hits" in complete and "Fresh Input" in complete
     assert "Other input ≈ 45 tok" in complete and "System prompt and tool definitions ≈" not in complete
-    assert "How the estimates are calculated" in details and "provider’s count" in details
+    assert "How the estimates are calculated" in partial and "provider’s count" in partial
 
 
 @pytest.fixture
@@ -663,7 +749,9 @@ def test_managed_process_survives_closed_stdin_and_stops_on_sigterm(kind, fixtur
     try:
         line = first.get(timeout=60)
         assert line, proc.stderr.read() if proc.poll() is not None else "No URL announced"
-        url = json.loads(line)["url"]
+        announcement = json.loads(line)
+        assert "url" in announcement, announcement
+        url = announcement["url"]
         with urllib.request.urlopen(url, timeout=30) as response:
             assert response.status == 200
         assert proc.poll() is None

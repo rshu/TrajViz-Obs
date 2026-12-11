@@ -15,6 +15,9 @@ export type HostListOptions = {
   throwOnError?: boolean
 }
 export type HostClient = {
+  tui?: {
+    showToast(options: { body: { title: string; message: string; variant: 'info'; duration: number }; query?: { directory: string }; signal?: AbortSignal; throwOnError?: boolean }): Promise<unknown>
+  }
   session: {
     get(options: HostSessionOptions): Promise<HostResponse<Record<string, unknown>>>
     messages(options: HostSessionOptions): Promise<HostResponse<unknown[]>>

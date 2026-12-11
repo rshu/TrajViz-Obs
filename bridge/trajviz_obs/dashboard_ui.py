@@ -110,6 +110,7 @@ _CSS = """
 .obs-dashboard .obs-summary-charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
 .obs-dashboard .token-step-explain { min-width: 0; overflow-wrap: anywhere; }
 .obs-dashboard .tv-token-step-detail { scroll-margin-top: 64px; }
+.obs-dashboard .obs-token-control { display: none !important; }
 .obs-dashboard .obs-markdown { min-width: 0 !important; max-width: 100%; overflow-x: auto; }
 .obs-dashboard .obs-markdown table { width: max-content; min-width: 100%; }
 .obs-dashboard .obs-markdown th, .obs-dashboard .obs-markdown td { max-width: 360px; overflow-wrap: break-word; }
@@ -208,11 +209,11 @@ _JS = "() => {\n  " + _LIGHT + r"""
   let guideTip = null;
   const guideSelector = '#obs-summary-chart-guide .section-guide-tip';
   const reopenGuide = tip => tip.classList.remove('obs-guide-dismissed');
-  const tokenSelection = new MutationObserver(records => {
-    // TrajViz toggles the selected step's display when a token bar is clicked.
-    const detail = records.find(({target}) => target.matches('.tv-token-step-detail')
-      && target.getClientRects().length)?.target;
-    if (!detail) return;
+  let shownToken = null;
+  const tokenSelection = new MutationObserver(() => {
+    const detail = tokenPanel?.querySelector('.tv-token-step-detail');
+    if (detail === shownToken || !detail?.getClientRects().length) return;
+    shownToken = detail;
     const {top, bottom} = detail.getBoundingClientRect();
     if (bottom <= 56 || top >= window.innerHeight - 64) detail.scrollIntoView({block: 'start'});
   });
@@ -281,7 +282,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
     const panel = root.querySelector('.token-step-explain');
     if (panel !== tokenPanel) {
       tokenSelection.disconnect();
-      if (panel) tokenSelection.observe(panel, {subtree: true, attributeFilter: ['style']});
+      if (panel) tokenSelection.observe(panel, {subtree: true, childList: true});
       tokenPanel = panel;
     }
     // Gradio moves narrow-screen tabs into a dropdown without role="tab".
@@ -387,27 +388,21 @@ _JS = "() => {\n  " + _LIGHT + r"""
       el.setAttribute('tabindex', '0');
       el.setAttribute('role', 'region');
       el.setAttribute('aria-label', el.querySelector('label')?.textContent.trim() || 'Interactive chart');
-      const plot = el.querySelector('.js-plotly-plot');
-      if (window.Plotly && plot?.data?.filter(trace => trace.showlegend !== false).length > 8
-          && plot.layout?.legend?.maxheight !== 96) {
-        window.Plotly.relayout(plot, {'legend.maxheight': 96}).catch(() => {});
-      }
     });
-    const chart = root.querySelector('#diag-file-chart .js-plotly-plot');
-    const axis = chart?.layout?.yaxis;
-    const count = axis?.categoryarray?.length;
-    if (window.Plotly && count > 20) {
-      const update = {};
-      if (chart.layout.legend?.maxheight !== 96) update['legend.maxheight'] = 96;
-      if (axis.autorange !== false) {
-        update['yaxis.range'] = axis.autorange === 'reversed' ? [count - 0.5, -0.5] : [-0.5, count - 0.5];
-        update['yaxis.autorange'] = false;
-      }
-      if (Object.keys(update).length) window.Plotly.relayout(chart, update).catch(() => {});
-    }
   }
-  const observer = new MutationObserver(() => {
-    if (!queued) { queued = true; requestAnimationFrame(polish); }
+  const decorated = [guideSelector, '.token-step-explain', '.obs-main-tabs', '.obs-timeline-axis',
+    '.diagnostics-data-table', '.obs-metric-text', '.tv-owned-markdown p > strong',
+    '.insight-step-link', '.obs-chart'].join(', ');
+  const observer = new MutationObserver(records => {
+    if (queued) return;
+    const update = records.some(({target, addedNodes}) => {
+      // Hover, pan, and relayout replace Plotly's SVG children constantly.
+      // The surrounding chart label is all that needs accessibility markup.
+      if (target.closest('.obs-chart')) return false;
+      return target.matches(decorated) || Array.from(addedNodes).some(node => node.nodeType === 1
+        && (node.matches(decorated) || node.querySelector(decorated)));
+    });
+    if (update) { queued = true; requestAnimationFrame(polish); }
   });
   observer.observe(root, {childList: true, subtree: true});
   polish();
@@ -465,8 +460,14 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     from agent_trajviz.insight.session import LoadedSession
     from agent_trajviz.insight.ui import upload
 
+    from .dashboard_chart_runtime import adapt_chart_runtime
+    from .dashboard_step_charts import mount_step_chart_scope
+    from .dashboard_tokens import mount_token_detail
     from .native_quality import project_dashboard_session
 
+    adapt_chart_runtime(app)
+    chart_revision = mount_step_chart_scope(app)
+    mount_token_detail(app, chart_revision)
     if dark:
         _set_dark_theme(app)
     _repair_workflow_jump(app)
@@ -476,11 +477,13 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     from .deveco_request_ui import install as install_deveco_request_ui
     from .paired_experiment_ui import mount_paired_experiments
     from .prompt_diff_summary_ui import mount_prompt_diff_summary, render_summary_control
+    from .workflow_details import mount_workflow_details
     from .workflow_navigation import mount_workflow_navigation
 
     install_deveco_request_ui(app, summary_control=render_summary_control)
     mount_prompt_diff_summary(app)
     mount_workflow_navigation(app)
+    mount_workflow_details(app)
     mount_paired_experiments(app, ab_study)
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
@@ -665,6 +668,7 @@ def _repair_workflow_jump(app: gr.Blocks) -> None:
     scroll = "card.scrollIntoView({behavior: 'smooth', block: 'center'});"
     flash = "if (!flash) return;"
     jump = "flash: !restore,\n                                    pushHistory: false,"
+    select = "pushHistory: opts.pushHistory !== false,"
     replacements = {
         before: """&& document.getElementById('wf-filter-bar')
                                     && elapsed > 400)""",
@@ -674,6 +678,7 @@ def _repair_workflow_jump(app: gr.Blocks) -> None:
                                     reset.click();
                                 }""",
         jump: jump + "\n                                    navigatorAction: opts.navigatorAction,",
+        select: select + "\n                                navigatorAction: opts.navigatorAction,",
         scroll: """if (opts.navigatorAction === 'step') {
                             const list = card.closest('.wf-scroll');
                             if (list && list.scrollHeight > list.clientHeight) {
@@ -812,7 +817,8 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
 
 
 
-def _responsive_plot_data(value: Any, empty: tuple[str, str] | None = None) -> Any:
+def _responsive_plot_data(value: Any, empty: tuple[str, str] | None = None, *,
+                          file_timeline: bool = False) -> Any:
     """Size serialized Plotly figures to their container without changing cached figures."""
     data = value if isinstance(value, dict) else {"type": getattr(value, "type", None), "plot": getattr(value, "plot", None)}
     if data.get("type") != "plotly" or not isinstance(data.get("plot"), str):
@@ -823,6 +829,14 @@ def _responsive_plot_data(value: Any, empty: tuple[str, str] | None = None) -> A
         layout = figure["layout"] = {}
     layout.pop("width", None)
     layout["autosize"] = True
+    axis = layout.get("yaxis", {})
+    file_count = len(axis.get("categoryarray") or ()) if file_timeline else 0
+    if (file_count > 20 or sum(trace.get("showlegend") is not False for trace in figure.get("data", [])) > 8):
+        layout.setdefault("legend", {})["maxheight"] = 96
+    if file_count > 20 and axis.get("autorange") is not False:
+        bounds = [-0.5, file_count - 0.5]
+        axis["range"] = bounds[::-1] if axis.get("autorange") == "reversed" else bounds
+        axis["autorange"] = False
     if empty is not None:
         axis, note = empty
         values = [trace.get(axis) for trace in figure.get("data", [])]
@@ -869,12 +883,13 @@ def _responsive_plot(block: gr.Plot) -> None:
         return
     original = block.postprocess
     empty = _EMPTY_CHART.get(block.elem_id)
+    file_timeline = block.elem_id == "diag-file-chart"
 
     def postprocess(value: Any) -> Any:
-        return _responsive_plot_data(original(value), empty)
+        return _responsive_plot_data(original(value), empty, file_timeline=file_timeline)
 
     block.postprocess = postprocess
-    block.value = _responsive_plot_data(block.value, empty)
+    block.value = _responsive_plot_data(block.value, empty, file_timeline=file_timeline)
     block._obs_responsive = True
 
 

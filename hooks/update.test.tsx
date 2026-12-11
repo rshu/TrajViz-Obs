@@ -19,10 +19,12 @@ type Settings = {
   run?: (argv: readonly string[], init: ProcessRunInit | undefined) => Promise<ProcessRunResult>;
   fetch?: (url: string) => Promise<{ ok: boolean; text: string }>;
   configuration?: string;
+  scheduleError?: boolean; reloadError?: string;
 }
 
 function host(settings: Settings = {}) {
   const ran: { argv: string[]; init?: ProcessRunInit }[] = [], urls: string[] = [], statuses: (string | undefined)[] = []
+  const timers: { ms: number; callback: () => void | Promise<void> }[] = [], commands: { command: string }[] = [], logs: string[] = []
   let applied = false
   const root = settings.root ?? ROOT
   const directories: Record<string, string | undefined> = { '/config': '/config', '/config/plugins/cache': '/config/plugins/cache', '/config/plugins/marketplaces': '/config/plugins/marketplaces', [MARKET]: MARKET, [root]: root, [ROOT]: ROOT, [CWD]: CWD, [PROJECT]: PROJECT, [OTHER]: OTHER, ...settings.directories }
@@ -45,8 +47,17 @@ function host(settings: Settings = {}) {
         return JSON.stringify(files[path])
       },
     },
-    clock: { after: () => ({ cancel: () => {} }) },
-    ui: { status: (text: string | undefined) => { statuses.push(text) }, log: () => {} },
+    clock: { after: (ms: number, callback: () => void | Promise<void>) => {
+      if (settings.scheduleError) throw new Error('Timer unavailable')
+      timers.push({ ms, callback })
+      return { cancel: () => {} }
+    } },
+    command: { run: async (command: { command: string }) => {
+      commands.push(command)
+      if (settings.reloadError) throw new Error(settings.reloadError)
+      return { text: 'Native reload accepted.' }
+    } },
+    ui: { status: (text: string | undefined) => { statuses.push(text) }, log: (text: string) => { logs.push(text) } },
     state: { get: async () => ({ value: null, version: 0 }) },
     http: { fetch: async (url: string) => {
       urls.push(url)
@@ -64,11 +75,11 @@ function host(settings: Settings = {}) {
       return ok({ outcome: 'ok', message: argv[2] === 'marketplace' ? 'Refreshed' : 'Updated to 1.1.0.', ...(argv[2] === 'update' ? { newVersion: '1.1.0' } : {}) })
     } },
   } as unknown as EngineInterface
-  return { $, ran, urls, statuses, files, directories }
+  return { $, ran, urls, statuses, files, directories, timers, commands, logs }
 }
 
-function context(args = 'update', personRequested = true): CommandContext {
-  return { args, parsed: parseArgs(args), options: {}, personRequested }
+function context(args = 'update', personRequested = true, interactiveTerminal = false): CommandContext {
+  return { args, parsed: parseArgs(args), options: {}, personRequested, interactiveTerminal }
 }
 
 test('update --check reads the running installation and remote catalog without modifying anything', async () => {
@@ -118,7 +129,90 @@ test('native apply refreshes only this marketplace and updates the exact user sc
   expect(h.ran.every(call => call.init?.env?.CLAUDE_CONFIG_DIR === '/config')).toBe(true)
   expect(result.text).toContain('Verified installed: 1.1.0')
   expect(result.text).toContain('/reload-plugins')
+  expect(h.timers).toEqual([])
+  expect(h.commands).toEqual([])
   expect(h.statuses.at(-1)).toBe(undefined)
+})
+
+test('a verified interactive update schedules the native reload after its command returns', async () => {
+  const h = host()
+  const result = await updatePlugin(h.$, context('update', true, true))
+  expect(result.exitCode).toBeUndefined()
+  expect(result.text).toContain('Verified installed: 1.1.0')
+  expect(result.text).toMatch(/scheduled|requested/i)
+  expect(result.text).toContain('/reload-plugins')
+  expect(result.text).not.toMatch(/already reloaded|updated plugin (?:is|has been) loaded/i)
+  expect(h.timers.map(timer => timer.ms)).toEqual([100])
+  expect(h.commands).toEqual([])
+  await h.timers[0]!.callback()
+  expect(h.commands).toEqual([{ command: 'reload-plugins' }])
+  expect(h.logs).toEqual([])
+})
+
+test('a successful no-op update does not reload the session’s plugins', async () => {
+  for (const updateOutcome of ['up_to_date', undefined]) {
+    const h = host({ run: async argv => argv[2] === 'list' ? ok([row()]) : ok({ outcome: 'ok', updateOutcome, newVersion: '1.0.0' }) })
+    const result = await updatePlugin(h.$, context('update', true, true))
+    expect(result.text).toContain('Verified installed: 1.0.0')
+    expect(result.text).toContain('already at the latest version')
+    expect(h.timers).toEqual([])
+    expect(h.commands).toEqual([])
+  }
+})
+
+test('a native update that retains the version can still reload changed files', async () => {
+  const h = host({ run: async argv => argv[2] === 'list' ? ok([row()]) : ok({ outcome: 'ok', updateOutcome: 'updated', newVersion: '1.0.0' }) })
+  const result = await updatePlugin(h.$, context('update', true, true))
+  expect(result.text).toContain('scheduled')
+  expect(h.timers).toHaveLength(1)
+})
+
+test('reload scheduling failure preserves verified update success and manual recovery', async () => {
+  const h = host({ scheduleError: true })
+  const result = await updatePlugin(h.$, context('update', true, true))
+  expect(result.exitCode).toBeUndefined()
+  expect(result.text).toContain('Verified installed: 1.1.0')
+  expect(result.text).toContain('/reload-plugins')
+  expect(result.text).not.toMatch(/scheduled|already reloaded/i)
+  expect(h.timers).toEqual([])
+  expect(h.commands).toEqual([])
+})
+
+test('a deferred native reload rejection logs manual recovery without exposing host errors', async () => {
+  const secret = 'PRIVATE-RELOAD-TOKEN'
+  const h = host({ reloadError: `reload https://user:${secret}@host.invalid/?token=${secret} failed` })
+  const result = await updatePlugin(h.$, context('update', true, true))
+  expect(result.text).toContain('Verified installed: 1.1.0')
+  expect(h.logs).toEqual([])
+  await h.timers[0]!.callback()
+  expect(h.commands).toEqual([{ command: 'reload-plugins' }])
+  expect(h.logs).toHaveLength(1)
+  expect(h.logs[0]).toContain('/reload-plugins')
+  expect(h.logs[0]).not.toContain(secret)
+  expect(h.logs[0]).not.toContain('https://')
+})
+
+test('checks, failed or unverified updates and unsupported installations never schedule reload', async () => {
+  const failure = async (argv: readonly string[]) => argv[2] === 'list'
+    ? ok([row()]) : { ...ok({ outcome: 'error', message: 'Controlled native failure' }), exitCode: 1 }
+  let verificationLists = 0
+  const unverified = async (argv: readonly string[]) => argv[2] === 'list'
+    ? ok(++verificationLists <= 2 ? [row()] : []) : ok({ outcome: 'ok', newVersion: '1.1.0' })
+  const cases: { settings?: Settings; args?: string; personRequested?: boolean }[] = [
+    { args: 'update --check' },
+    { settings: { run: failure } },
+    { settings: { run: unverified } },
+    { settings: { rows: [row({ scope: 'managed' })] } },
+    { settings: { root: '/local/plugin', rows: [] } },
+    { personRequested: false },
+  ]
+  for (const entry of cases) {
+    const h = host(entry.settings)
+    await updatePlugin(h.$, context(entry.args ?? 'update', entry.personRequested ?? true, true))
+    expect(h.timers.filter(timer => timer.ms === 100)).toEqual([])
+    expect(h.commands).toEqual([])
+    expect(h.logs).toEqual([])
+  }
 })
 
 test('scope resolution excludes other projects and uses the matching native project path as cwd', async () => {

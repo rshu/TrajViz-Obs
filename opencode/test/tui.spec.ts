@@ -15,6 +15,7 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
   const memory = new Map<string, object>()
   const persisted = new Map<string, object>()
   const rpc = {
+    updateNotice: mock(async (_input: object, _options?: unknown): Promise<{ enabled: boolean; notice?: { id: string; available: string } }> => ({ enabled: false })),
     sync: mock(async (_input: unknown, _options?: unknown) => ({ sessionID: 'ses_current' })),
     resolve: mock(async (_input: unknown, _options?: unknown): Promise<{ sessionID: string; path?: string }> => ({ sessionID: 'ses_other' })),
     snapshot: mock(async (_input: unknown, _options?: unknown) => structuredClone(SNAPSHOT)),
@@ -79,6 +80,18 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
 }
 
 describe('OpenCode command adapter', () => {
+  test('human terminal commands check for updates once without waiting or submitting a prompt', async () => {
+    const h = host({}, false)
+    h.rpc.updateNotice.mockResolvedValue({ enabled: true, notice: { id: '0.5.10', available: '0.5.10' } })
+    try {
+      await h.command('help'); await new Promise(resolve => setTimeout(resolve, 0))
+      await h.command('help')
+      expect(h.rpc.updateNotice).toHaveBeenCalledTimes(1)
+      expect(h.toast.mock.calls.some(([value]) => JSON.stringify(value).includes('0.5.10'))).toBe(true)
+      expect(h.plugin.update).not.toHaveBeenCalled()
+    } finally { h.cleanup() }
+  })
+
   test('cancelling an owned update confirmation closes it and ignores a late acceptance', async () => {
     const h = host({}, false), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
     h.installation.source = { type: 'package', target: 'trajviz-obs-opencode@latest', version: 'controlled', outdated: true }

@@ -4,6 +4,7 @@ import type { EmptySnapshot, Snapshot } from './types.js'
 import { validateSource, type NativeSource } from './collect.js'
 import { USAGE_FEATURES } from './usage-features.js'
 import type { LocalUpdateResult } from './shared/local-update.js'
+import type { UpdateNotice } from './shared/update-notice.js'
 
 export type CommandResult = {
   text: string
@@ -40,10 +41,13 @@ const localResult = z.custom<LocalUpdateResult>(value => {
   const result = value as LocalUpdateResult
   return typeof result.text === 'string' && ['available', 'current', 'blocked', 'error', 'cancelled', 'updated'].includes(result.state)
 })
+const updateNotice = z.custom<UpdateNotice>(value => Boolean(value && typeof value === 'object' && typeof (value as UpdateNotice).id === 'string'))
 
 export const Obs = Rpc.define({
   id: 'trajviz-obs',
   methods: {
+    updateNotice: { input: z.strictObject({}), output: z.object({ enabled: z.boolean(), notice: updateNotice.optional(), package: z.object({ target: z.string() }).optional() }) },
+    localUpdateStatus: { input: z.strictObject({}), output: z.object({ version: z.string(), loadedAt: z.number().int().nonnegative() }) },
     localUpdateCheck: { input: z.strictObject({ sourcePath: localSource }), output: localResult },
     localUpdateStart: { input: z.strictObject({ sourcePath: localSource, token: z.string().uuid(), runID: z.string().uuid() }), output: z.object({ accepted: z.literal(true) }) },
     localUpdatePoll: {

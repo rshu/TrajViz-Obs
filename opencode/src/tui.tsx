@@ -12,6 +12,8 @@ import { TABS, commandText, compact as compactNumber, duration, errorMessage as 
 import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments, type Tone } from './presentation.js'
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
+import { UpdateNotices } from './update-notice.js'
+import type { UpdateNoticeState } from './shared/update-notice.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 type SnapshotDoc = Snapshot | EmptySnapshot
@@ -40,6 +42,7 @@ const localTime = (stamp: string): string => {
 export function setup(context: Plugin.Context): () => void {
   const [updateConfirmation, setUpdateConfirmation] = createSignal<{ accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: context.options.statusline === true } })
+  const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
     initial: { tab: 0, selected: {}, files: {}, snapshots: {}, errors: {}, jobs: {}, running: {} },
   })
@@ -63,6 +66,7 @@ export function setup(context: Plugin.Context): () => void {
     return route.type === 'session' ? route.sessionID : context.ui.panel.current()?.sessionID
   }
   const notice = (message: string, error = false) => context.ui.toast.show({ title: 'TrajViz Obs', message: safeText(message), variant: error ? 'error' : 'info' })
+  const updateNotices = new UpdateNotices(notice, { read: key => noticeStates.values[key], write: (key, value) => updateNoticeStates(draft => { draft.values[key] = value }) })
   const rpc = () => context.client.rpc(Obs)
   const reportInteraction = createInteractionReporter('terminal')
   function beginInteraction(base: string, started: number) {
@@ -422,6 +426,10 @@ export function setup(context: Plugin.Context): () => void {
       return
     }
     const parsed = parseArgs(args)
+    if (parsed.sub !== 'update' && parsed.sub !== 'cancel') {
+      const client = context.client
+      updateNotices.check(client, location(base), () => !disposed && context.client === client)
+    }
     if (parsed.sub === 'cancel') { await cancel(base); return }
     if (parsed.sub === 'watch' || parsed.sub === 'statusline') {
       const option = parsed.positional[0]
@@ -580,6 +588,7 @@ export function setup(context: Plugin.Context): () => void {
 
   return () => {
     disposed = true
+    updateNotices.close()
     stopChanged(); stopProgress(); stopCapture(); stopEvents(); stopPanel(); stopFooter()
     for (const timer of timers.values()) clearTimeout(timer)
     for (const controller of aborts) controller.abort()

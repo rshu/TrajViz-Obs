@@ -3,8 +3,8 @@
 Both print ``{"url": …}`` as their one stdout line once the server is up, then serve until terminated. Claude
 Code's process API starts children with stdin already closed, so EOF must not stop a managed dashboard.
 Standalone pipe owners can opt into EOF shutdown with ``--exit-on-stdin``. The Insight dashboard opens with the session already
-loaded: a page-load event sets the trajectory file control to the transcript and clicks the dashboard's own
-Load button. Files keep their real paths; directories use an explicit manifest or private display export
+loaded: a page-load event sets the trajectory file control to the transcript, using the dashboard's own
+file-change loading chain when available. Files keep their real paths; directories use an explicit manifest or private display export
 whose callbacks read the original source. A missing ``app`` extra is reported as
 ``missing_extra``, and a ``--port`` already in use as ``port_busy`` (checked before the app is built), before
 anything else is printed.
@@ -50,9 +50,9 @@ from .sessions import _positive_int, capture_session_id
 if TYPE_CHECKING:
     import gradio as gr
 
-#: Clicks the Insight dashboard's Load button 1500 ms after the page loads (the button's id is TrajViz's own),
-#: unless it was clicked already: TrajViz re-clicks it itself when the file control changes, and a second click
-#: would run the whole load (report, sidebar, attribution) twice.
+#: Fallback for an app without its own file-change loader. Never install this alongside the native
+#: change -> inspect sessions -> click Load chain: a slow inspection would otherwise race this timer
+#: and run the whole load (report, sidebar, attribution) twice.
 PRELOAD_JS = (
     "() => { let clicked = false;"
     " document.addEventListener('click', (e) => {"
@@ -79,6 +79,30 @@ def _trajectory_file(app: gr.Blocks) -> gr.File | None:
     return None
 
 
+def _loads_on_file_change(app: gr.Blocks, file: gr.File) -> bool:
+    """Whether a native load action belongs to this file's change-event chain.
+
+    The optional capture selector adds an inspection callback before clicking Load. Follow that
+    dependency rather than timing it or relying on the inspector's name, which the capture shim wraps.
+    Explicit button clicks and selector changes remain independent user actions.
+    """
+    for callback in app.fns.values():
+        js = callback.js or ""
+        clicks_load = "tv-load-btn" in js and ".click(" in js
+        if not clicks_load and getattr(callback.fn, "__name__", "") != "_do_load":
+            continue
+        seen = set()
+        while callback is not None:
+            if any(tuple(target) == (file._id, "change") for target in callback.targets):
+                return True
+            previous = callback.trigger_after
+            if previous is None or previous in seen:
+                break
+            seen.add(previous)
+            callback = app.fns.get(previous)
+    return False
+
+
 def _add_preload(app: gr.Blocks, transcript_path: str) -> bool:
     """Add the page-load preload of *transcript_path* to *app*; ``False`` when the file control is not found."""
     import gradio as gr
@@ -88,8 +112,9 @@ def _add_preload(app: gr.Blocks, transcript_path: str) -> bool:
         return False
     # Without this Gradio hands TrajViz a copy in its cache folder, where the sub-agent logs are not.
     gr.set_static_paths([transcript_path])
+    fallback = None if _loads_on_file_change(app, file) else PRELOAD_JS
     with app:
-        app.load(fn=lambda: transcript_path, outputs=[file], js=PRELOAD_JS)
+        app.load(fn=lambda: transcript_path, outputs=[file], js=fallback)
     return True
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from difflib import unified_diff
 from html import escape
+from pathlib import Path
+from uuid import uuid4
 
 from agent_trajviz.i18n import paired_text as p
 
@@ -135,6 +137,7 @@ def _controls(controls: dict) -> str:
         "identical_initial_files": ("Same initial files", "初始文件一致"),
         "identical_system_prompt": ("Same system prompt", "系统提示词一致"),
         "non_prompt_wire_fields_equal": ("Same non-prompt request fields", "请求中的非提示词字段一致"),
+        "recorded_request_settings_equal": ("Same recorded request settings", "记录的请求设置一致"),
         "same_task": ("Same task", "任务一致"),
         "same_model": ("Same model", "模型一致"),
         "same_settings": ("Same model settings", "模型设置一致"),
@@ -328,21 +331,26 @@ def _pairs(study: dict | None) -> list[dict]:
     return study["pairs"] if study is not None else []
 
 
-def _pair_choice(pair: dict) -> tuple[str, str]:
+def _pair_choice(pair: dict, revision: str) -> tuple[str, str]:
     operation = "Model selection" if pair["operation"] == "model" else pair["operation"].title()
     label = (f'{pair["task"]} · {operation} · {pair["model"]} · '
              f'{_PAIR[pair["level"]][0]} · Repeat {pair["repeat"]} · {pair["id"]}')
-    return label, pair["id"]
+    return label, f'{revision}:{pair["id"]}'
 
 
-def _pick(study: dict | None, pair_id: str | None) -> dict | None:
+def _pick(study: dict | None, revision: str, selection: str | None) -> dict | None:
+    if not isinstance(selection, str):
+        return None
+    source, _, pair_id = selection.partition(":")
+    if source != revision:
+        return None
     return next((pair for pair in _pairs(study) if pair["id"] == pair_id), None)
 
 
 def mount_paired_experiments(app, study: dict | None = None) -> None:
     import gradio as gr
 
-    from .paired_experiment import parse_study
+    from .paired_experiment import read_study_file
 
     tab = next((component for component in app.blocks.values()
                 if isinstance(component, gr.Tab) and component.label == "Comparison"), None)
@@ -353,14 +361,17 @@ def mount_paired_experiments(app, study: dict | None = None) -> None:
 
     pairs = _pairs(study)
     first = pairs[0] if pairs else None
+    initial_revision = uuid4().hex
+    initial_choices = [_pair_choice(pair, initial_revision) for pair in pairs]
     with app, tab, gr.Column(elem_id="obs-paired-experiments") as panel:
         gr.HTML(_STYLE + "<h3>" + p("Paired A/B experiments", "配对 A/B 实验") + "</h3>")
         state = gr.State(study)
+        revision = gr.State(initial_revision)
         with gr.Row():
-            upload = gr.File(label="Experiment study JSON", file_types=[".json"], type="binary",
+            upload = gr.File(label="Experiment study JSON", file_types=[".json"], type="filepath",
                              height=100, elem_id="obs-ab-study-upload")
-            chooser = gr.Dropdown(label="Recorded pair", choices=[_pair_choice(pair) for pair in pairs],
-                                  value=first["id"] if first is not None else None,
+            chooser = gr.Dropdown(label="Recorded pair", choices=initial_choices,
+                                  value=initial_choices[0][1] if initial_choices else None,
                                   interactive=bool(pairs), elem_id="obs-ab-pair-picker")
         with gr.Row():
             inspect = gr.Button("Inspect prompt and responses", interactive=bool(pairs),
@@ -370,25 +381,31 @@ def mount_paired_experiments(app, study: dict | None = None) -> None:
         tab.children.remove(panel)
         tab.children.insert(0, panel)
 
-        def upload_study(data):
+        def upload_study(path):
             try:
-                loaded = parse_study(data) if data is not None else study
+                loaded = read_study_file(Path(path)) if path is not None else study
             except BridgeError as exc:
                 raise gr.Error(escape(exc.message), print_exception=False) from exc
+            loaded_revision = uuid4().hex
             items = _pairs(loaded)
-            selected = items[0] if items else None
-            return (loaded, gr.update(choices=[_pair_choice(pair) for pair in items],
-                                      value=selected["id"] if selected else None, interactive=bool(items)),
-                    render_pair(selected), gr.update(interactive=bool(items)), "")
+            choices = [_pair_choice(pair, loaded_revision) for pair in items]
+            return (loaded, loaded_revision, gr.update(choices=choices,
+                    value=choices[0][1] if choices else None, interactive=bool(choices)),
+                    render_pair(items[0] if items else None), gr.update(interactive=bool(choices)), "")
 
-        def choose_pair(document, identity):
-            return render_pair(_pick(document, identity)), ""
+        def choose_pair(document, current_revision, selection):
+            pair = _pick(document, current_revision, selection)
+            return (render_pair(pair), "") if pair is not None else (gr.skip(), gr.skip())
 
-        def inspect_pair(document, identity):
-            return render_evidence(_pick(document, identity))
+        def inspect_pair(document, current_revision, selection):
+            pair = _pick(document, current_revision, selection)
+            return render_evidence(pair) if pair is not None else gr.skip()
 
         private = {"show_progress": "hidden", "api_visibility": "private",
                    "concurrency_id": "obs-paired-experiments", "concurrency_limit": 1}
-        upload.change(upload_study, inputs=upload, outputs=[state, chooser, result, inspect, evidence], **private)
-        chooser.input(choose_pair, inputs=[state, chooser], outputs=[result, evidence], **private)
-        inspect.click(inspect_pair, inputs=[state, chooser], outputs=evidence, **private)
+        upload.change(upload_study, inputs=upload, outputs=[state, revision, chooser, result, inspect, evidence], **private)
+        # Validate the captured choice against the active study, including IDs
+        # that may occur in more than one upload.
+        chooser.input(choose_pair, inputs=[state, revision, chooser], outputs=[result, evidence],
+                      preprocess=False, **private)
+        inspect.click(inspect_pair, inputs=[state, revision, chooser], outputs=evidence, preprocess=False, **private)

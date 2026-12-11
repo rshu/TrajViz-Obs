@@ -13,7 +13,6 @@ Artifacts and server caches must stay outside the repository. No external model 
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import hashlib
 import html
@@ -223,6 +222,30 @@ class Dashboard:
         require(len(outputs) == len(result), f"{name} output count changed")
         return dict(zip(outputs, result, strict=True))
 
+    def browser_callback(self, name: str, *args) -> list:
+        """Send a browser-only action through the same queue and loaded state."""
+        import httpx
+
+        session_hash = self.client.session_hash
+        queue_url = self.url + "gradio_api/queue/"
+        payload = {"data": list(args), "fn_index": self.dependencies[name]["id"], "session_hash": session_hash}
+        with httpx.Client(timeout=120, trust_env=False) as http:
+            response = http.post(queue_url + "join", json=payload)
+            response.raise_for_status()
+            event_id = response.json()["event_id"]
+            with http.stream("GET", queue_url + "data", params={"session_hash": session_hash}) as stream:
+                stream.raise_for_status()
+                for line in stream.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    event = json.loads(line[6:])
+                    if event.get("event_id") == event_id and event["msg"] == "process_completed":
+                        require(event["success"], f"{name} failed through the browser queue")
+                        result = event["output"]["data"]
+                        self.record(name, result)
+                        return result
+        raise AssertionError(f"{name} finished without a Gradio completion event")
+
     def get_output(self, values: dict, *, label: str | None = None, elem_id: str | None = None):
         keys = [key for key in values if (label is None or self.components[key]["props"].get("label") == label)
                 and (elem_id is None or self.components[key]["props"].get("elem_id") == elem_id)]
@@ -276,12 +299,22 @@ def exercise_insight(app: Dashboard, fixtures: dict, labels: dict, provider: Pro
     require(any("Capacity reported by the trajectory: 1,000,000 tokens." in str(value) for value in loaded.values()),
             "Preloaded 1M context override was lost")
     details_markup = app.get_output(loaded, elem_id="wf-detail-store")
-    encoded = re.search(r'data-b64="([^"]+)"', details_markup)
-    require(encoded, "Workflow detail store is missing")
-    details = json.loads(base64.b64decode(encoded[1]))
-    require(len(details) == 11 and any("return a + b" in text_of(detail) for detail in details.values()), "Merged subagent steps or full edit detail were lost")
+    revision = re.search(r'data-obs-workflow-details="([^"]+)"', details_markup)
+    require(revision and len(details_markup) < 200, "Workflow pre-rendered its full detail store")
     workflow = next(value for value in loaded.values() if isinstance(value, str) and cards(value))
-    require(len(cards(workflow)) == 11 and set(cards(workflow)) == set(details), "Workflow cards/detail indices do not match the 11 known steps")
+    indices = cards(workflow)
+    require(len(indices) == 11, "Workflow cards do not match the 11 known steps")
+    details = {}
+    for token, index in enumerate(indices):
+        intent = json.dumps({"revision": revision[1], "index": int(index), "token": token})
+        response = app.browser_callback("obs_workflow_step_detail", None, None, None, intent)[0]
+        payload = re.search(r'data-obs-workflow-detail-response="([^"]+)"', response)
+        require(payload, "Workflow selection did not return its native detail")
+        detail = json.loads(html.unescape(payload[1]))
+        require(detail["index"] == int(index) and detail["token"] == token, "Workflow detail selected a different step")
+        details[index] = detail["html"]
+    require(any("return a + b" in text_of(detail) for detail in details.values()),
+            "Merged subagent steps or full edit detail were lost")
     require(any("9 assistant, 2 user" in str(value) for value in loaded.values()), "Overview did not include the actual sibling subagent")
     plot_values = {app.components[key]["props"].get("label"): figure(value) for key, value in loaded.items()
                    if app.components[key]["type"] == "plot"}
@@ -295,9 +328,20 @@ def exercise_insight(app: Dashboard, fixtures: dict, labels: dict, provider: Pro
     require(len(set(gantt["data"][0]["y"])) == 2, "Execution Gantt omitted a real timeline agent")
     require(max(wallclock["data"][0]["base"]) - max(gantt["data"][0]["base"]) > 500,
             "Execution Gantt did not switch between compressed idle time and the wall clock")
-    explanations = next(value for value in loaded.values() if isinstance(value, str) and "tv-token-step-detail" in value)
-    require(len(re.findall(r"class='tv-token-step-detail' data-step=", explanations)) == 11,
-            "Token usage did not supply a decomposition for each step")
+    require(not any("tv-token-step-detail" in value for value in loaded.values() if isinstance(value, str)),
+            "Token explanations were rendered before a step was selected")
+    chart_revision = plot_values["Token Usage"]["layout"]["meta"]["obsChartRevision"]
+    for step in (0, 2, 10):
+        intent = json.dumps({"revision": chart_revision, "index": step, "token": step + 1})
+        response, = app.browser_callback("obs_token_step_detail", None, None, None, intent)
+        payload = re.search(r'data-obs-token-response="([^"]+)"', response)
+        require(payload, "Token usage did not return an explanation")
+        detail = json.loads(html.unescape(payload[1]))
+        require(detail["revision"] == chart_revision and detail["token"] == step + 1,
+                "Token usage returned an explanation from another selection")
+        explanation = detail["html"]
+        require(f"class='tv-token-step-detail' data-step='{step}'" in explanation,
+                f"Token usage did not render the selected step {step}")
     require(any("token-summary-line" in str(value) for value in loaded.values()), "Missing Token Usage summary")
     hotspots = next(value for value in loaded.values() if isinstance(value, str) and "### Message Hotspots" in value)
     growth = hotspots.split("**Top context-growth steps**", 1)[-1]

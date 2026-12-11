@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { Backend } from './backend.js'
 import { runCommand } from './commands.js'
+import { notifyDevEcoUpdate } from './update-notice.js'
+import { parseArgs } from '../../hooks/lib/args.js'
+import { updateNoticeDue, type UpdateNoticeState } from '../../shared/update-notice.js'
 import { PromptCapture } from '../../shared/prompt-capture.js'
 import { registerPromptCapture } from './prompt-capture.js'
 import { record } from './collect.js'
@@ -22,6 +25,8 @@ const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
   const prompt = registerPromptCapture(capture)
   const requests = new RequestCapture({ directory: ctx.directory, resolveContext: getNativeTraceContext })
   let disposed = false
+  let noticeCheck: UpdateNoticeState | undefined
+  const noticeLifetime = new AbortController()
   const jobs = new Set<Promise<unknown>>()
   const hooks: HostHooks = {
     ...prompt.hooks,
@@ -30,13 +35,19 @@ const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
     tool: {
       obs: {
         description: 'Inspect the current DevEco Code session using TrajViz. Read-only diagnostics and a local browser dashboard; no extra model calls. Use command "help" for options.',
-        args: { command: z.string().max(8192).optional().describe('overview, dashboard, issues, health, agents, context, timeline, view, brief, json, sessions, doctor, or help') },
+        args: { command: z.string().max(8192).optional().describe('overview, dashboard, issues, health, agents, context, timeline, view, brief, json, sessions, doctor, update --check, or help') },
         async execute(args, context) {
           if (disposed) return 'TrajViz Obs is unloading. Restart DevEco Code.'
-          const task = runCommand(backend, context.sessionID, typeof args.command === 'string' ? args.command : '', context.abort)
+          const command = typeof args.command === 'string' ? args.command : ''
+          const task = runCommand(backend, context.sessionID, command, context.abort)
           jobs.add(task)
           try {
             const text = await task
+            const now = Date.now()
+            if (!disposed && !context.abort?.aborted && updateNoticeDue(noticeCheck, now) && ['overview', 'dashboard', 'help'].includes(parseArgs(command).sub)) {
+              noticeCheck = { checkedAt: now }
+              void notifyDevEcoUpdate(ctx.client, ctx.directory, backend.runtime.cache, noticeLifetime.signal).catch(() => {})
+            }
             return Buffer.byteLength(text) <= 65536 ? text : text.slice(0, 16000) + '\nOutput preview truncated. Open the local dashboard or use a smaller view limit.'
           } catch (error) {
             return `obs: ${error instanceof Error ? error.message : String(error)}`
@@ -53,6 +64,7 @@ const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
     async dispose() {
       if (disposed) return
       disposed = true
+      noticeLifetime.abort()
       await Promise.allSettled([prompt.close(), requests.close(), backend.close()])
       await Promise.allSettled(jobs)
     },

@@ -12,9 +12,13 @@ import { readDashboards, readFlags, readLatest, readPaneTab, readSession, readSn
 import { commandFailure, dispatch } from './commands/index'
 import { cardColumns, renderCard, showsButtons } from './render/card'
 import { paneUsage, renderPane, renderPaneFailure } from './render/pane'
+import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
 export const register: Register = (on, options) => {
   let started = false
+  let interactiveTerminal = false
+  let interactiveSession = false
+  const updateNotice: UpdateNoticeTrigger = {}
   let promptCapture = createPromptCapture(options)
 
   // Observe prompt components without changing their text or claiming an agent/request scope.
@@ -75,6 +79,8 @@ export const register: Register = (on, options) => {
     }
   })
   on('session.start', async ($, e, next) => {
+    interactiveTerminal = e.isInteractive && e.surface === 'terminal'
+    interactiveSession = e.isInteractive || e.surface === 'desktop' || e.surface === 'vscode'
     if (promptCapture.stopped) promptCapture = createPromptCapture(options)
     // Session state survives a reload; the old environment's operations do
     // not. A duplicate start in this live environment must retain its locks.
@@ -113,7 +119,9 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'obs' }, async ($, e) => {
     try {
       const personRequested = e.origin?.kind === 'composer' || e.origin?.kind === 'bridge'
-      return await dispatch($, { args: e.args, parsed: parseArgs(e.args), options, presentation: e.presentation, personRequested })
+      const parsed = parseArgs(e.args)
+      void scheduleUpdateNotice($, updateNotice, { interactive: interactiveSession, personRequested, sub: parsed.sub })
+      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal })
     } catch (error) {
       return { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
     }
