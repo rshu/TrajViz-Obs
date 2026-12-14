@@ -88,22 +88,26 @@ def _linux_addresses() -> Iterator[tuple[str, str]]:
             yield name, str(ip_address(bytes.fromhex(value)))
 
 
+# Query the local .NET interface list, including Ethernet adapters in VMs.
+# PowerShell's Get-NetIPConfiguration can omit virtual NICs by default.
 _WINDOWS_ADDRESSES = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$configs = Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' }
-foreach ($family in 'IPv4','IPv6') {
-    $configs | Sort-Object {
-            $route = $_."${family}DefaultGateway"
-            if ($route) { $_."Net${family}Interface".InterfaceMetric + $route[0].RouteMetric }
-            else { [int]::MaxValue }
-        } |
-        ForEach-Object {
-            $name = $_.InterfaceAlias
-            $_."${family}Address" | Where-Object { $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource } |
-                ForEach-Object { "$($_.IPAddress) $name" }
+$interfaces = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+$candidates = foreach ($nic in $interfaces) {
+    if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -in 'Loopback','Tunnel','Ppp') { continue }
+    if ($nic.Description -match 'WireGuard|Tailscale|OpenVPN|TAP-Windows|Wintun') { continue }
+    $properties = $nic.GetIPProperties()
+    foreach ($entry in $properties.UnicastAddresses) {
+        if ($entry.DuplicateAddressDetectionState -ne 'Preferred') { continue }
+        [pscustomobject]@{
+            NoGateway = $properties.GatewayAddresses.Count -eq 0
+            IPv6 = $entry.Address.AddressFamily -eq 'InterNetworkV6'
+            Line = "$($entry.Address) $($nic.Name)"
         }
+    }
 }
+$candidates | Sort-Object NoGateway,IPv6 | ForEach-Object { $_.Line }
 """
 
 
