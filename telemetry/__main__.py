@@ -11,10 +11,10 @@ from datetime import date
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from threading import Lock
-from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 from wsgiref.types import WSGIApplication
 
-from .address_report import address_report, format_address_report, local_display_row
+from .address_report import address_report, format_address_report, private_snapshot
 from .collector import (
     DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
     DEFAULT_REQUESTS_PER_MINUTE,
@@ -23,16 +23,17 @@ from .collector import (
     create_app,
     ingestion_status,
     prune,
-    report_snapshot,
     utc_day,
 )
 from .credentials import issue_credential, list_credentials, revoke_credential
 from .export import (
+    ReportTooLarge,
     export_report,
     live_json_path,
     render_html,
     render_private_html,
     report_json,
+    validate_live_outputs,
     write_private_html,
 )
 from .publish import publish_reports
@@ -42,6 +43,7 @@ _LOCAL_HOST = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", re.IGNOR
 
 
 class _LocalServer(ThreadingMixIn, WSGIServer):
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
 
@@ -58,15 +60,6 @@ class _QuietHandler(WSGIRequestHandler):
             pass
 
 
-def _private_snapshot(database: Path, *, today: date, retention_days: int, days: int = 30,
-                      as_of: date | None = None) -> tuple[dict, str]:
-    with report_snapshot(database) as connection:
-        snapshot = report(connection, today=as_of or today, days=days, retention_days=retention_days, retained_on=today)
-        network = address_report(connection, today=today, days=days, retention_days=retention_days, as_of=as_of)
-        network["local_row"] = local_display_row(connection, network)
-    return snapshot, render_private_html(snapshot, network)
-
-
 def _direct_loopback(environ: dict) -> bool:
     return (environ.get("REMOTE_ADDR") in {"127.0.0.1", "::1"}
             and "HTTP_FORWARDED" not in environ and "HTTP_X_REAL_IP" not in environ
@@ -81,16 +74,32 @@ def _with_local_report(ingest: WSGIApplication, database: Path, retention_days: 
 
     def refresh(*, as_html: bool) -> bytes:
         with report_lock:
+            network = None
             if private_html is not None or (as_html and show_addresses):
-                snapshot, private_page = _private_snapshot(database, today=utc_day(), retention_days=retention_days)
-                if private_html is not None:
-                    write_private_html(private_page, private_html, database=database, credentials=credentials)
+                snapshot, network = private_snapshot(database, today=utc_day(), retention_days=retention_days)
             else:
                 snapshot = report(database, today=utc_day(), retention_days=retention_days)
             export_report(snapshot, destination, database=database, as_html=False, credentials=credentials)
+            if network is not None:
+                try:
+                    private_page = render_private_html(snapshot, network)
+                except ReportTooLarge as exc:
+                    if as_html and show_addresses:
+                        raise
+                    print(f"telemetry: {exc}", file=sys.stderr)
+                    return render_html(snapshot).encode("utf-8") if as_html else b""
+                if private_html is not None:
+                    try:
+                        write_private_html(private_page, private_html, database=database, credentials=credentials)
+                    except (OSError, ValueError):
+                        if not as_html:
+                            raise
+                        print("telemetry: could not refresh the private HTML file.", file=sys.stderr)
+                if as_html and show_addresses:
+                    return private_page.encode("utf-8")
             if not as_html:
                 return b""
-            return (private_page if show_addresses else render_html(snapshot)).encode("utf-8")
+            return render_html(snapshot).encode("utf-8")
 
     refresh(as_html=False)
 
@@ -112,6 +121,8 @@ def _with_local_report(ingest: WSGIApplication, database: Path, retention_days: 
         else:
             try:
                 body = refresh(as_html=True)
+            except ReportTooLarge as exc:
+                status, body = "503 Service Unavailable", f"{exc}\n".encode()
             except (OSError, sqlite3.Error, ValueError):
                 status, body = "503 Service Unavailable", b"The usage report is temporarily unavailable.\n"
             else:
@@ -218,9 +229,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(report_json(payload))
         elif args.command == "addresses" and args.html:
-            _, html = _private_snapshot(database, today=today, retention_days=args.retention_days,
-                                        days=args.days, as_of=args.as_of)
-            write_private_html(html, args.html, database=database)
+            snapshot, network = private_snapshot(database, today=today, retention_days=args.retention_days,
+                                                 days=args.days, as_of=args.as_of)
+            write_private_html(render_private_html(snapshot, network), args.html, database=database)
             print(args.html.expanduser().absolute())
         elif args.command == "addresses":
             payload = address_report(database, today=today, days=args.days, retention_days=args.retention_days,
@@ -242,12 +253,16 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "prune":
             prune(database, today, args.retention_days)
         else:
-            ingest = create_app(database, retention_days=args.retention_days, credentials=args.credentials,
-                                require_auth=args.require_auth, requests_per_minute=args.requests_per_minute,
-                                global_requests_per_minute=args.global_requests_per_minute)
-            app = _with_local_report(ingest, database, args.retention_days, args.credentials, args.private_html,
-                                     show_addresses=args.show_addresses)
-            with make_server("127.0.0.1", args.port, app, server_class=_LocalServer, handler_class=_QuietHandler) as server:
+            # A second process with a busy port must never apply its own retention policy.
+            with _LocalServer(("127.0.0.1", args.port), _QuietHandler) as server:
+                validate_live_outputs(database, args.credentials, args.private_html)
+                ingest = create_app(database, retention_days=args.retention_days, credentials=args.credentials,
+                                    require_auth=args.require_auth, requests_per_minute=args.requests_per_minute,
+                                    global_requests_per_minute=args.global_requests_per_minute, prune_on_startup=False)
+                server.set_app(_with_local_report(ingest, database, args.retention_days, args.credentials,
+                                                  args.private_html, show_addresses=args.show_addresses))
+                # Initial exports can still fail after preflight, e.g. on a full disk.
+                prune(database, utc_day(), args.retention_days)
                 address = f"http://127.0.0.1:{server.server_port}"
                 print(f"{address}{EVENTS_PATH}", f"{address}/", f"JSON report: {live_json_path(database)}",
                       sep="\n", file=sys.stderr, flush=True)

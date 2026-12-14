@@ -9,6 +9,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from datetime import date, timedelta
+from http.client import HTTPException
 from urllib.parse import quote
 
 _REPO = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -16,6 +17,7 @@ _PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
 _MAX_RESPONSE = 4 * 1024 * 1024
 _RELEASE_PAGE_SIZE = 100
 _MAX_RELEASE_PAGES = 10
+_NPM_PERIOD_DAYS = {"last-day": 1, "last-week": 7, "last-month": 30}
 
 
 def _read_json(url: str):
@@ -23,8 +25,11 @@ def _read_json(url: str):
                                                    "Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=10) as response:
         data = response.read(_MAX_RESPONSE + 1)
+        length = response.headers.get("Content-Length")
     if len(data) > _MAX_RESPONSE:
         raise ValueError("response too large")
+    if length is not None and len(data) != int(length):
+        raise ValueError("incomplete response")
     return json.loads(data)
 
 
@@ -39,31 +44,55 @@ def _day(value: str) -> date:
     return day
 
 
+def _listing_name(entry: dict, key: str, names: set[str], ids: set[int]) -> str:
+    """Overlapping pages can otherwise count the same release or asset twice."""
+    name = entry[key]
+    if not isinstance(name, str) or not name.strip() or name in names:
+        raise ValueError("invalid or duplicate listing name")
+    names.add(name)
+    if "id" in entry:
+        identifier = entry["id"]
+        if not _count(identifier) or identifier == 0 or identifier in ids:
+            raise ValueError("invalid or duplicate listing ID")
+        ids.add(identifier)
+    return name
+
+
 def github_downloads(repo: str) -> dict:
     """GitHub counts downloads of uploaded release assets."""
     if not _REPO.fullmatch(repo):
         raise ValueError("expected a GitHub repository in owner/name form")
     assets = []
+    tags, release_ids, asset_ids = set(), set(), set()
     try:
-        for page in range(1, _MAX_RELEASE_PAGES + 1):
+        # A full final page needs one more request to distinguish exactly at limit from overflow.
+        for page in range(1, _MAX_RELEASE_PAGES + 2):
             releases = _read_json(f"https://api.github.com/repos/{repo}/releases?per_page={_RELEASE_PAGE_SIZE}&page={page}")
-            if not isinstance(releases, list):
+            if not isinstance(releases, list) or len(releases) > _RELEASE_PAGE_SIZE:
                 raise TypeError("invalid release response")
+            if page > _MAX_RELEASE_PAGES and releases:
+                return {"status": "unavailable", "reason": "release_listing_exceeds_limit"}
             for release in releases:
+                tag = _listing_name(release, "tag_name", tags, release_ids)
+                if not isinstance(release["assets"], list):
+                    raise TypeError("invalid asset list")
+                names = set()
                 for asset in release["assets"]:
-                    if asset.get("state") != "uploaded":
+                    state = asset["state"]
+                    if not isinstance(state, str) or not state.strip():
+                        raise ValueError("invalid release asset state")
+                    if state != "uploaded":
                         continue
+                    name = _listing_name(asset, "name", names, asset_ids)
                     count = asset["download_count"]
                     if not _count(count):
                         raise ValueError("invalid release asset count")
-                    assets.append({"release": release["tag_name"], "asset": asset["name"], "downloads": count})
+                    assets.append({"release": tag, "asset": name, "downloads": count})
             if len(releases) < _RELEASE_PAGE_SIZE:
                 break
-        else:
-            return {"status": "unavailable", "reason": "release_listing_exceeds_limit"}
     except urllib.error.HTTPError as exc:
         return {"status": "unavailable", "reason": "repository_unavailable" if exc.code == 404 else "source_error"}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, HTTPException, ValueError, TypeError, KeyError):
         return {"status": "unavailable", "reason": "source_error"}
     if not assets:
         return {"status": "unavailable", "reason": "no_uploaded_release_assets"}
@@ -108,13 +137,14 @@ def npm_downloads(package: str, period: str) -> dict:
     """Read daily package downloads for one standard registry reporting period."""
     if not _PACKAGE.fullmatch(package) or len(package) > 214:
         raise ValueError("expected an npm package name")
-    if period not in {"last-day", "last-week", "last-month"}:
+    if period not in _NPM_PERIOD_DAYS:
         raise ValueError("invalid npm reporting period")
+    expected_days = _NPM_PERIOD_DAYS[period]
     try:
         data = _read_json(f"https://api.npmjs.org/downloads/range/{period}/{quote(package, safe='')}")
         start, end = _day(data["start"]), _day(data["end"])
         rows = data["downloads"]
-        if start > end or not isinstance(rows, list) or len(rows) != (end - start).days + 1:
+        if (end - start).days + 1 != expected_days or not isinstance(rows, list) or len(rows) != expected_days:
             raise ValueError("invalid npm download range")
         counts = {}
         for row in rows:
@@ -128,7 +158,7 @@ def npm_downloads(package: str, period: str) -> dict:
                 "downloads": sum(counts.values()), "daily": days}
     except urllib.error.HTTPError as exc:
         return {"status": "unavailable", "reason": "package_unavailable" if exc.code == 404 else "source_error"}
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, HTTPException, ValueError, TypeError, KeyError):
         return {"status": "unavailable", "reason": "source_error"}
 
 
@@ -151,7 +181,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="rshu/TrajViz-Obs")
     parser.add_argument("--package", default="trajviz-obs-opencode")
-    parser.add_argument("--period", default="last-month", choices=("last-day", "last-week", "last-month"))
+    parser.add_argument("--period", default="last-month", choices=_NPM_PERIOD_DAYS)
     parser.add_argument("--github-traffic", action="store_true", help="Read 14-day repository clones via authenticated gh")
     parser.add_argument("--claude-directory-installs", nargs=3, metavar=("START", "END", "COUNT"),
                         help="Attach the install count from a live listing's Usage tab for an inclusive UTC date range")
@@ -171,6 +201,7 @@ def main() -> None:
             "claude_directory": directory,
             "claude_git_marketplace": {"status": "unavailable", "reason": "no_publisher_install_counter"},
             "opencode": {"status": "unavailable", "reason": "no_publisher_install_counter"},
+            "pi": {"status": "unavailable", "reason": "no_publisher_install_counter"},
         },
     }, indent=2))
 

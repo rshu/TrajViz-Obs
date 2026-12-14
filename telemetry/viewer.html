@@ -277,8 +277,8 @@
       legacyRolling: ['Older reports may lack counts for some windows.', '旧版报告可能缺少部分时段的统计。'],
       reportDetails: ['Daily trends and breakdowns', '每日趋势与详细统计'],
       activityDefinition: [
-        'An installation with actions did something beyond activating the plugin.',
-        '有操作的安装实例至少记录过一次激活以外的操作。',
+        'Actions exclude activation. The two rows for later days count activity in this period after an installation’s first UTC day, even if it first appeared during this period.',
+        '操作不包括激活。“首次记录日后”统计本期内晚于首次记录日（UTC）的活动，也包括本期首次出现的安装实例。',
       ],
       observedActivity: ['IP counts', 'IP 地址统计'],
       addressDefinition: [
@@ -399,8 +399,8 @@
       active_in_period: ['Active installations in period', '本期活跃安装实例'],
       engaged_in_period: ['Installations with actions in the period', '本期有操作的安装实例'],
       activation_only_in_period: ['Activation only in period', '本期仅激活'],
-      returning_in_period: ['Returning in period', '本期回访'],
-      returning_engaged_in_period: ['Returning installations with actions', '回访且有操作的安装实例'],
+      returning_in_period: ['Installations active on later days', '首次记录日后仍活跃的安装实例'],
+      returning_engaged_in_period: ['Installations with actions on later days', '首次记录日后有操作的安装实例'],
     };
     const ENGAGEMENT = {
       invocations: ['Tracked actions', '已记录操作'],

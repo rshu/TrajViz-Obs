@@ -9,11 +9,28 @@ from pathlib import Path
 
 from .collector import DEFAULT_RETENTION_DAYS, report_snapshot, retention_cutoff
 from .network import address_type, collector_lan
+from .report import report
 
 
 def address_report(database: Path | sqlite3.Connection, *, today: date, days: int = 30,
                    retention_days: int = DEFAULT_RETENTION_DAYS, as_of: date | None = None) -> dict:
     """Return unique addresses observed within the requested UTC date range."""
+    return _observations(database, today, days, retention_days, as_of, collector_lan())
+
+
+def private_snapshot(database: Path, *, today: date, retention_days: int, days: int = 30,
+                     as_of: date | None = None) -> tuple[dict, dict]:
+    # Detect the interface before opening the transaction. OS queries can take seconds.
+    lan = collector_lan()
+    with report_snapshot(database) as connection:
+        snapshot = report(connection, today=as_of or today, days=days, retention_days=retention_days, retained_on=today)
+        network = _observations(connection, today, days, retention_days, as_of, lan)
+        network["local_row"] = local_display_row(connection, network)
+    return snapshot, network
+
+
+def _observations(database: Path | sqlite3.Connection, today: date, days: int, retention_days: int,
+                  as_of: date | None, lan: dict | None) -> dict:
     cutoff = date.fromisoformat(retention_cutoff(today, retention_days))
     if not 1 <= days <= retention_days:
         raise ValueError("Address report days must be between 1 and the configured retention.")
@@ -42,7 +59,7 @@ def address_report(database: Path | sqlite3.Connection, *, today: date, days: in
                 addresses.append({"ip_address": value, "type": address_type(value), "first_seen": row["first_seen"],
                                   "last_seen": row["last_seen"], "observed_days": row["observed_days"]})
     return {"period_start": start, "as_of": end_day, "total_addresses": len(addresses), "addresses": addresses,
-            "collector_lan": collector_lan()}
+            "collector_lan": lan}
 
 
 def local_display_row(connection: sqlite3.Connection, network: dict) -> dict | None:

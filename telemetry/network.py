@@ -8,11 +8,13 @@ import socket
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import suppress
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 _PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 _SHARED = ip_network("100.64.0.0/10")
+_LINUX_NON_LAN = re.compile(r"^(?:lo$|ppp|tun|tap|wg|tailscale|docker|veth|virbr|br-)")
 
 
 def address_type(value: str) -> str:
@@ -43,7 +45,10 @@ def _mac_addresses() -> Iterator[tuple[str, str]]:
         if len(fields) < 4 or "U" not in fields[2] or not re.fullmatch(r"(?:en|vlan|bond)\d+", fields[3]):
             continue
         name = fields[3]
-        rank = 0 if fields[0] == "default" else 1
+        # Prefer the system default over interface-scoped defaults (I flag).
+        rank = 2
+        if fields[0] == "default":
+            rank = 1 if "I" in fields[2] else 0
         priority[name] = min(rank, priority.get(name, rank))
     for name in sorted(priority, key=priority.get):
         try:
@@ -53,11 +58,15 @@ def _mac_addresses() -> Iterator[tuple[str, str]]:
         if "status: inactive" in config:
             continue
         for family in ("inet", "inet6"):
-            for value in re.findall(rf"^\s*{family}\s+(\S+)", config, re.MULTILINE):
-                yield name, value
+            for line in config.splitlines():
+                fields = line.split()
+                if len(fields) < 2 or fields[0] != family:
+                    continue
+                if {"tentative", "duplicated", "deprecated", "detached"}.isdisjoint(fields):
+                    yield name, fields[1]
 
 
-def _linux_addresses() -> Iterator[tuple[str, str]]:
+def _linux_ipv4_addresses() -> Iterator[tuple[str, str]]:
     import fcntl
 
     # /proc also works in slim containers without iproute2.
@@ -67,7 +76,7 @@ def _linux_addresses() -> Iterator[tuple[str, str]]:
         if len(fields) < 8 or not int(fields[3], 16) & 1:
             continue
         name = fields[0]
-        if re.match(r"^(lo$|tun|tap|wg|tailscale|docker|veth|virbr|br-)", name):
+        if _LINUX_NON_LAN.match(name):
             continue
         default = fields[1] == fields[7] == "00000000"
         if not default and fields[2] != "00000000":
@@ -82,9 +91,15 @@ def _linux_addresses() -> Iterator[tuple[str, str]]:
             except OSError:
                 continue
             yield name, socket.inet_ntoa(result[20:24])
+
+
+def _linux_addresses() -> Iterator[tuple[str, str]]:
+    # IPv6-only hosts may not expose a usable IPv4 routing table or socket.
+    with suppress(OSError):
+        yield from _linux_ipv4_addresses()
     for line in Path("/proc/net/if_inet6").read_text().splitlines():
         value, _, _, _, flags, name = line.split()
-        if not int(flags, 16) & 0x68 and not re.match(r"^(lo$|tun|tap|wg|tailscale|docker|veth|virbr|br-)", name):
+        if not int(flags, 16) & 0x68 and not _LINUX_NON_LAN.match(name):
             yield name, str(ip_address(bytes.fromhex(value)))
 
 

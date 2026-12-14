@@ -17,6 +17,8 @@ from typing import BinaryIO
 
 from bridge.bootstrap import atomic_json
 
+from .locking import writer_lock
+
 REGISTRY_ENV = "TRAJVIZ_OBS_INGEST_CREDENTIALS"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -116,35 +118,6 @@ class CredentialRegistry:
         return hashlib.sha256(b"trajviz-obs ingress rate\0" + bytes.fromhex(digest)).hexdigest()
 
 
-@contextmanager
-def _registry_lock(path: Path) -> Iterator[None]:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_path = path.with_name(f".{path.name}.lock")
-    if lock_path.is_symlink():
-        raise ValueError("The ingestion credential lock cannot be a symbolic link.")
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or (os.name != "nt" and info.st_mode & 0o022):
-            raise ValueError("The ingestion credential lock must be a regular file writable only by its owner.")
-        if os.name == "nt":
-            import msvcrt
-
-            if not info.st_size:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        # The handle releases the lock at close, including on process exit.
-        if path.is_symlink():
-            raise ValueError("Update the credential registry at its target path, away from symbolic links.")
-        yield
-
-
 def _check_name(name: str) -> None:
     if not _NAME.fullmatch(name):
         raise ValueError("Credential names must use 1–64 letters, digits, periods, hyphens, or underscores and start with a letter or digit.")
@@ -153,7 +126,7 @@ def _check_name(name: str) -> None:
 def issue_credential(path: Path, name: str) -> str:
     """Issue a 256-bit random token. Its plaintext is returned only to the caller."""
     _check_name(name)
-    with _registry_lock(path):
+    with writer_lock(path):
         values = _read_registry(path, missing_ok=True)
         if name in values:
             raise ValueError("A credential with that name already exists.")
@@ -167,7 +140,7 @@ def issue_credential(path: Path, name: str) -> str:
 
 def revoke_credential(path: Path, name: str) -> bool:
     _check_name(name)
-    with _registry_lock(path):
+    with writer_lock(path):
         values = _read_registry(path, missing_ok=True)
         if name not in values:
             return False

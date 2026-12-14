@@ -7,16 +7,20 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 from socket import create_connection
+from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 
+from . import __main__ as command
 from . import export
-from .collector import create_app, utc_day
+from .collector import create_app, database_connection, utc_day
 from .credentials import REGISTRY_ENV, issue_credential
 from .export import export_report, render_html
 
@@ -48,7 +52,7 @@ def test_cli_exports_the_same_snapshot_as_json_and_html(tmp_path):
     json_file.unlink()
     assert run("--html", str(html_file)).stdout.strip() == str(html_file)
     assert json.loads(json_file.read_text()) == snapshot
-    assert json.loads(embedded_text(html_file.read_text())) == snapshot
+    assert json.loads(embedded_text(html_file.read_text(encoding="utf-8"))) == snapshot
     assert not list(html_file.parent.glob(".trajviz-obs-*.tmp"))
 
 
@@ -165,6 +169,43 @@ def test_serve_refuses_to_overwrite_the_credentials_registry(tmp_path, monkeypat
     assert worker.returncode == 1
     assert "credential" in worker.stderr
     assert registry.read_bytes() == before
+    assert not database.exists()
+
+
+def test_failed_startup_preserves_history_and_reports(tmp_path, monkeypatch):
+    database = tmp_path / "usage.sqlite3"
+    create_app(database)
+    old_day = (utc_day() - timedelta(days=40)).isoformat()
+    with database_connection(database) as connection:
+        connection.execute("INSERT INTO observed_network_addresses VALUES (?, ?)", (old_day, bytes([127, 0, 0, 1])))
+    args = ["--database", str(database), "--retention-days", "32", "serve", "--port"]
+    with command._LocalServer(("127.0.0.1", 0), command._QuietHandler) as running:
+        with pytest.raises(SystemExit) as error:
+            command.main([*args, str(running.server_port)])
+        assert error.value.code == 1
+    for bad_path in (tmp_path / "private.json", database / "private.html"):
+        with pytest.raises(SystemExit) as error:
+            command.main([*args, "0", "--private-html", str(bad_path)])
+        assert error.value.code == 1
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("No space left")
+
+    monkeypatch.setattr(command, "export_report", disk_full)
+    with pytest.raises(SystemExit) as error:
+        command.main([*args, "0"])
+    assert error.value.code == 1
+    with database_connection(database, read_only=True) as connection:
+        assert [row[0] for row in connection.execute("SELECT day FROM observed_network_addresses")] == [old_day]
+    assert not export.live_json_path(database).exists()
+
+
+def test_prune_does_not_create_a_missing_database(tmp_path):
+    database = tmp_path / "missing" / "usage.sqlite3"
+    with pytest.raises(SystemExit) as error:
+        command.main(["--database", str(database), "prune"])
+    assert error.value.code == 1
+    assert not database.parent.exists()
 
 
 def test_embedded_json_cannot_terminate_its_html_element():
@@ -188,7 +229,8 @@ def test_oversized_html_export_leaves_a_previous_report_intact(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("previous_json", [True, False])
-def test_failed_html_replacement_rolls_back_json_copy(tmp_path, monkeypatch, previous_json):
+@pytest.mark.parametrize("failure", [PermissionError, KeyboardInterrupt])
+def test_failed_html_replacement_rolls_back_json_copy(tmp_path, monkeypatch, previous_json, failure):
     database = tmp_path / "usage.sqlite3"
     html = tmp_path / "report.html"
     json_copy = tmp_path / "report.json"
@@ -203,11 +245,11 @@ def test_failed_html_replacement_rolls_back_json_copy(tmp_path, monkeypatch, pre
     def fail_html_replacement(source, destination):
         if destination == html:
             assert json.loads(json_copy.read_text(encoding="utf-8")) == {"events": 2}
-            raise PermissionError("HTML destination is locked")
+            raise failure("HTML replacement interrupted")
         return replace(source, destination)
 
     monkeypatch.setattr(os, "replace", fail_html_replacement)
-    with pytest.raises(PermissionError, match="HTML destination is locked"):
+    with pytest.raises(failure, match="HTML replacement interrupted"):
         export_report({"events": 2}, html, database=database, as_html=True)
 
     assert html.read_text(encoding="utf-8") == previous_html
@@ -216,6 +258,54 @@ def test_failed_html_replacement_rolls_back_json_copy(tmp_path, monkeypatch, pre
     else:
         assert not json_copy.exists()
     assert not list(tmp_path.glob(".trajviz-obs-*"))
+
+
+@pytest.mark.parametrize(("after", "expected"), [(".json", 1), (".html", 2)])
+def test_stop_signal_after_rename_keeps_matching_pair(tmp_path, monkeypatch, after, expected):
+    database, html = tmp_path / "db", tmp_path / "report.html"
+    export_report({"v": 1}, html, database=database, as_html=True)
+    replace = os.replace
+
+    def stop_after_rename(source, destination):
+        replace(source, destination)
+        if destination.suffix == after and source.suffix == ".tmp":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", stop_after_rename)
+    with pytest.raises(KeyboardInterrupt):
+        export_report({"v": 2}, html, database=database, as_html=True)
+    assert json.loads(embedded_text(html.read_text(encoding="utf-8"))) == {"v": expected}
+    assert json.loads(html.with_suffix(".json").read_bytes()) == {"v": expected}
+
+
+def test_concurrent_publishers_cannot_mix_snapshots(tmp_path, monkeypatch):
+    database, html = tmp_path / "db", tmp_path / "report.html"
+    first_json, started, second_html = Event(), Event(), Event()
+    replace = os.replace
+
+    def pause_first_writer(source, destination):
+        if destination == html and not first_json.is_set():
+            first_json.set()
+            assert started.wait(5)
+            # Without the writer lock, the second publisher would install both files here.
+            second_html.wait(0.2)
+        replace(source, destination)
+
+    def write(version):
+        if version == 2:
+            started.set()
+        export_report({"v": version}, html, database=database, as_html=True)
+        if version == 2:
+            second_html.set()
+
+    monkeypatch.setattr(os, "replace", pause_first_writer)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(write, 1)
+        assert first_json.wait(5)
+        pool.submit(write, 2).result(timeout=10)
+        first.result(timeout=10)
+    assert json.loads(embedded_text(html.read_text(encoding="utf-8"))) == {"v": 2}
+    assert json.loads(html.with_suffix(".json").read_bytes()) == {"v": 2}
 
 
 @pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])

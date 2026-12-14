@@ -22,7 +22,7 @@ The examples below use that environment's `python`. In a new terminal, activate 
    python -m telemetry --database "$HOME/.local/state/trajviz-obs/usage.sqlite3" serve
    ```
 
-2. Open [the local report](http://127.0.0.1:8765/) in a browser. It shows the most recent 30 UTC days. The server writes `usage.sqlite3.report.json` next to the database at startup and refreshes it when you reload the report.
+2. Open [the local report](http://127.0.0.1:8765/) in a browser. It shows the most recent 30 UTC days. The server writes `usage.sqlite3.report.json` next to the database at startup and refreshes it when you reload the report. If the aggregate data exceeds the HTML viewer’s 5 MiB limit, uploads and JSON still work. Use `report --days 7 --html usage.html` for a shorter view.
 
 3. In Claude Code, OpenCode, or Pi, run `/obs help` and `/obs telemetry` to check delivery. If you previously disabled telemetry, run `/obs enable_telemetry` first. With no endpoint configured, events go to the local collector on port 8765. For a custom port, run `/obs telemetry_destination http://127.0.0.1:PORT`.
 
@@ -88,7 +88,7 @@ Use the actual database path if it differs from the local example. Run `python -
 
 ## Reports
 
-To refresh the report without opening it in a browser, run the publisher as a separate process. It writes both files immediately, then refreshes them from the same snapshot on each interval. Each file replaces its previous copy atomically. Stop the publisher with Ctrl+C or SIGTERM.
+To refresh the report without opening it in a browser, run the publisher as a separate process. It writes both files immediately, then refreshes them from the same snapshot on each interval. Each file replaces its previous copy atomically. Writers use a hidden lock file beside the HTML report to coordinate updates. A power loss between replacements can leave the two files out of sync until the next refresh. Stop the publisher with Ctrl+C or SIGTERM.
 
 ```sh
 python -m telemetry --database "$usage_db" publish \
@@ -136,7 +136,7 @@ python -m telemetry --database "$usage_db" addresses --html "$HOME/.local/state/
 
 Use `--as-of YYYY-MM-DD` for a historical window or `--json` for private structured output. The private HTML includes the usage report and requires its 30-day lookback to fit within retention. To keep a local copy updated, add `--private-html PATH` to your existing `serve` command, then reload the loopback report and reopen the file.
 
-Keep private output separate from published files. Restrict the directory to authorized operators using filesystem permissions or Windows ACLs. Set storage to `0` and restart to stop recording new IPs. Stored rows expire under the database retention setting. Delete saved snapshots separately.
+Use a dedicated file in a private directory. The service refuses to overwrite a shared HTML report with a list of IPs. If a private file refresh fails after startup, check the service log. The browser and aggregate JSON can still update. Restrict the directory to authorized operators using filesystem permissions or Windows ACLs. Set storage to `0` and restart to stop recording new IPs. Stored rows expire under the database retention setting. Delete saved snapshots separately.
 
 ## Downloads and installs
 

@@ -76,6 +76,23 @@ def test_rolling_activity_deduplicates_and_counts_returns_before_each_window(tmp
     assert shared not in str(data)
 
 
+def test_later_day_activity_includes_new_installations_but_rolling_returns_exclude_them(tmp_path):
+    database = tmp_path / "usage.sqlite3"
+    init_database(database)
+    for feature in ("activation", "overview"):
+        _record_events(database, "pi", uuid4().hex, [
+            (-6, "activation", "success"), (-6, "help", "success"), (0, feature, "success"),
+        ])
+    _record_events(database, "pi", uuid4().hex, [(0, "activation", "success"), (0, "help", "success")])
+
+    data = report(database, today=TODAY, days=7)
+    pi = next(row for row in data["adoption"] if row["adapter"] == "pi")
+    assert pi["new_installations"] == 3
+    assert pi["returning_in_period"] == 2
+    assert pi["returning_engaged_in_period"] == 1
+    assert data["usage"]["rolling"]["last_7_days"]["returning_installations"] == 0
+
+
 def test_usage_outcomes_split_agent_versions_and_keep_non_comparable_records(tmp_path):
     database = tmp_path / "usage.sqlite3"
     init_database(database)

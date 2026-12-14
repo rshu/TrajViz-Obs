@@ -51,6 +51,16 @@ def test_empty_and_populated_reports_match_schema(tmp_path):
     validator.validate(empty)
     assert not empty["features"]
     assert all(row["rate"] is None for row in empty["retention"])
+    # The number of rows alone cannot detect a missing adapter or offset.
+    for rows in (empty["adoption"], empty["engagement"], empty["daily"], empty["retention"],
+                 empty["activity"]["by_adapter"], empty["usage"]["rolling"]["by_adapter"]):
+        for row in rows:
+            original = row["adapter"]
+            row["adapter"] = "pi" if original == "claude-code" else "claude-code"
+            assert not validator.is_valid(empty)
+            row["adapter"] = original
+    empty["retention"][0]["days_after_first_seen"] = 30
+    assert not validator.is_valid(empty)
 
     for adapter, surface, feature, outcome, bucket, version in (
         ("claude-code", "terminal", "overview", "success", "100ms_1s", "0.3.8"),

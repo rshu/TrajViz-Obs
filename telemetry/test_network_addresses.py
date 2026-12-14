@@ -53,6 +53,21 @@ def test_macos_ignores_vpn_and_disconnected_routes(monkeypatch):
     assert network.collector_lan() == {"interface": "en0", "ip_address": "100.70.1.10", "type": "shared"}
 
 
+def test_macos_prefers_unscoped_default_and_assigned_addresses(monkeypatch):
+    def output(*args):
+        if args[0] == "/usr/sbin/netstat":
+            return "default 10.0.0.1 UGScIg en2\ndefault fe80::1%en0 UGcg en0"
+        return {
+            "en2": "inet 10.0.0.1 netmask 0xffffff00",
+            "en0": "inet6 fd01::1 prefixlen 64 tentative\ninet6 fd01::2 prefixlen 64 deprecated\n"
+                   "inet6 fd01::3 prefixlen 64 secured\nstatus: active",
+        }[args[1]]
+
+    monkeypatch.setattr(network, "_output", output)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert network.collector_lan() == {"interface": "en0", "ip_address": "fd01::3", "type": "private"}
+
+
 def test_windows_adapter_names_and_unusable_sources(monkeypatch):
     def output(*args):
         assert "-NoProfile" in args and "-NonInteractive" in args
@@ -85,6 +100,22 @@ eth1 00000000 00000000 0003 0 0 10 00000000
     assert network.collector_lan() == {"interface": "eth1", "ip_address": "172.25.2.3", "type": "private"}
     routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth1 000119AC 00000000 0001 0 0 0 00FFFFFF"
     assert network.collector_lan()["interface"] == "eth1"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux routing tables")
+def test_linux_ipv6_lan_without_an_ipv4_route_table(monkeypatch):
+    from pathlib import Path
+
+    def read_table(path):
+        if path.name == "route":
+            raise FileNotFoundError
+        assert path.name == "if_inet6"
+        return ("fd420000000000000000000000000001 03 40 00 80 ppp0\n"
+                "fd420000000000000000000000000002 04 40 00 40 eth0\n"
+                "fd420000000000000000000000000003 04 40 00 80 eth0\n")
+
+    monkeypatch.setattr(Path, "read_text", read_table)
+    assert network.collector_lan() == {"interface": "eth0", "ip_address": "fd42::3", "type": "private"}
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError(), subprocess.TimeoutExpired("query", 5), PermissionError()])

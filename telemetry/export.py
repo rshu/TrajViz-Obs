@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from contextlib import suppress
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copy2
@@ -13,15 +15,17 @@ from bridge.trajviz_obs.errors import BridgeError
 from bridge.trajviz_obs.outputs import protect_inputs, staged_path
 
 from .credentials import registry_path
+from .locking import lock_path, writer_lock
 
 _VIEWER = Path(__file__).with_name("viewer.html")
 _PLACEHOLDER = "__TRAJVIZ_EMBEDDED_REPORT__"
 _DATA_BLOCK = f'<script id="embedded-report" type="application/json">{_PLACEHOLDER}</script>'
 _MAX_VIEWER_DATA = 5 * 1024 * 1024
+_PRIVATE_BLOCK = '<script id="private-network" type="application/json">'
 
 
 class ReportTooLarge(ValueError):
-    """An aggregate snapshot exceeds the HTML viewer's capacity."""
+    """A data block exceeds the HTML viewer's capacity."""
 
 
 def report_json(payload: dict, *, compact: bool = False) -> str:
@@ -51,22 +55,29 @@ def _html_json_path(html: Path) -> Path:
     return html.with_name(f"{html.name}.json")
 
 
+def _installed(path: Path, staged: os.stat_result | None) -> bool:
+    try:
+        return staged is not None and os.path.samestat(staged, path.stat())
+    except FileNotFoundError:
+        return False
+
+
 def _write_html_pair(destination: Path, html: str, json_path: Path, contents: str) -> None:
     # Both files are staged before either is replaced. Commit JSON first so new HTML has its copy.
     # Roll back a failed HTML replacement. A crash between the two renames can still split the pair.
     with TemporaryDirectory(prefix=".trajviz-obs-rollback-", dir=destination.parent) as directory:
         backup = Path(directory) / "previous.json"
-        json_installed = False
+        staged_html = staged_json = None
         try:
-            with staged_path(destination) as html_file:
-                with staged_path(json_path) as json_file:
-                    html_file.write_text(html, encoding="utf-8")
-                    json_file.write_text(contents, encoding="utf-8")
-                    with suppress(FileNotFoundError):
-                        copy2(json_path, backup, follow_symlinks=False)
-                json_installed = True
-        except OSError:
-            if json_installed:
+            with staged_path(destination) as html_file, staged_path(json_path) as json_file:
+                html_file.write_text(html, encoding="utf-8")
+                json_file.write_text(contents, encoding="utf-8")
+                with suppress(FileNotFoundError):
+                    copy2(json_path, backup, follow_symlinks=False)
+                staged_html, staged_json = html_file.stat(), json_file.stat()
+        except (OSError, KeyboardInterrupt):
+            # A stop signal may arrive just after either rename succeeds.
+            if _installed(json_path, staged_json) and not _installed(destination, staged_html):
                 if backup.exists() or backup.is_symlink():
                     backup.replace(json_path)
                 else:
@@ -83,6 +94,7 @@ def _protect_outputs(database: Path, credentials: Path | None, destination: Path
     try:
         outputs = [destination]
         if json_path != destination:
+            outputs.append(lock_path(destination))
             protected.append(live_json_path(database))
             if json_path is not None:
                 protect_inputs(outputs, [json_path])
@@ -102,21 +114,45 @@ def render_private_html(payload: dict, network: dict) -> str:
     """Keep the extra data separate from the portable usage report."""
     private = {**network, "generated_at": datetime.now(UTC).isoformat(timespec="seconds")}
     data = report_json(private, compact=True).replace("<", r"\u003c")
+    if len(data) > _MAX_VIEWER_DATA:
+        raise ReportTooLarge("The IP list exceeds the 5 MiB viewer limit. Use addresses --json or shorten the window.")
     marker = "<!-- private-network -->"
     html = render_html(payload)
     if html.count(marker) != 1:
         raise ValueError("Invalid private report template.")
-    block = f'<script id="private-network" type="application/json">{data}</script>'
+    block = f"{_PRIVATE_BLOCK}{data}</script>"
     return html.replace(marker, block, 1)
 
 
-def write_private_html(html: str, destination: Path, *, database: Path, credentials: Path | None = None) -> None:
+@contextmanager
+def _private_writer(destination: Path, database: Path, credentials: Path | None) -> Iterator[Path]:
     destination = destination.expanduser().absolute()
     if destination.suffix.lower() not in {".htm", ".html"}:
         raise ValueError("Use a dedicated .html file for the private address report.")
     _protect_outputs(database, credentials, destination, None)
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with staged_path(destination) as staged:
+    with writer_lock(destination):
+        # Never turn an existing shared report or unrelated HTML file into an IP listing.
+        if destination.exists():
+            if not destination.is_file():
+                raise ValueError("Use a regular file for the private address report.")
+            with destination.open("rb") as existing:
+                header = existing.read(65536)
+            if header and _PRIVATE_BLOCK.encode() not in header:
+                raise ValueError("Use a dedicated file for the private address report. The existing file is not private.")
+        yield destination
+
+
+def validate_live_outputs(database: Path, credentials: Path | None, private_html: Path | None) -> None:
+    """Check the report destinations before opening or pruning the event database."""
+    destination = live_json_path(database)
+    _protect_outputs(database, credentials, destination, destination)
+    if private_html is not None:
+        with _private_writer(private_html, database, credentials):
+            pass
+
+
+def write_private_html(html: str, destination: Path, *, database: Path, credentials: Path | None = None) -> None:
+    with _private_writer(destination, database, credentials) as target, staged_path(target) as staged:
         staged.write_text(html, encoding="utf-8")
 
 
@@ -132,5 +168,6 @@ def export_report(payload: dict, destination: Path, *, database: Path, as_html: 
         with staged_path(json_path) as staged:
             staged.write_text(contents, encoding="utf-8")
     else:
-        _write_html_pair(destination, html, json_path, contents)
+        with writer_lock(destination):
+            _write_html_pair(destination, html, json_path, contents)
     return destination

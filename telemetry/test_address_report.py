@@ -8,14 +8,18 @@ import re
 import sqlite3
 from datetime import date
 from ipaddress import ip_address
+from uuid import uuid4
 
 import pytest
 
 from . import __main__ as command
 from . import address_report as addresses
+from . import collector, export
 from .address_report import address_report, local_display_row
 from .collector import create_app
 from .export import live_json_path, write_private_html
+from .test_collector import batch, event
+from .test_ingestion_controls import submit
 
 TODAY = date(2026, 12, 14)
 
@@ -184,6 +188,70 @@ def test_private_export_protects_collector_and_existing_json(tmp_path):
     assert database.read_bytes() == b"untouched"
     with pytest.raises(ValueError, match="dedicated"):
         write_private_html("", live_json_path(database), database=database)
+
+
+def test_private_report_cannot_replace_public_output(tmp_path, capsys):
+    database = tmp_path / "usage.sqlite3"
+    create_app(database)
+    destination = tmp_path / "shared.html"
+    export.export_report({"events": 1}, destination, database=database, as_html=True)
+    before = destination.read_bytes()
+    with pytest.raises(SystemExit):
+        command.main(["--database", str(database), "addresses", "--html", str(destination)])
+    assert "dedicated" in capsys.readouterr().err
+    assert destination.read_bytes() == before
+    assert json.loads(destination.with_suffix(".json").read_bytes()) == {"events": 1}
+
+
+@pytest.mark.parametrize("show_addresses", [True, False])
+def test_private_file_failure_does_not_block_live_report_or_json(tmp_path, capsys, show_addresses):
+    database = tmp_path / "usage.sqlite3"
+    private = tmp_path / "private.html"
+    view = command._with_local_report(create_app(database), database, 365, None, private, show_addresses=show_addresses)
+    private.write_bytes(b"now shared")
+    live_json_path(database).unlink()
+    response = []
+    body = b"".join(view({"PATH_INFO": "/", "HTTP_HOST": "127.0.0.1", "REMOTE_ADDR": "127.0.0.1",
+                          "REQUEST_METHOD": "GET"}, lambda status, headers: response.append(status)))
+    assert response == ["200 OK"]
+    assert (b'id="private-network"' in body) == show_addresses
+    assert "could not refresh" in capsys.readouterr().err
+    assert b"100.85.1.2" not in live_json_path(database).read_bytes()
+    assert private.read_bytes() == b"now shared"
+
+
+def test_oversized_private_report_keeps_json_and_ingest_available(tmp_path, monkeypatch, capsys):
+    database = tmp_path / "usage.sqlite3"
+    private = tmp_path / "private.html"
+    monkeypatch.setattr(collector, "utc_day", lambda: TODAY)
+    monkeypatch.setattr(export, "_MAX_VIEWER_DATA", 10)
+    view = command._with_local_report(create_app(database), database, 365, None, private, show_addresses=True)
+    assert "viewer limit" in capsys.readouterr().err
+    assert not private.exists()
+    assert json.loads(live_json_path(database).read_bytes())["engagement"]
+    response = []
+    environ = {"PATH_INFO": "/", "HTTP_HOST": "127.0.0.1", "REMOTE_ADDR": "127.0.0.1", "REQUEST_METHOD": "GET"}
+    body = b"".join(view(environ, lambda status, headers: response.append(status)))
+    assert response == ["503 Service Unavailable"] and b"--json" in body
+    assert submit(view, batch(uuid4().hex, event(TODAY)))[0] == 204
+    monkeypatch.setattr(export, "_MAX_VIEWER_DATA", 5 * 1024 * 1024)
+    body = b"".join(view(environ, lambda status, headers: response.append(status)))
+    assert response[-1] == "200 OK" and body.decode() == private.read_text(encoding="utf-8")
+    assert json.loads(live_json_path(database).read_bytes())["features"][0]["invocations"] == 1
+
+
+def test_oversized_ip_table_does_not_block_aggregate_dashboard(tmp_path, monkeypatch, capsys):
+    database = tmp_path / "usage.sqlite3"
+    private = tmp_path / "private.html"
+    monkeypatch.setattr(addresses, "collector_lan", lambda: {"interface": "a" * 100000})
+    monkeypatch.setattr(export, "_MAX_VIEWER_DATA", 90000)
+    view = command._with_local_report(create_app(database), database, 365, None, private)
+    response = []
+    body = b"".join(view({"PATH_INFO": "/", "HTTP_HOST": "127.0.0.1", "REQUEST_METHOD": "GET"},
+                         lambda status, headers: response.append(status)))
+    assert "IP list exceeds" in capsys.readouterr().err
+    assert response == ["200 OK"] and b'id="private-network"' not in body
+    assert live_json_path(database).exists() and not private.exists()
 
 
 def test_address_report_does_not_create_or_backfill_missing_table(tmp_path):

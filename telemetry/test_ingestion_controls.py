@@ -167,8 +167,40 @@ def test_concurrent_workers_cannot_overspend_one_credential(tmp_path, monkeypatc
     assert counts["accepted_requests"] == 5 and counts["throttled_requests"] == 13
 
 
+def test_input_timeout_allows_retry_without_losing_events(tmp_path):
+    class TimedOut:
+        def read(self, _length):
+            raise TimeoutError()
+
+    database = tmp_path / "usage.sqlite"
+    app = create_app(database)
+    payload = batch(uuid4().hex, event(TODAY))
+    status, headers = submit(app, payload, **{"wsgi.input": TimedOut()})
+    assert status == 503 and int(headers["Retry-After"]) > 0
+    assert submit(app, payload)[0] == 204
+    counts = ingestion_status(database, today=TODAY, days=1)["totals"]
+    assert counts["error_requests"] == counts["accepted_events"] == 1
+    assert counts["rejected_requests"] == 0
+
+
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_ingestion_never_recreates_a_missing_database(tmp_path, authenticated):
+    database = tmp_path / "usage.sqlite"
+    registry = tmp_path / "ingest.json"
+    token = issue_credential(registry, "pilot") if authenticated else None
+    app = create_production_app(database, credentials=registry) if authenticated else create_app(database)
+    payload = batch(uuid4().hex, event(TODAY))
+    offline = database.rename(tmp_path / "offline.sqlite")
+    assert submit(app, payload, token=token)[0] == 503
+    assert not database.exists()
+    offline.rename(database)
+    assert submit(app, payload, token=token)[0] == 204
+    assert ingestion_status(database, today=TODAY, days=1)["totals"]["accepted_events"] == 1
+
+
 def test_ingestion_status_distinguishes_retries_rejections_and_unknown_history(tmp_path, monkeypatch):
     database = tmp_path / "usage.sqlite"
+    database.touch(mode=0o600)
     with database_connection(database) as connection:
         connection.execute("CREATE TABLE old_receiver_schema (name TEXT)")
     assert not ingestion_status(database, today=TODAY, days=1)["monitoring_available"]

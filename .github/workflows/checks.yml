@@ -86,7 +86,7 @@ jobs:
         run: uv run --no-project --python 3.11 -- python -m unittest discover -s bridge/tests -p test_bootstrap.py -v
 
   telemetry-native:
-    name: Telemetry network addresses / ${{ matrix.os }}
+    name: Telemetry service / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -105,10 +105,10 @@ jobs:
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.11"
-      - name: Verify IPv4 and IPv6 uploads, private listings, and native sender negotiation
+      - name: Test the receiver, paired senders, reports and publisher
         env:
           TRAJVIZ_OBS_CLIENT_CHECKOUT: sender
+          PYTHONUTF8: "1"
         run: >-
-          uv run --no-project --python 3.11 --with "pytest>=8" python -m pytest -q
-          telemetry/test_network_addresses.py telemetry/test_activity.py telemetry/test_address_report.py
-          telemetry/test_transport.py::test_pi_negotiated_versions_consent_and_shared_network_counts
+          uv run --no-project --python 3.11 --with "pytest>=8" --with "jsonschema>=4" python -m pytest -q
+          telemetry --ignore=telemetry/test_dashboard_usage.py

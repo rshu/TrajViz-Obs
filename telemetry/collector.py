@@ -105,8 +105,10 @@ def retention_cutoff(today: date, retention_days: int) -> str:
 @contextmanager
 def database_connection(database: Path, *, read_only: bool = False,
                         timeout: float = _DATABASE_TIMEOUT_SECONDS) -> Iterator[sqlite3.Connection]:
-    target = f"{database.resolve().as_uri()}?mode=ro" if read_only else database
-    connection = sqlite3.connect(target, uri=read_only, timeout=timeout)
+    # Only init_database may create a file, with owner-only permissions.
+    # A missing volume during ingestion must not silently create an empty DB.
+    mode = "ro" if read_only else "rw"
+    connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode={mode}", uri=True, timeout=timeout)
     connection.row_factory = sqlite3.Row
     try:
         with connection:
@@ -128,14 +130,15 @@ def report_snapshot(database: Path | sqlite3.Connection) -> Iterator[sqlite3.Con
         yield connection
 
 
-def init_database(database: Path) -> None:
-    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        descriptor = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        os.close(descriptor)
+def init_database(database: Path, *, create: bool = True) -> None:
+    if create:
+        database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
     with database_connection(database) as connection:
         deadline = monotonic() + _DATABASE_TIMEOUT_SECONDS
         while True:
@@ -214,7 +217,7 @@ def _prune(connection: sqlite3.Connection, cutoff: str) -> None:
 
 def prune(database: Path, today: date, retention_days: int) -> None:
     cutoff = retention_cutoff(today, retention_days)
-    init_database(database)
+    init_database(database, create=False)
     _prune_database(database, cutoff)
 
 
@@ -347,7 +350,8 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
                credentials: str | Path | None = None, require_auth: bool = False,
                requests_per_minute: int = DEFAULT_REQUESTS_PER_MINUTE,
                global_requests_per_minute: int = DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
-               address_key: str | None = None, store_addresses: bool | None = None) -> Callable:
+               address_key: str | None = None, store_addresses: bool | None = None,
+               prune_on_startup: bool = True) -> Callable:
     """Return a WSGI callable for loopback or an explicitly configured receiver."""
     config = registry_path(credentials, required=require_auth)
     registry = CredentialRegistry(config) if config is not None else None
@@ -361,7 +365,8 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
     digest_key = _address_key(path, address_key)
     if list_addresses and digest_key is None:
         raise ValueError(f"Storing network addresses requires {ADDRESS_KEY_ENV}.")
-    _prune_database(path, cutoff)
+    if prune_on_startup:
+        _prune_database(path, cutoff)
 
     def app(environ, start_response):
         today = utc_day()
@@ -427,9 +432,9 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
                     digest = hmac.digest(digest_key, b"TrajViz Obs upload address\0" + address, "sha256")
             _record(path, batch, today, retention_days, count_request=True,
                     address_digest=digest, listed_address=address if list_addresses else None)
-        except (ValueError, OSError, RecursionError):
+        except (ValueError, RecursionError):
             return answer("400 Bad Request", outcome="rejected")
-        except sqlite3.Error:
+        except (OSError, sqlite3.Error):
             return unavailable()
         return answer("204 No Content")
 
