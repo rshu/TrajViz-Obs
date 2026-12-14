@@ -52,8 +52,12 @@
     .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .panel { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
     #network-panel { border-top: 3px solid var(--accent); margin-bottom: 20px; }
-    #network-panel .brand { letter-spacing: .02em; }
-    #lan-ip { font-size: clamp(1.3rem, 3vw, 1.8rem); font-weight: 700; overflow-wrap: anywhere; color: var(--accent); }
+    #network-panel .section-head + .section-head { margin-top: 8px; }
+    #network-panel .subtle { margin: 0; }
+    #network-panel .field { color: var(--accent); cursor: pointer; }
+    #recorded-ips { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+    #peers code { color: var(--accent); font-size: .95rem; }
+    #peers .local-ip { color: #14634e; background: #e5f5ef; border-radius: 6px; padding: .2rem .45rem; font-weight: 650; }
     #network-pages { display: flex; align-items: center; justify-content: flex-end; gap: .7rem; margin-top: .8rem; }
     #network-pages button { padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 5px; background: white; }
     .block { margin-top: 16px; }
@@ -131,17 +135,18 @@
   <main class="frame">
     <p id="error" class="error" role="alert" hidden></p>
     <div id="dashboard" hidden>
-      <section id="network-panel" class="panel pad" aria-labelledby="network-title" hidden>
+      <section id="network-panel" class="panel pad" aria-labelledby="peer-title" hidden>
         <div class="section-head">
-          <h2 id="network-title" data-copy="lanTitle"></h2>
+          <h2 id="peer-title"></h2>
           <span class="subtle" id="network-time"></span>
         </div>
-        <div class="section-head block">
-          <code id="lan-ip"></code>
-          <strong id="lan-detail"></strong>
+        <div class="section-head">
+          <p id="network-hint" class="subtle"></p>
+          <label id="recorded-option" class="field" hidden>
+            <input type="checkbox" id="recorded-ips" aria-controls="peers">
+            <span data-copy="recordedIPs"></span>
+          </label>
         </div>
-        <p class="subtle" data-copy="lanHint"></p>
-        <h2 id="peer-title" class="block"></h2>
         <div id="peers" class="table-wrap block" role="region" aria-labelledby="peer-title" tabindex="0"></div>
         <div id="network-pages" hidden>
           <button type="button" id="peers-prev" data-copy="previousPage"></button>
@@ -230,20 +235,22 @@
 
     const COPY = {
       title: ['Plugin usage', '插件使用统计'],
-      lanTitle: ['Collector LAN IP', '采集服务器局域网 IP'],
-      privateSnapshot: ['Private snapshot', '私密快照'],
+      lanTitle: ['Current collector LAN IP', '采集服务器当前的局域网 IP'],
+      networkUpdated: ['Updated', '更新时间'],
+      recordedIPs: ['Show recorded IPs', '显示原始 IP'],
       lanHint: [
-        'This is the current server address. Local uploads use a loopback address. Only observed connections count below.',
-        '这里显示服务器当前的局域网地址。本机上传使用回环地址，下表仅统计实际记录的连接地址。',
+        'Local uploads are grouped under the collector’s current LAN IP.',
+        '本机上传按采集服务器当前的局域网 IP 合并显示。',
       ],
       peerTitle: ['Unique IP addresses · All agents · {count}', '不同 IP 地址 · 全部智能体 · {count}'],
       noPeers: ['No IP addresses recorded in this period.', '所选时段内没有记录到 IP 地址。'],
-      peerIP: ['Connection IP', '连接 IP'],
+      peerIP: ['IP address', 'IP 地址'],
       peerType: ['Type', '类型'],
       peerFirst: ['First seen (UTC)', '首次记录（UTC）'],
       peerLast: ['Last seen (UTC)', '最近记录（UTC）'],
       peerDays: ['Days observed', '记录天数'],
       ip_loopback: ['Loopback', '回环地址'],
+      ip_local: ['Local', '本机'],
       ip_linkLocal: ['Link-local', '链路本地地址'],
       ip_private: ['Private', '私有地址'],
       ip_shared: ['Shared range (CGNAT)', '共享地址段（CGNAT）'],
@@ -623,16 +630,24 @@
     const network = networkData ? JSON.parse(networkData.textContent) : null;
     const peerPageSize = 50;
     let peerOffset = 0;
+    const recordedIPs = element('recorded-ips');
     function drawNetwork() {
       if (!network) return;
-      const { collector_lan: lan, addresses, generated_at: stamp } = network;
+      const { collector_lan: lan, local_row: local, generated_at: stamp } = network;
+      const grouped = local && !recordedIPs.checked;
+      const addresses = grouped
+        ? [local, ...network.addresses.filter(row => row.type !== 'loopback' && row.ip_address !== local.ip_address)]
+        : network.addresses;
       element('network-panel').hidden = false;
-      element('network-time').textContent = t('privateSnapshot') + ' · ' + stamp.slice(0, 16).replace('T', ' ') + ' UTC';
-      element('lan-ip').textContent = lan ? lan.ip_address : t('unavailable');
-      element('lan-detail').textContent = lan ? lan.interface + ' · ' + t('ip_' + lan.type) : '';
+      element('network-time').textContent = t('networkUpdated') + ' · ' + stamp.slice(0, 16).replace('T', ' ') + ' UTC';
+      element('recorded-option').hidden = !local;
+      const detail = lan ? [lan.ip_address, lan.interface, t('ip_' + lan.type)].join(' · ') : t('unavailable');
+      element('network-hint').textContent = grouped ? t('lanHint') : t('lanTitle') + ' · ' + detail;
       element('peer-title').textContent = t('peerTitle', { count: valueLabel(addresses.length) });
       const rows = addresses.slice(peerOffset, peerOffset + peerPageSize).map(row => [
-        node('code', row.ip_address), t('ip_' + row.type), row.first_seen, row.last_seen, valueLabel(row.observed_days),
+        node('code', row.ip_address),
+        row === local ? node('span', t('ip_local') + ' · ' + lan.interface, 'local-ip') : t('ip_' + row.type),
+        row.first_seen, row.last_seen, valueLabel(row.observed_days),
       ]);
       element('peers').replaceChildren(rows.length
         ? table(labels(['peerIP', 'peerType', 'peerFirst', 'peerLast', 'peerDays']), rows, { rowHeader: true, numeric: [4] })
@@ -642,6 +657,7 @@
       element('peers-prev').disabled = peerOffset === 0;
       element('peers-next').disabled = peerOffset + rows.length >= addresses.length;
     }
+    recordedIPs.addEventListener('change', () => { peerOffset = 0; drawNetwork(); });
     element('peers-prev').addEventListener('click', () => { peerOffset -= peerPageSize; drawNetwork(); });
     element('peers-next').addEventListener('click', () => { peerOffset += peerPageSize; drawNetwork(); });
 

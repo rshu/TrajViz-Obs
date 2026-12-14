@@ -45,6 +45,26 @@ def address_report(database: Path | sqlite3.Connection, *, today: date, days: in
             "collector_lan": collector_lan()}
 
 
+def local_display_row(connection: sqlite3.Connection, network: dict) -> dict | None:
+    """Combine loopback peers and an exact LAN match for the HTML view only."""
+    lan = network["collector_lan"]
+    if not lan or not any(row["type"] == "loopback" for row in network["addresses"]):
+        return None
+    # The same day can appear under both loopback families and the LAN address.
+    # Match 127/8 only for four-byte addresses. Mapped IPv4 is normalized at ingest.
+    first, last, days = connection.execute(
+        """
+        SELECT min(day), max(day), count(DISTINCT day)
+        FROM observed_network_addresses
+        WHERE day BETWEEN ? AND ?
+          AND (address IN (?, ?) OR (length(address) = 4 AND substr(address, 1, 1) = x'7F'))
+        """,
+        (network["period_start"], network["as_of"], ip_address(lan["ip_address"]).packed, ip_address("::1").packed),
+    ).fetchone()
+    return {"ip_address": lan["ip_address"], "type": "local", "first_seen": first, "last_seen": last,
+            "observed_days": days}
+
+
 def format_address_report(payload: dict) -> str:
     rows = payload["addresses"]
     start, end = payload["period_start"], payload["as_of"]

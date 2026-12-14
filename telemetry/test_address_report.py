@@ -13,9 +13,9 @@ import pytest
 
 from . import __main__ as command
 from . import address_report as addresses
-from .address_report import address_report
+from .address_report import address_report, local_display_row
 from .collector import create_app
-from .export import export_private_html, live_json_path
+from .export import live_json_path, write_private_html
 
 TODAY = date(2026, 12, 14)
 
@@ -107,23 +107,83 @@ def test_private_file_stays_out_of_live_report_and_exports(tmp_path, monkeypatch
     assert network["total_addresses"] == 1
     assert network["addresses"][0]["ip_address"] == "127.0.0.1"
     assert network["addresses"][0]["type"] == "loopback"
+    assert network["local_row"] == {"ip_address": "100.85.1.2", "type": "local",
+                                    "first_seen": TODAY.isoformat(), "last_seen": TODAY.isoformat(), "observed_days": 1}
     if os.name != "nt":
         assert private.stat().st_mode & 0o777 == 0o600
     for raw in (b"100.85.1.2", b"127.0.0.1", b'Ethernet', b'id="private-network"'):
         assert raw not in body and raw not in live_json_path(database).read_bytes()
     monkeypatch.setattr(addresses, "collector_lan", lambda: None)
     assert command.main(["--database", str(database), "addresses", "--html", str(private)]) == 0
-    assert '"collector_lan":null' in private.read_text(encoding="utf-8")
+    offline = private.read_text(encoding="utf-8")
+    assert '"collector_lan":null' in offline and '"local_row":null' in offline
+
+
+def test_display_groups_local_addresses_by_distinct_utc_day_only(address_database):
+    events = [
+        ("2026-12-11", "127.0.0.1"), ("2026-12-12", "127.0.0.1"), ("2026-12-12", "::1"),
+        ("2026-12-12", "100.85.1.2"), ("2026-12-13", "127.0.0.7"), ("2026-12-14", "100.85.1.2"),
+    ]
+    with sqlite3.connect(address_database) as connection:
+        connection.row_factory = sqlite3.Row
+        assert local_display_row(connection, address_report(connection, today=TODAY, days=3)) is None
+        connection.executemany("INSERT INTO observed_network_addresses VALUES (?, ?)",
+                               [(day, ip_address(ip).packed) for day, ip in events])
+        raw = address_report(connection, today=TODAY, days=3)
+        assert local_display_row(connection, raw) == {
+            "ip_address": "100.85.1.2", "type": "local", "first_seen": "2026-12-12",
+            "last_seen": "2026-12-14", "observed_days": 3,
+        }
+        assert raw["total_addresses"] == 8
+        assert raw == address_report(connection, today=TODAY, days=3)
+
+
+def test_live_addresses_require_opt_in_and_a_direct_loopback_request(tmp_path):
+    database = tmp_path / "usage.sqlite3"
+    app = create_app(database, address_key="12" * 32, store_addresses=True)
+    default = command._with_local_report(app, database, 365, None)
+    live = command._with_local_report(app, database, 365, None, show_addresses=True)
+
+    def get(view, **overrides):
+        environ = {"PATH_INFO": "/", "HTTP_HOST": "127.0.0.1:8765", "REQUEST_METHOD": "GET",
+                   "REMOTE_ADDR": "127.0.0.1", **overrides}
+        response = []
+        body = b"".join(view(environ, lambda status, headers: response.append((status, dict(headers)))))
+        (status, headers), = response
+        assert headers["Cache-Control"] == "no-store"
+        return status, body
+
+    status, initial = get(live)
+    assert status == "200 OK" and b'id="private-network"' in initial
+    assert b"100.85.1.2" in initial and b"192.0.2.10" not in initial
+    with sqlite3.connect(database) as connection:
+        connection.execute("INSERT INTO observed_network_addresses VALUES (?, ?)",
+                           (TODAY.isoformat(), ip_address("192.0.2.10").packed))
+    status, refreshed = get(live)
+    assert status == "200 OK" and b"192.0.2.10" in refreshed
+    assert b"Ethernet </script>" not in refreshed
+    assert json.loads(live_json_path(database).read_bytes()) == command.report(database, today=TODAY)
+
+    status, shared = get(default)
+    assert status == "200 OK"
+    for overrides in ({"REMOTE_ADDR": "192.0.2.8"}, {"HTTP_HOST": "example.invalid"}, {"REMOTE_ADDR": ""},
+                      {"HTTP_X_FORWARDED_HOST": "example.invalid"}, {"HTTP_X_REAL_IP": "192.0.2.8"},
+                      {"HTTP_FORWARDED": "for=192.0.2.8"}, {"HTTP_X_FORWARDED_FOR": "192.0.2.8"}):
+        status, body = get(live, **overrides)
+        assert status == "403 Forbidden"
+        assert b'id="private-network"' not in body
+    for raw in (b"100.85.1.2", b"192.0.2.10", b'id="private-network"'):
+        assert raw not in shared and raw not in live_json_path(database).read_bytes()
 
 
 def test_private_export_protects_collector_and_existing_json(tmp_path):
     database = tmp_path / "database.html"
     database.write_bytes(b"untouched")
     with pytest.raises(ValueError, match="replace"):
-        export_private_html({}, {}, database, database=database)
+        write_private_html("", database, database=database)
     assert database.read_bytes() == b"untouched"
     with pytest.raises(ValueError, match="dedicated"):
-        export_private_html({}, {}, live_json_path(database), database=database)
+        write_private_html("", live_json_path(database), database=database)
 
 
 def test_address_report_does_not_create_or_backfill_missing_table(tmp_path):

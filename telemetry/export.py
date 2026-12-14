@@ -98,13 +98,8 @@ def _protect_outputs(database: Path, credentials: Path | None, destination: Path
             raise IsADirectoryError(f"Report output is a directory: {path}")
 
 
-def export_private_html(payload: dict, network: dict, destination: Path, *, database: Path,
-                        credentials: Path | None = None) -> Path:
-    """Write one operator-only snapshot. Never append network data to the shared JSON."""
-    destination = destination.expanduser().absolute()
-    if destination.suffix.lower() not in {".htm", ".html"}:
-        raise ValueError("Use a dedicated .html file for the private address report.")
-    _protect_outputs(database, credentials, destination, None)
+def render_private_html(payload: dict, network: dict) -> str:
+    """Keep the extra data separate from the portable usage report."""
     private = {**network, "generated_at": datetime.now(UTC).isoformat(timespec="seconds")}
     data = report_json(private, compact=True).replace("<", r"\u003c")
     marker = "<!-- private-network -->"
@@ -112,10 +107,17 @@ def export_private_html(payload: dict, network: dict, destination: Path, *, data
     if html.count(marker) != 1:
         raise ValueError("Invalid private report template.")
     block = f'<script id="private-network" type="application/json">{data}</script>'
+    return html.replace(marker, block, 1)
+
+
+def write_private_html(html: str, destination: Path, *, database: Path, credentials: Path | None = None) -> None:
+    destination = destination.expanduser().absolute()
+    if destination.suffix.lower() not in {".htm", ".html"}:
+        raise ValueError("Use a dedicated .html file for the private address report.")
+    _protect_outputs(database, credentials, destination, None)
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with staged_path(destination) as staged:
-        staged.write_text(html.replace(marker, block, 1), encoding="utf-8")
-    return destination
+        staged.write_text(html, encoding="utf-8")
 
 
 def export_report(payload: dict, destination: Path, *, database: Path, as_html: bool,

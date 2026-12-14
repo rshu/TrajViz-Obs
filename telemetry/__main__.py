@@ -14,7 +14,7 @@ from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.types import WSGIApplication
 
-from .address_report import address_report, format_address_report
+from .address_report import address_report, format_address_report, local_display_row
 from .collector import (
     DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
     DEFAULT_REQUESTS_PER_MINUTE,
@@ -28,11 +28,12 @@ from .collector import (
 )
 from .credentials import issue_credential, list_credentials, revoke_credential
 from .export import (
-    export_private_html,
     export_report,
     live_json_path,
     render_html,
+    render_private_html,
     report_json,
+    write_private_html,
 )
 from .publish import publish_reports
 from .report import report
@@ -57,30 +58,39 @@ class _QuietHandler(WSGIRequestHandler):
             pass
 
 
-def _private_snapshot(database: Path, destination: Path, *, today: date, retention_days: int, days: int = 30,
-                      as_of: date | None = None, credentials: Path | None = None) -> dict:
+def _private_snapshot(database: Path, *, today: date, retention_days: int, days: int = 30,
+                      as_of: date | None = None) -> tuple[dict, str]:
     with report_snapshot(database) as connection:
         snapshot = report(connection, today=as_of or today, days=days, retention_days=retention_days, retained_on=today)
         network = address_report(connection, today=today, days=days, retention_days=retention_days, as_of=as_of)
-    export_private_html(snapshot, network, destination, database=database, credentials=credentials)
-    return snapshot
+        network["local_row"] = local_display_row(connection, network)
+    return snapshot, render_private_html(snapshot, network)
+
+
+def _direct_loopback(environ: dict) -> bool:
+    return (environ.get("REMOTE_ADDR") in {"127.0.0.1", "::1"}
+            and "HTTP_FORWARDED" not in environ and "HTTP_X_REAL_IP" not in environ
+            and not any(key.startswith("HTTP_X_FORWARDED_") for key in environ))
 
 
 def _with_local_report(ingest: WSGIApplication, database: Path, retention_days: int,
-                       credentials: Path | None, private_html: Path | None = None) -> WSGIApplication:
+                       credentials: Path | None, private_html: Path | None = None, *,
+                       show_addresses: bool = False) -> WSGIApplication:
     destination = live_json_path(database)
     report_lock = Lock()
 
     def refresh(*, as_html: bool) -> bytes:
         with report_lock:
-            if private_html is None:
-                snapshot = report(database, today=utc_day(), retention_days=retention_days)
+            if private_html is not None or (as_html and show_addresses):
+                snapshot, private_page = _private_snapshot(database, today=utc_day(), retention_days=retention_days)
+                if private_html is not None:
+                    write_private_html(private_page, private_html, database=database, credentials=credentials)
             else:
-                snapshot = _private_snapshot(database, private_html, today=utc_day(), retention_days=retention_days,
-                                             credentials=credentials)
-            body = render_html(snapshot).encode("utf-8") if as_html else b""
+                snapshot = report(database, today=utc_day(), retention_days=retention_days)
             export_report(snapshot, destination, database=database, as_html=False, credentials=credentials)
-            return body
+            if not as_html:
+                return b""
+            return (private_page if show_addresses else render_html(snapshot)).encode("utf-8")
 
     refresh(as_html=False)
 
@@ -92,7 +102,9 @@ def _with_local_report(ingest: WSGIApplication, database: Path, retention_days: 
         method = environ["REQUEST_METHOD"]
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY")]
         content_type = "text/plain; charset=utf-8"
-        if not _LOCAL_HOST.fullmatch(environ.get("HTTP_HOST", "")):
+        if show_addresses:
+            headers.append(("Cross-Origin-Resource-Policy", "same-origin"))
+        if not _LOCAL_HOST.fullmatch(environ.get("HTTP_HOST", "")) or (show_addresses and not _direct_loopback(environ)):
             status, body = "403 Forbidden", b"Use a loopback address to view the usage report.\n"
         elif method not in {"GET", "HEAD"}:
             status, body = "405 Method Not Allowed", b"Use GET or HEAD to view the usage report.\n"
@@ -149,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run the local event receiver and browser report on loopback.")
     serve.add_argument("--port", type=_port, default=8765)
+    serve.add_argument("--show-addresses", action="store_true",
+                       help="Show the private IP table to anyone with direct access to the loopback dashboard.")
     serve.add_argument("--private-html", type=Path, metavar="PATH",
                        help="Refresh a separate local HTML file with LAN and peer addresses when viewing the report.")
     serve.add_argument("--credentials", type=Path, help="Path to the collector's credential registry.")
@@ -204,8 +218,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.write(report_json(payload))
         elif args.command == "addresses" and args.html:
-            _private_snapshot(database, args.html, today=today, retention_days=args.retention_days,
-                              days=args.days, as_of=args.as_of)
+            _, html = _private_snapshot(database, today=today, retention_days=args.retention_days,
+                                        days=args.days, as_of=args.as_of)
+            write_private_html(html, args.html, database=database)
             print(args.html.expanduser().absolute())
         elif args.command == "addresses":
             payload = address_report(database, today=today, days=args.days, retention_days=args.retention_days,
@@ -230,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
             ingest = create_app(database, retention_days=args.retention_days, credentials=args.credentials,
                                 require_auth=args.require_auth, requests_per_minute=args.requests_per_minute,
                                 global_requests_per_minute=args.global_requests_per_minute)
-            app = _with_local_report(ingest, database, args.retention_days, args.credentials, args.private_html)
+            app = _with_local_report(ingest, database, args.retention_days, args.credentials, args.private_html,
+                                     show_addresses=args.show_addresses)
             with make_server("127.0.0.1", args.port, app, server_class=_LocalServer, handler_class=_QuietHandler) as server:
                 address = f"http://127.0.0.1:{server.server_port}"
                 print(f"{address}{EVENTS_PATH}", f"{address}/", f"JSON report: {live_json_path(database)}",
