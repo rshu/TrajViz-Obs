@@ -58,6 +58,7 @@ application = create_production_app("/var/lib/trajviz-obs/usage.sqlite3")
 | `--database PATH` | Required before the subcommand, except for `credentials`. Use the same SQLite file for collection, reporting, and maintenance. Pass the path as `database` to the WSGI factory. |
 | `--retention-days DAYS` | Defaults to 365 days (one year), accepts 32–365. Place before the subcommand and use the same value throughout, including the WSGI factory’s `retention_days`. |
 | `serve --port PORT` | The local service binds to `127.0.0.1:8765` by default. Use `0` to pick a free port. Startup prints the upload endpoint, browser report URL, and local JSON path. |
+| `serve --private-html PATH` | Write a separate local file with the collector's LAN IP and recorded connection IPs at startup and whenever the loopback report is refreshed. The server never serves this file. |
 | `TRAJVIZ_OBS_ADDRESS_KEY` | Enables network address measurement. Supply 32 random bytes as 64 hexadecimal digits in the collector environment, or pass the same value as `address_key=` to the WSGI factory. Keep the key out of reports, logs, and backups of the database. |
 | `TRAJVIZ_OBS_STORE_ADDRESSES` | Defaults to `0`. Set to `1` in the collector environment, or pass `store_addresses=True` to the WSGI factory, to retain IPs for the private `addresses` command. Requires the address key. |
 | `serve --credentials PATH` and `--require-auth` | The absolute path overrides `TRAJVIZ_OBS_INGEST_CREDENTIALS`. A configured registry authenticates uploads to `/v1/events`. `--require-auth` makes startup fail if no registry is configured. The browser report is available to local users. |
@@ -113,15 +114,22 @@ The **IP counts** section shows distinct IPs and counts each pair of an IP and a
 
 Events include a UTC day, adapter, surface, allowlisted feature, outcome, latency bucket, plugin version, host version when available, and random installation and event IDs. Prompts, transcripts, paths, command arguments, account identifiers, and result text stay on the host. The collector stores a keyed digest for each measured address within the configured retention period. The browser report, published HTML and JSON, and built-in request logs omit both IPs and digests. The offline HTML sends no usage events.
 
-### List observed IPs
+### Private IP report
 
 Set `TRAJVIZ_OBS_STORE_ADDRESSES=1` and `TRAJVIZ_OBS_ADDRESS_KEY` in the collector's launch environment, then restart it. After a new eligible event arrives, run this on the collector host:
 
 ```sh
 python -m telemetry --database "$usage_db" addresses --days 30
+python -m telemetry --database "$usage_db" addresses --html "$HOME/.local/state/trajviz-obs/private.html"
 ```
 
-The private list shows one row per IP with its first and last UTC dates in the selected window and the number of days it was observed. Use `--as-of YYYY-MM-DD` to end the window on a specific UTC date, or `--json` for private structured output. Only newly accepted same-day schema 2 events add rows. A sender's first upload may use schema 1 while it learns what the collector supports. Earlier keyed digests cannot provide IPs. Keep the database, backups, and any saved command output in locations restricted to the collector account and authorized operators. On Windows, use filesystem ACLs. Set storage to `0` and restart to stop adding rows. Existing rows expire under the collector's retention setting.
+**Collector LAN IP** shows the current address of the machine generating the file, even for a historical report. Run the command on the collector host. Windows, Linux, and macOS use local interface and route information without contacting an IP lookup service. Detection accepts private IPv4, shared address space and unique local IPv6. On a machine with several networks, the selected interface appears next to the IP. If no suitable address is available, the report shows **Unavailable**.
+
+**Unique IP addresses** lists the connections actually observed across all agents, including local uploads from `127.0.0.1` or `::1`. The collector's LAN IP never replaces a connection IP or adds to the count. Each row shows the address type, first and last UTC dates, and number of days observed. Only new same-day schema 2 events add rows. Earlier keyed digests cannot be converted back into IPs.
+
+Use `--as-of YYYY-MM-DD` for a historical window or `--json` for private structured output. The private HTML includes the usage report and requires its 30-day lookback to fit within retention. To keep a local copy updated, add `--private-html PATH` to your existing `serve` command, then reload the loopback report and reopen the file.
+
+Keep private output separate from published files. Restrict the directory to authorized operators using filesystem permissions or Windows ACLs. Set storage to `0` and restart to stop recording new IPs. Stored rows expire under the database retention setting. Delete saved snapshots separately.
 
 ## Downloads and installs
 

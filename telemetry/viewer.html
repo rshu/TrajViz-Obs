@@ -51,6 +51,11 @@
     .pair { display: grid; gap: 14px; }
     .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .panel { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    #network-panel { border-top: 3px solid var(--accent); margin-bottom: 20px; }
+    #network-panel .brand { letter-spacing: .02em; }
+    #lan-ip { font-size: clamp(1.3rem, 3vw, 1.8rem); font-weight: 700; overflow-wrap: anywhere; color: var(--accent); }
+    #network-pages { display: flex; align-items: center; justify-content: flex-end; gap: .7rem; margin-top: .8rem; }
+    #network-pages button { padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 5px; background: white; }
     .block { margin-top: 16px; }
     .pad { padding: 15px 17px; }
     .total { display: block; margin-top: .55rem; color: var(--accent); font-size: 2rem; line-height: 1.1; font-weight: 750; }
@@ -126,6 +131,24 @@
   <main class="frame">
     <p id="error" class="error" role="alert" hidden></p>
     <div id="dashboard" hidden>
+      <section id="network-panel" class="panel pad" aria-labelledby="network-title" hidden>
+        <div class="section-head">
+          <h2 id="network-title" data-copy="lanTitle"></h2>
+          <span class="subtle" id="network-time"></span>
+        </div>
+        <div class="section-head block">
+          <code id="lan-ip"></code>
+          <strong id="lan-detail"></strong>
+        </div>
+        <p class="subtle" data-copy="lanHint"></p>
+        <h2 id="peer-title" class="block"></h2>
+        <div id="peers" class="table-wrap block" role="region" aria-labelledby="peer-title" tabindex="0"></div>
+        <div id="network-pages" hidden>
+          <button type="button" id="peers-prev" data-copy="previousPage"></button>
+          <span id="peer-range" class="subtle" role="status"></span>
+          <button type="button" id="peers-next" data-copy="nextPage"></button>
+        </div>
+      </section>
       <div class="toolbar">
         <label class="field"><span data-copy="adapter">Coding agent</span> <select id="adapter-filter"><option value="all" data-copy="allAdapters">All agents</option></select></label>
       </div>
@@ -200,12 +223,34 @@
       </details>
     </div>
   </main>
+  <!-- private-network -->
   <script id="embedded-report" type="application/json">__TRAJVIZ_EMBEDDED_REPORT__</script>
   <script>
     'use strict';
 
     const COPY = {
       title: ['Plugin usage', '插件使用统计'],
+      lanTitle: ['Collector LAN IP', '采集服务器局域网 IP'],
+      privateSnapshot: ['Private snapshot', '私密快照'],
+      lanHint: [
+        'This is the current server address. Local uploads use a loopback address. Only observed connections count below.',
+        '这里显示服务器当前的局域网地址。本机上传使用回环地址，下表仅统计实际记录的连接地址。',
+      ],
+      peerTitle: ['Unique IP addresses · All agents · {count}', '不同 IP 地址 · 全部智能体 · {count}'],
+      noPeers: ['No IP addresses recorded in this period.', '所选时段内没有记录到 IP 地址。'],
+      peerIP: ['Connection IP', '连接 IP'],
+      peerType: ['Type', '类型'],
+      peerFirst: ['First seen (UTC)', '首次记录（UTC）'],
+      peerLast: ['Last seen (UTC)', '最近记录（UTC）'],
+      peerDays: ['Days observed', '记录天数'],
+      ip_loopback: ['Loopback', '回环地址'],
+      ip_linkLocal: ['Link-local', '链路本地地址'],
+      ip_private: ['Private', '私有地址'],
+      ip_shared: ['Shared range (CGNAT)', '共享地址段（CGNAT）'],
+      ip_public: ['Public', '公网地址'],
+      ip_other: ['Other', '其他'],
+      previousPage: ['Previous', '上一页'],
+      nextPage: ['Next', '下一页'],
       language: ['Report language', '报告语言'],
       adapter: ['Coding agent', '编程智能体'],
       allAdapters: ['All agents', '全部智能体'],
@@ -574,6 +619,32 @@
       return result;
     }
 
+    const networkData = element('private-network');
+    const network = networkData ? JSON.parse(networkData.textContent) : null;
+    const peerPageSize = 50;
+    let peerOffset = 0;
+    function drawNetwork() {
+      if (!network) return;
+      const { collector_lan: lan, addresses, generated_at: stamp } = network;
+      element('network-panel').hidden = false;
+      element('network-time').textContent = t('privateSnapshot') + ' · ' + stamp.slice(0, 16).replace('T', ' ') + ' UTC';
+      element('lan-ip').textContent = lan ? lan.ip_address : t('unavailable');
+      element('lan-detail').textContent = lan ? lan.interface + ' · ' + t('ip_' + lan.type) : '';
+      element('peer-title').textContent = t('peerTitle', { count: valueLabel(addresses.length) });
+      const rows = addresses.slice(peerOffset, peerOffset + peerPageSize).map(row => [
+        node('code', row.ip_address), t('ip_' + row.type), row.first_seen, row.last_seen, valueLabel(row.observed_days),
+      ]);
+      element('peers').replaceChildren(rows.length
+        ? table(labels(['peerIP', 'peerType', 'peerFirst', 'peerLast', 'peerDays']), rows, { rowHeader: true, numeric: [4] })
+        : node('p', t('noPeers'), 'subtle'));
+      element('network-pages').hidden = addresses.length <= peerPageSize;
+      element('peer-range').textContent = valueLabel(peerOffset + 1) + '–' + valueLabel(peerOffset + rows.length);
+      element('peers-prev').disabled = peerOffset === 0;
+      element('peers-next').disabled = peerOffset + rows.length >= addresses.length;
+    }
+    element('peers-prev').addEventListener('click', () => { peerOffset -= peerPageSize; drawNetwork(); });
+    element('peers-next').addEventListener('click', () => { peerOffset += peerPageSize; drawNetwork(); });
+
     function drawChart(target, title, metric, rows, dates, { address = false } = {}) {
       heading(target, title);
       const legend = node('div', undefined, 'legend');
@@ -891,6 +962,7 @@
       axisNumber = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
       shortDate = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', month: 'short', day: 'numeric' });
       date = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
+      drawNetwork();
       if (currentReport) {
         render(currentReport);
         updateReportMeta();

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import socket
+import subprocess
+import sys
 from contextlib import closing
 from ipaddress import ip_address
 from threading import Thread
@@ -15,7 +18,7 @@ import pytest
 
 from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA
 
-from . import collector
+from . import collector, network
 from .__main__ import _QuietHandler
 from .collector import EVENTS_PATH, create_app, database_connection
 from .credentials import REGISTRY_ENV
@@ -26,6 +29,86 @@ from .test_ingestion_controls import TODAY
 
 class _IPv6Server(WSGIServer):
     address_family = socket.AF_INET6
+
+
+@pytest.mark.parametrize(("address", "kind"), [
+    ("127.0.0.1", "loopback"), ("::1", "loopback"), ("169.254.1.2", "linkLocal"),
+    ("fe80::1", "linkLocal"), ("10.1.2.3", "private"), ("172.31.255.1", "private"),
+    ("192.168.1.3", "private"), ("fd42::1", "private"), ("100.64.0.0", "shared"),
+    ("100.127.255.255", "shared"), ("100.128.0.1", "public"), ("192.0.2.1", "other"),
+])
+def test_network_type(address, kind):
+    assert network.address_type(address) == kind
+
+
+def test_macos_ignores_vpn_and_disconnected_routes(monkeypatch):
+    def output(*args):
+        if args[0] == "/usr/sbin/netstat":
+            return "default 10.0.0.1 UGSc utun5\ndefault link#8 UGSc en2\ndefault 100.70.1.1 UGSc en0"
+        assert args[0] == "/sbin/ifconfig"
+        return {"en2": "inet 10.0.0.7\nstatus: inactive", "en0": "    inet 100.70.1.10 netmask 0xffff0000"}[args[1]]
+
+    monkeypatch.setattr(network, "_output", output)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert network.collector_lan() == {"interface": "en0", "ip_address": "100.70.1.10", "type": "shared"}
+
+
+def test_windows_adapter_names_and_unusable_sources(monkeypatch):
+    def output(*args):
+        assert "-NoProfile" in args and "-NonInteractive" in args
+        return "bad LAN\r\n127.0.0.1 Local\r\n169.254.1.2 Adapter\r\n198.51.100.1 Test\r\nfd11::1 以太网 2\r\n"
+
+    monkeypatch.setattr(network, "_output", output)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert network.collector_lan() == {"interface": "以太网 2", "ip_address": "fd11::1", "type": "private"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux interface ioctl")
+def test_linux_uses_lowest_metric_up_lan_default(monkeypatch):
+    import fcntl
+    from pathlib import Path
+
+    routes = """Iface Destination Gateway Flags RefCnt Use Metric Mask
+tun0 00000000 00000000 0001 0 0 1 00000000
+eth3 0001A8C0 00000000 0001 0 0 0 00FFFFFF
+eth2 00000000 00000000 0000 0 0 5 00000000
+eth0 00000000 00000000 0003 0 0 200 00000000
+eth1 00000000 00000000 0003 0 0 10 00000000
+"""
+
+    def ioctl(sock, code, data):
+        assert data.startswith(b"eth1\0") and code == 0x8915
+        return bytes(20) + socket.inet_aton("172.25.2.3")
+
+    monkeypatch.setattr(Path, "read_text", lambda path: routes)
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    assert network.collector_lan() == {"interface": "eth1", "ip_address": "172.25.2.3", "type": "private"}
+    routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth1 000119AC 00000000 0001 0 0 0 00FFFFFF"
+    assert network.collector_lan()["interface"] == "eth1"
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError(), subprocess.TimeoutExpired("query", 5), PermissionError()])
+def test_unavailable_interfaces_do_not_break_reports(monkeypatch, error):
+    def unavailable():
+        raise error
+
+    monkeypatch.setattr(network, "_windows_addresses", unavailable)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert network.collector_lan() is None
+
+
+def test_native_collector_address_is_locally_assigned():
+    lan = network.collector_lan()
+    if lan is None:
+        # Hosted CI runners have a LAN. A developer may also run the tests offline.
+        assert not os.environ.get("GITHUB_ACTIONS")
+        return
+    assert lan["interface"] and lan["type"] in {"private", "shared"}
+    address = ip_address(lan["ip_address"])
+    family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+    with socket.socket(family, socket.SOCK_DGRAM) as local:
+        local.bind((str(address), 0))
+        assert local.getsockname()[0] == str(address)
 
 
 @pytest.mark.parametrize(("host", "server_class"), [

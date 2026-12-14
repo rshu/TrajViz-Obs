@@ -1,0 +1,135 @@
+"""Identify the collector's LAN interface without DNS or an external IP service."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import sys
+from collections.abc import Iterator
+from ipaddress import ip_address, ip_network
+from pathlib import Path
+
+_PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+_SHARED = ip_network("100.64.0.0/10")
+
+
+def address_type(value: str) -> str:
+    address = ip_address(value)
+    if address.is_loopback:
+        return "loopback"
+    if address.is_link_local:
+        return "linkLocal"
+    if address in _SHARED:
+        return "shared"
+    if any(address in network for network in _PRIVATE):
+        return "private"
+    return "public" if address.is_global else "other"
+
+
+def _output(*command: str) -> str:
+    return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          check=True, timeout=5, encoding="utf-8", errors="replace").stdout
+
+
+def _mac_addresses() -> Iterator[tuple[str, str]]:
+    # A VPN may route even a documentation-only destination through utun.
+    # Look up the LAN default routes directly, ignoring tunnel interfaces.
+    routes = _output("/usr/sbin/netstat", "-rn")
+    priority = {}
+    for line in routes.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or "U" not in fields[2] or not re.fullmatch(r"(?:en|vlan|bond)\d+", fields[3]):
+            continue
+        name = fields[3]
+        rank = 0 if fields[0] == "default" else 1
+        priority[name] = min(rank, priority.get(name, rank))
+    for name in sorted(priority, key=priority.get):
+        try:
+            config = _output("/sbin/ifconfig", name)
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if "status: inactive" in config:
+            continue
+        for family in ("inet", "inet6"):
+            for value in re.findall(rf"^\s*{family}\s+(\S+)", config, re.MULTILINE):
+                yield name, value
+
+
+def _linux_addresses() -> Iterator[tuple[str, str]]:
+    import fcntl
+
+    # /proc also works in slim containers without iproute2.
+    routes = {}
+    for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 8 or not int(fields[3], 16) & 1:
+            continue
+        name = fields[0]
+        if re.match(r"^(lo$|tun|tap|wg|tailscale|docker|veth|virbr|br-)", name):
+            continue
+        default = fields[1] == fields[7] == "00000000"
+        if not default and fields[2] != "00000000":
+            continue
+        rank = (not default, int(fields[6]))
+        routes[name] = min(rank, routes.get(name, rank))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for name in sorted(routes, key=routes.get):
+            try:
+                # Linux SIOCGIFADDR returns sockaddr_in after the 16-byte interface name.
+                result = fcntl.ioctl(sock, 0x8915, os.fsencode(name).ljust(256, b"\0"))
+            except OSError:
+                continue
+            yield name, socket.inet_ntoa(result[20:24])
+    for line in Path("/proc/net/if_inet6").read_text().splitlines():
+        value, _, _, _, flags, name = line.split()
+        if not int(flags, 16) & 0x68 and not re.match(r"^(lo$|tun|tap|wg|tailscale|docker|veth|virbr|br-)", name):
+            yield name, str(ip_address(bytes.fromhex(value)))
+
+
+_WINDOWS_ADDRESSES = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$configs = Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' }
+foreach ($family in 'IPv4','IPv6') {
+    $configs | Sort-Object {
+            $route = $_."${family}DefaultGateway"
+            if ($route) { $_."Net${family}Interface".InterfaceMetric + $route[0].RouteMetric }
+            else { [int]::MaxValue }
+        } |
+        ForEach-Object {
+            $name = $_.InterfaceAlias
+            $_."${family}Address" | Where-Object { $_.AddressState -eq 'Preferred' -and !$_.SkipAsSource } |
+                ForEach-Object { "$($_.IPAddress) $name" }
+        }
+}
+"""
+
+
+def _windows_addresses() -> Iterator[tuple[str, str]]:
+    shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = _output(str(shell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_ADDRESSES)
+    for line in result.splitlines():
+        value, _, name = line.partition(" ")
+        if name:
+            yield name, value
+
+
+def collector_lan() -> dict[str, str] | None:
+    """Return the current local interface, never a substitute for a remote peer."""
+    source = {"darwin": _mac_addresses, "win32": _windows_addresses, "linux": _linux_addresses}.get(sys.platform)
+    if source is None:
+        return None
+    try:
+        for name, raw in source():
+            try:
+                value = str(ip_address(raw.partition("%")[0]))
+            except ValueError:
+                continue
+            kind = address_type(value)
+            if kind in ("private", "shared"):
+                return {"ip_address": value, "interface": name, "type": kind}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None

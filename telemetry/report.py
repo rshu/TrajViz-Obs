@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
 
 from bridge.telemetry_protocol import ADAPTERS, DURATION_BUCKETS, valid_agent_version
 
-from .collector import DEFAULT_RETENTION_DAYS, database_connection, retention_cutoff
+from .collector import DEFAULT_RETENTION_DAYS, report_snapshot, retention_cutoff
 
 REPORT_FORMAT = "trajviz-obs-usage-report"
 REPORT_SCHEMA_VERSION = 4
@@ -328,7 +329,7 @@ def _retention(connection, cutoff: str, end: str) -> list[dict]:
     return results
 
 
-def report(database: Path, *, today: date, days: int = 30, retention_days: int = DEFAULT_RETENTION_DAYS,
+def report(database: Path | sqlite3.Connection, *, today: date, days: int = 30, retention_days: int = DEFAULT_RETENTION_DAYS,
            retained_on: date | None = None) -> dict:
     """Return rolling UTC adoption, engagement, outcomes, and exact-day return rates."""
     retained_on = retained_on if retained_on is not None else today
@@ -341,8 +342,7 @@ def report(database: Path, *, today: date, days: int = 30, retention_days: int =
     period = (start, today.isoformat())
     weekly_start = (today - timedelta(days=6)).isoformat()
     monthly_start = (today - timedelta(days=29)).isoformat()
-    with database_connection(database, read_only=True) as connection:
-        connection.execute("BEGIN")
+    with report_snapshot(database) as connection:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(events)")}
         agent_version_sql = _agent_version_sql(connection, columns)
         surfaces = connection.execute(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copy2
 from tempfile import TemporaryDirectory
@@ -73,29 +74,55 @@ def _write_html_pair(destination: Path, html: str, json_path: Path, contents: st
             raise
 
 
-def export_report(payload: dict, destination: Path, *, database: Path, as_html: bool,
-                  credentials: Path | None = None) -> Path:
-    destination = destination.expanduser().absolute()
+def _protect_outputs(database: Path, credentials: Path | None, destination: Path, json_path: Path | None) -> None:
     database = database.resolve()
     sidecars = [database.with_name(database.name + suffix) for suffix in ("-wal", "-shm", "-journal")]
     protected = [database, *sidecars, _VIEWER, _VIEWER.with_name("report.schema.json")]
     if (registry := registry_path(credentials, required=False)) is not None:
         protected.append(registry)
-    json_path = _html_json_path(destination) if as_html else destination
     try:
-        if as_html:
-            protect_inputs([destination], [json_path])
-            protect_inputs([destination, json_path], [*protected, live_json_path(database)])
-        else:
-            protect_inputs([json_path], protected)
+        outputs = [destination]
+        if json_path != destination:
+            protected.append(live_json_path(database))
+            if json_path is not None:
+                protect_inputs(outputs, [json_path])
+                outputs.append(json_path)
+        protect_inputs(outputs, protected)
     except BridgeError as exc:
         raise ValueError(
             "Report output would replace the source database, a SQLite sidecar, a credential or format file, "
             "or another report output."
         ) from exc
-    for path in {destination, json_path}:
+    for path in outputs:
         if path.is_dir():
             raise IsADirectoryError(f"Report output is a directory: {path}")
+
+
+def export_private_html(payload: dict, network: dict, destination: Path, *, database: Path,
+                        credentials: Path | None = None) -> Path:
+    """Write one operator-only snapshot. Never append network data to the shared JSON."""
+    destination = destination.expanduser().absolute()
+    if destination.suffix.lower() not in {".htm", ".html"}:
+        raise ValueError("Use a dedicated .html file for the private address report.")
+    _protect_outputs(database, credentials, destination, None)
+    private = {**network, "generated_at": datetime.now(UTC).isoformat(timespec="seconds")}
+    data = report_json(private, compact=True).replace("<", r"\u003c")
+    marker = "<!-- private-network -->"
+    html = render_html(payload)
+    if html.count(marker) != 1:
+        raise ValueError("Invalid private report template.")
+    block = f'<script id="private-network" type="application/json">{data}</script>'
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with staged_path(destination) as staged:
+        staged.write_text(html.replace(marker, block, 1), encoding="utf-8")
+    return destination
+
+
+def export_report(payload: dict, destination: Path, *, database: Path, as_html: bool,
+                  credentials: Path | None = None) -> Path:
+    destination = destination.expanduser().absolute()
+    json_path = _html_json_path(destination) if as_html else destination
+    _protect_outputs(database, credentials, destination, json_path)
     html = render_html(payload) if as_html else None
     contents = report_json(payload)
     destination.parent.mkdir(parents=True, exist_ok=True)

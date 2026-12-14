@@ -23,10 +23,17 @@ from .collector import (
     create_app,
     ingestion_status,
     prune,
+    report_snapshot,
     utc_day,
 )
 from .credentials import issue_credential, list_credentials, revoke_credential
-from .export import export_report, live_json_path, render_html, report_json
+from .export import (
+    export_private_html,
+    export_report,
+    live_json_path,
+    render_html,
+    report_json,
+)
 from .publish import publish_reports
 from .report import report
 
@@ -50,14 +57,27 @@ class _QuietHandler(WSGIRequestHandler):
             pass
 
 
+def _private_snapshot(database: Path, destination: Path, *, today: date, retention_days: int, days: int = 30,
+                      as_of: date | None = None, credentials: Path | None = None) -> dict:
+    with report_snapshot(database) as connection:
+        snapshot = report(connection, today=as_of or today, days=days, retention_days=retention_days, retained_on=today)
+        network = address_report(connection, today=today, days=days, retention_days=retention_days, as_of=as_of)
+    export_private_html(snapshot, network, destination, database=database, credentials=credentials)
+    return snapshot
+
+
 def _with_local_report(ingest: WSGIApplication, database: Path, retention_days: int,
-                       credentials: Path | None) -> WSGIApplication:
+                       credentials: Path | None, private_html: Path | None = None) -> WSGIApplication:
     destination = live_json_path(database)
     report_lock = Lock()
 
     def refresh(*, as_html: bool) -> bytes:
         with report_lock:
-            snapshot = report(database, today=utc_day(), retention_days=retention_days)
+            if private_html is None:
+                snapshot = report(database, today=utc_day(), retention_days=retention_days)
+            else:
+                snapshot = _private_snapshot(database, private_html, today=utc_day(), retention_days=retention_days,
+                                             credentials=credentials)
             body = render_html(snapshot).encode("utf-8") if as_html else b""
             export_report(snapshot, destination, database=database, as_html=False, credentials=credentials)
             return body
@@ -129,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run the local event receiver and browser report on loopback.")
     serve.add_argument("--port", type=_port, default=8765)
+    serve.add_argument("--private-html", type=Path, metavar="PATH",
+                       help="Refresh a separate local HTML file with LAN and peer addresses when viewing the report.")
     serve.add_argument("--credentials", type=Path, help="Path to the collector's credential registry.")
     serve.add_argument("--require-auth", action="store_true", help="Fail startup without a credential registry.")
     serve.add_argument("--requests-per-minute", type=int, default=DEFAULT_REQUESTS_PER_MINUTE,
@@ -144,7 +166,9 @@ def main(argv: list[str] | None = None) -> int:
     addresses = commands.add_parser("addresses", help="List privately recorded IP addresses on stdout.")
     addresses.add_argument("--days", type=int, default=30, help="Number of UTC days to include (default: %(default)s).")
     addresses.add_argument("--as-of", type=_day, help="Last UTC date to include. Defaults to today.")
-    addresses.add_argument("--json", action="store_true", help="Print the private address report as JSON.")
+    private = addresses.add_mutually_exclusive_group()
+    private.add_argument("--json", action="store_true", help="Print the private address report as JSON.")
+    private.add_argument("--html", type=Path, metavar="PATH", help="Save the usage report with a private IP table.")
     publish = commands.add_parser("publish", help="Refresh local HTML and JSON reports periodically.")
     publish.add_argument("--html", type=Path, required=True, metavar="PATH", help="HTML report destination, with a sibling JSON copy.")
     publish.add_argument("--days", type=int, default=30, help="Number of UTC days to include.")
@@ -179,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(written)
             else:
                 sys.stdout.write(report_json(payload))
+        elif args.command == "addresses" and args.html:
+            _private_snapshot(database, args.html, today=today, retention_days=args.retention_days,
+                              days=args.days, as_of=args.as_of)
+            print(args.html.expanduser().absolute())
         elif args.command == "addresses":
             payload = address_report(database, today=today, days=args.days, retention_days=args.retention_days,
                                      as_of=args.as_of)
@@ -202,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             ingest = create_app(database, retention_days=args.retention_days, credentials=args.credentials,
                                 require_auth=args.require_auth, requests_per_minute=args.requests_per_minute,
                                 global_requests_per_minute=args.global_requests_per_minute)
-            app = _with_local_report(ingest, database, args.retention_days, args.credentials)
+            app = _with_local_report(ingest, database, args.retention_days, args.credentials, args.private_html)
             with make_server("127.0.0.1", args.port, app, server_class=_LocalServer, handler_class=_QuietHandler) as server:
                 address = f"http://127.0.0.1:{server.server_port}"
                 print(f"{address}{EVENTS_PATH}", f"{address}/", f"JSON report: {live_json_path(database)}",

@@ -117,6 +117,17 @@ def database_connection(database: Path, *, read_only: bool = False,
         connection.close()
 
 
+@contextmanager
+def report_snapshot(database: Path | sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Keep the aggregate and private tables on the same SQLite snapshot."""
+    if isinstance(database, sqlite3.Connection):
+        yield database
+        return
+    with database_connection(database, read_only=True) as connection:
+        connection.execute("BEGIN")
+        yield connection
+
+
 def init_database(database: Path) -> None:
     database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:

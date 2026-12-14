@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, timedelta
 from ipaddress import ip_address
 from pathlib import Path
 
-from .collector import DEFAULT_RETENTION_DAYS, database_connection, retention_cutoff
+from .collector import DEFAULT_RETENTION_DAYS, report_snapshot, retention_cutoff
+from .network import address_type, collector_lan
 
 
-def address_report(database: Path, *, today: date, days: int = 30, retention_days: int = DEFAULT_RETENTION_DAYS,
-                   as_of: date | None = None) -> dict:
+def address_report(database: Path | sqlite3.Connection, *, today: date, days: int = 30,
+                   retention_days: int = DEFAULT_RETENTION_DAYS, as_of: date | None = None) -> dict:
     """Return unique addresses observed within the requested UTC date range."""
     cutoff = date.fromisoformat(retention_cutoff(today, retention_days))
     if not 1 <= days <= retention_days:
@@ -21,7 +23,7 @@ def address_report(database: Path, *, today: date, days: int = 30, retention_day
     start = (end - timedelta(days=days - 1)).isoformat()
     end_day = end.isoformat()
     addresses = []
-    with database_connection(database, read_only=True) as connection:
+    with report_snapshot(database) as connection:
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observed_network_addresses'",
         ).fetchone():
@@ -35,23 +37,27 @@ def address_report(database: Path, *, today: date, days: int = 30, retention_day
                 """,
                 (start, end_day),
             )
-            addresses = [
-                {"ip_address": str(ip_address(row["address"])), "first_seen": row["first_seen"],
-                 "last_seen": row["last_seen"], "observed_days": row["observed_days"]}
-                for row in rows
-            ]
-    return {"period_start": start, "as_of": end_day, "total_addresses": len(addresses), "addresses": addresses}
+            for row in rows:
+                value = str(ip_address(row["address"]))
+                addresses.append({"ip_address": value, "type": address_type(value), "first_seen": row["first_seen"],
+                                  "last_seen": row["last_seen"], "observed_days": row["observed_days"]})
+    return {"period_start": start, "as_of": end_day, "total_addresses": len(addresses), "addresses": addresses,
+            "collector_lan": collector_lan()}
 
 
 def format_address_report(payload: dict) -> str:
     rows = payload["addresses"]
     start, end = payload["period_start"], payload["as_of"]
     count = payload["total_addresses"]
-    heading = f"{count} unique IP {'address' if count == 1 else 'addresses'} observed ({start} through {end} UTC)"
+    lan = payload["collector_lan"]
+    current = f"{lan['ip_address']} ({lan['interface']}, {lan['type']})" if lan else "unavailable"
+    heading = (f"Current collector LAN IP: {current}\n"
+               f"{count} unique IP {'address' if count == 1 else 'addresses'} observed ({start} through {end} UTC)")
     if not rows:
         return heading + "\nAddress listing requires TRAJVIZ_OBS_STORE_ADDRESSES=1 and a new eligible upload.\n"
     width = max(len("IP address"), max(len(row["ip_address"]) for row in rows))
-    lines = [heading, f"{'IP address':<{width}}  First seen  Last seen   Days observed"]
+    lines = [heading, f"{'IP address':<{width}}  Type       First seen  Last seen   Days observed"]
     for row in rows:
-        lines.append(f"{row['ip_address']:<{width}}  {row['first_seen']}  {row['last_seen']}  {row['observed_days']:>13}")
+        lines.append(f"{row['ip_address']:<{width}}  {row['type']:<9}  {row['first_seen']}  "
+                     f"{row['last_seen']}  {row['observed_days']:>13}")
     return "\n".join(lines) + "\n"
