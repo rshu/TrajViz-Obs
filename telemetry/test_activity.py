@@ -6,6 +6,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from ipaddress import ip_address
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA, SCHEMA_HEADER
 
 from . import collector
 from .collector import DEFAULT_RETENTION_DAYS, create_app, database_connection, prune
+from .credentials import issue_credential
 from .export import render_html
 from .report import report
 from .test_collector import batch, event
@@ -27,6 +29,7 @@ OTHER_ADDRESS = "2001:db8::10"
 @pytest.fixture(autouse=True)
 def collector_settings(monkeypatch):
     monkeypatch.delenv(collector.ADDRESS_KEY_ENV, raising=False)
+    monkeypatch.delenv(collector.STORE_ADDRESSES_ENV, raising=False)
     monkeypatch.setattr(collector, "utc_day", lambda: TODAY)
 
 
@@ -91,10 +94,14 @@ def test_distinct_addresses_installations_pairs_and_versions(tmp_path):
         assert value not in html
 
 
-@pytest.mark.parametrize("peer", ["", "not-an-address", "::", "224.1.1.1", "fe80::1%en0", "192.0.2.1:80"])
+@pytest.mark.parametrize("peer", [
+    "", None, "localhost", "::", "::ffff:0.0.0.0", "224.1.1.1", "ff02::1%en0", "fe80::1%",
+    "fe80::1%en0%1", "2001:db8::1%12", "192.0.2.1%12", "192.0.2.1:80", "[::1]:80", " 192.0.2.1",
+    "169.254.1.1%en0", "::ffff:169.254.1.1%en0", "::ffff:a9fe:101%12", "255.255.255.255", "::ffff:ffff:ffff",
+])
 def test_unusable_peer_cannot_be_replaced_by_a_client_header(tmp_path, peer):
     database = tmp_path / "usage.sqlite3"
-    app = create_app(database, address_key=KEY)
+    app = create_app(database, address_key=KEY, store_addresses=True)
     status, headers = submit(app, v2(uuid4().hex, event(TODAY)), REMOTE_ADDR=peer,
                              HTTP_X_FORWARDED_FOR=SAME_ADDRESS, HTTP_FORWARDED=f"for={SAME_ADDRESS}")
     assert status == 204 and headers[SCHEMA_HEADER] == str(AGENT_VERSION_SCHEMA)
@@ -102,6 +109,87 @@ def test_unusable_peer_cannot_be_replaced_by_a_client_header(tmp_path, peer):
     assert activity["events_with_address"] == 0
     assert activity["distinct_addresses"] is None
     assert activity["distinct_installations"] == 1
+    with database_connection(database, read_only=True) as connection:
+        assert connection.execute("SELECT 1 FROM observed_network_addresses").fetchone() is None
+
+
+@pytest.mark.parametrize(("peer", "canonical"), [
+    ("127.0.0.1", "127.0.0.1"),
+    ("::FFFF:127.0.0.1", "127.0.0.1"),
+    ("::ffff:7f00:1", "127.0.0.1"),
+    ("::ffff:169.254.1.1", "169.254.1.1"),
+    ("::1", "::1"),
+    ("2001:0DB8:0:0:0:0:0:10", "2001:db8::10"),
+    ("fe80::1%12", "fe80::1"),
+    ("fe80::1%eth0", "fe80::1"),
+    ("fe80::1%en0", "fe80::1"),
+])
+def test_normalizes_numeric_peer_addresses(peer, canonical):
+    assert collector._packed_peer_address(peer) == ip_address(canonical).packed
+
+
+def test_private_address_storage_is_optional_and_pruned(tmp_path, monkeypatch):
+    database = tmp_path / "usage.sqlite3"
+    digest_only = create_app(database, address_key=KEY)
+    assert submit(digest_only, v2(uuid4().hex, event(TODAY)), REMOTE_ADDR="127.0.0.1")[0] == 204
+    monkeypatch.setenv(collector.STORE_ADDRESSES_ENV, "1")
+    with pytest.raises(ValueError, match="requires TRAJVIZ_OBS_ADDRESS_KEY"):
+        create_app(database)
+    monkeypatch.setenv(collector.ADDRESS_KEY_ENV, KEY)
+    app = create_app(database, retention_days=32)
+    replay = v2(uuid4().hex, event(TODAY))
+    assert submit(app, replay, REMOTE_ADDR=SAME_ADDRESS, HTTP_X_FORWARDED_FOR="203.0.113.10")[0] == 204
+    assert submit(app, replay, REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+    assert submit(app, v2(uuid4().hex, event(TODAY), adapter="pi"), REMOTE_ADDR=f"::ffff:{SAME_ADDRESS}")[0] == 204
+    assert submit(app, v2(uuid4().hex, event(TODAY - timedelta(days=1))), REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+    assert submit(app, batch(uuid4().hex, event(TODAY)), REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+
+    tomorrow = TODAY + timedelta(days=1)
+    monkeypatch.setattr(collector, "utc_day", lambda: tomorrow)
+    assert submit(app, v2(uuid4().hex, event(tomorrow)), REMOTE_ADDR=SAME_ADDRESS)[0] == 204
+    storage_disabled = create_app(database, address_key=KEY, store_addresses=False)
+    assert submit(storage_disabled, v2(uuid4().hex, event(tomorrow)), REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+    with database_connection(database, read_only=True) as connection:
+        assert [tuple(row) for row in connection.execute(
+            "SELECT day, address FROM observed_network_addresses ORDER BY day",
+        )] == [(day.isoformat(), ip_address(SAME_ADDRESS).packed) for day in (TODAY, tomorrow)]
+    public_report = report(database, today=tomorrow)
+    assert public_report["activity"]["period"]["distinct_addresses"] == 3
+    assert SAME_ADDRESS not in json.dumps(public_report) and SAME_ADDRESS not in render_html(public_report)
+    prune(database, TODAY + timedelta(days=32), 32)
+    with database_connection(database, read_only=True) as connection:
+        assert [row[0] for row in connection.execute("SELECT day FROM observed_network_addresses")] == [
+            tomorrow.isoformat(),
+        ]
+    monkeypatch.setenv(collector.STORE_ADDRESSES_ENV, "yes")
+    with pytest.raises(ValueError, match="must be 0 or 1"):
+        create_app(database)
+
+
+def test_only_committed_authenticated_uploads_add_addresses(tmp_path):
+    database = tmp_path / "usage.sqlite3"
+    registry = tmp_path / "credentials.json"
+    token = issue_credential(registry, "test")
+    app = collector.create_production_app(database, credentials=registry, address_key=KEY, store_addresses=True)
+    payload = v2(uuid4().hex, event(TODAY))
+    assert submit(app, payload, REMOTE_ADDR="192.0.2.1")[0] == 401
+    with database_connection(database) as connection:
+        connection.execute("""
+            CREATE TRIGGER fail_address BEFORE INSERT ON observed_network_addresses
+            BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END
+        """)
+
+    assert submit(app, payload, token=token, REMOTE_ADDR=SAME_ADDRESS)[0] == 503
+    with database_connection(database) as connection:
+        assert connection.execute("SELECT 1 FROM events").fetchone() is None
+        assert connection.execute("SELECT 1 FROM installations").fetchone() is None
+        connection.execute("DROP TRIGGER fail_address")
+
+    assert submit(app, payload, token=token, REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+    with database_connection(database, read_only=True) as connection:
+        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == 1
+        rows = connection.execute("SELECT address FROM observed_network_addresses")
+        assert [row[0] for row in rows] == [ip_address(OTHER_ADDRESS).packed]
 
 
 def test_protocol_negotiation_and_address_collection_disabled_by_default(tmp_path):
@@ -123,6 +211,18 @@ def test_protocol_negotiation_and_address_collection_disabled_by_default(tmp_pat
     assert totals["distinct_addresses"] is None
 
 
+def test_prune_accepts_a_database_from_before_address_listing(tmp_path):
+    database = tmp_path / "usage.sqlite3"
+    app = create_app(database, address_key=KEY)
+    assert submit(app, v2(uuid4().hex, event(TODAY)), REMOTE_ADDR=SAME_ADDRESS)[0] == 204
+    with database_connection(database) as connection:
+        connection.execute("DROP TABLE observed_network_addresses")
+
+    prune(database, TODAY + timedelta(days=32), 32)
+    with database_connection(database, read_only=True) as connection:
+        assert connection.execute("SELECT 1 FROM events").fetchone() is None
+
+
 def test_old_database_reads_and_migrates_with_stable_address_key(tmp_path, monkeypatch):
     database = tmp_path / "usage.sqlite3"
     app = create_app(database)
@@ -131,6 +231,7 @@ def test_old_database_reads_and_migrates_with_stable_address_key(tmp_path, monke
         connection.execute("ALTER TABLE events DROP COLUMN agent_version")
         connection.execute("ALTER TABLE events DROP COLUMN address_digest")
         connection.execute("DROP TABLE address_key_check")
+        connection.execute("DROP TABLE observed_network_addresses")
 
     legacy = report(database, today=TODAY)["activity"]["today"]
     assert legacy["distinct_addresses"] is None

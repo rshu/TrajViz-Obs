@@ -59,12 +59,13 @@ application = create_production_app("/var/lib/trajviz-obs/usage.sqlite3")
 | `--retention-days DAYS` | Defaults to 365 days (one year), accepts 32–365. Place before the subcommand and use the same value throughout, including the WSGI factory’s `retention_days`. |
 | `serve --port PORT` | The local service binds to `127.0.0.1:8765` by default. Use `0` to pick a free port. Startup prints the upload endpoint, browser report URL, and local JSON path. |
 | `TRAJVIZ_OBS_ADDRESS_KEY` | Enables network address measurement. Supply 32 random bytes as 64 hexadecimal digits in the collector environment, or pass the same value as `address_key=` to the WSGI factory. Keep the key out of reports, logs, and backups of the database. |
+| `TRAJVIZ_OBS_STORE_ADDRESSES` | Defaults to `0`. Set to `1` in the collector environment, or pass `store_addresses=True` to the WSGI factory, to retain IPs for the private `addresses` command. Requires the address key. |
 | `serve --credentials PATH` and `--require-auth` | The absolute path overrides `TRAJVIZ_OBS_INGEST_CREDENTIALS`. A configured registry authenticates uploads to `/v1/events`. `--require-auth` makes startup fail if no registry is configured. The browser report is available to local users. |
 | `serve --requests-per-minute N` and `--global-requests-per-minute N` | Defaults to 60 per credential and 600 overall per UTC minute for authenticated uploads. Set `1 ≤ per credential ≤ global ≤ 60,000`. The factory accepts the same settings as `requests_per_minute` and `global_requests_per_minute`. |
 
 Use `python -c 'import secrets; print(secrets.token_hex(32))'` to generate an address key and store it in your deployment secret store. Keep the same key across workers and restarts for one database. The collector rejects a different key for that database so overlapping reporting windows keep a consistent address count. Omit the key to pause address measurement. Use a fresh database to start a separate counting history with a new key.
 
-Address counts use the WSGI server's `REMOTE_ADDR`. Behind HTTPS proxies, configure the trusted server or middleware to set it from a verified forwarding chain. Block direct access to that listener and strip incoming forwarding headers at the edge. The collector itself ignores forwarding headers. A directly connected local plugin normally appears as one loopback address. [Trusted proxy configuration](https://werkzeug.palletsprojects.com/en/stable/deployment/proxy_fix/)
+The collector uses the WSGI server's numeric `REMOTE_ADDR` for clients on Windows, Linux, and macOS. It accepts IPv4 and IPv6 and counts an IPv4-mapped IPv6 address as its IPv4 equivalent. Link-local IPv6 addresses are recorded without interface labels. Behind HTTPS proxies, configure the trusted WSGI server or middleware to set `REMOTE_ADDR` from a verified forwarding chain. Block direct access to that listener and strip incoming forwarding headers at the edge. The collector ignores forwarding headers supplied by the client. A local connection normally appears as `127.0.0.1` or `::1`. Users behind the same NAT can share an observed IP. [Trusted proxy configuration](https://werkzeug.palletsprojects.com/en/stable/deployment/proxy_fix/)
 
 Issue one credential per installation or shared server. Run registry commands as the WSGI service account. The registry stores token hashes and labels. `issue` prints the token once, so store it in the plugin host’s protected launch environment.
 
@@ -110,7 +111,17 @@ Installation IDs are scoped to the local state, adapter, and collector. OpenCode
 
 The **IP counts** section shows distinct IPs and counts each pair of an IP and an installation. To collect these counts, set `TRAJVIZ_OBS_ADDRESS_KEY` on the collector and restart it. The collector measures IPs for new schema 2 uploads that arrive on the same UTC day as the event. Earlier, delayed, and legacy events still count toward installation activity. **Unavailable** means the collector has no IP data for that window. Open **Daily trends and breakdowns** for the daily chart and coding agent versions.
 
-Events include a UTC day, adapter, surface, allowlisted feature, outcome, latency bucket, plugin version, host version when available, and random installation and event IDs. Prompts, transcripts, paths, command arguments, account identifiers, and result text stay on the host. The collector stores a keyed digest for each measured address within the configured retention period. Raw addresses and address digests are omitted from exports and the built-in request logs. The offline HTML sends no usage events.
+Events include a UTC day, adapter, surface, allowlisted feature, outcome, latency bucket, plugin version, host version when available, and random installation and event IDs. Prompts, transcripts, paths, command arguments, account identifiers, and result text stay on the host. The collector stores a keyed digest for each measured address within the configured retention period. The browser report, published HTML and JSON, and built-in request logs omit both IPs and digests. The offline HTML sends no usage events.
+
+### List observed IPs
+
+Set `TRAJVIZ_OBS_STORE_ADDRESSES=1` and `TRAJVIZ_OBS_ADDRESS_KEY` in the collector's launch environment, then restart it. After a new eligible event arrives, run this on the collector host:
+
+```sh
+python -m telemetry --database "$usage_db" addresses --days 30
+```
+
+The private list shows one row per IP with its first and last UTC dates in the selected window and the number of days it was observed. Use `--as-of YYYY-MM-DD` to end the window on a specific UTC date, or `--json` for private structured output. Only newly accepted same-day schema 2 events add rows. A sender's first upload may use schema 1 while it learns what the collector supports. Earlier keyed digests cannot provide IPs. Keep the database, backups, and any saved command output in locations restricted to the collector account and authorized operators. On Windows, use filesystem ACLs. Set storage to `0` and restart to stop adding rows. Existing rows expire under the collector's retention setting.
 
 ## Downloads and installs
 

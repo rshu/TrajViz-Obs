@@ -28,7 +28,10 @@ from .credentials import CredentialRegistry, registry_path
 DEFAULT_RETENTION_DAYS = 365
 EVENTS_PATH = "/v1/events"
 ADDRESS_KEY_ENV = "TRAJVIZ_OBS_ADDRESS_KEY"
+STORE_ADDRESSES_ENV = "TRAJVIZ_OBS_STORE_ADDRESSES"
 _ADDRESS_KEY_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
+_IPV6_SCOPE_PATTERN = re.compile(r"[a-zA-Z0-9_.~-]{1,64}")
+_LIMITED_BROADCAST = ip_address("255.255.255.255")
 DEFAULT_REQUESTS_PER_MINUTE = 60
 DEFAULT_GLOBAL_REQUESTS_PER_MINUTE = 600
 _DATABASE_TIMEOUT_SECONDS = 5
@@ -73,6 +76,12 @@ CREATE TABLE IF NOT EXISTS ingestion_metrics (
 CREATE TABLE IF NOT EXISTS address_key_check (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     digest BLOB NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS observed_network_addresses (
+    day TEXT NOT NULL,
+    address BLOB NOT NULL CHECK (length(address) IN (4, 16)),
+    PRIMARY KEY (day, address)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ingestion_quota (
@@ -153,28 +162,52 @@ def _address_key(database: Path, configured: str | None) -> bytes | None:
     return key
 
 
-def _address_digest(key: bytes | None, peer: object) -> bytes | None:
-    if key is None or not isinstance(peer, str) or len(peer) > 45 or "%" in peer:
+def _packed_peer_address(peer: object) -> bytes | None:
+    """Normalize a numeric WSGI peer address for deduplication and display."""
+    if not isinstance(peer, str) or len(peer) > 110:
         return None
+    host, separator, scope = peer.partition("%")
     try:
-        address = ip_address(peer)
+        address = ip_address(host)
     except ValueError:
         return None
+    # Mapped IPv4 addresses can inherit IPv4's link-local classification.
     if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
-    if address.is_unspecified or address.is_multicast:
+    # Link-local IPv6 peers can include a platform-specific interface scope.
+    if separator and not (isinstance(address, IPv6Address) and address.is_link_local
+                          and _IPV6_SCOPE_PATTERN.fullmatch(scope)):
         return None
-    return hmac.digest(key, b"TrajViz Obs upload address\0" + address.packed, "sha256")
+    if address.is_unspecified or address.is_multicast or address == _LIMITED_BROADCAST:
+        return None
+    return address.packed
+
+
+def _store_addresses(configured: bool | None) -> bool:
+    if configured is not None:
+        if type(configured) is not bool:
+            raise ValueError("store_addresses must be boolean.")
+        return configured
+    value = os.environ.get(STORE_ADDRESSES_ENV, "0")
+    if value not in {"0", "1"}:
+        raise ValueError(f"{STORE_ADDRESSES_ENV} must be 0 or 1.")
+    return value == "1"
 
 
 def _prune(connection: sqlite3.Connection, cutoff: str) -> None:
     connection.execute("DELETE FROM events WHERE day < ?", (cutoff,))
     connection.execute("DELETE FROM installations WHERE last_day < ?", (cutoff,))
     connection.execute("DELETE FROM ingestion_metrics WHERE day < ?", (cutoff,))
+    connection.execute("DELETE FROM observed_network_addresses WHERE day < ?", (cutoff,))
 
 
 def prune(database: Path, today: date, retention_days: int) -> None:
     cutoff = retention_cutoff(today, retention_days)
+    init_database(database)
+    _prune_database(database, cutoff)
+
+
+def _prune_database(database: Path, cutoff: str) -> None:
     with database_connection(database) as connection:
         _prune(connection, cutoff)
         connection.execute("DELETE FROM ingestion_quota WHERE minute != ?", (int(time() // 60),))
@@ -244,7 +277,7 @@ def _reserve_upload(database: Path, credential: str, per_credential: int, global
 
 
 def _record(database: Path, batch: dict, today: date, retention_days: int, *, count_request: bool = False,
-            address_digest: bytes | None = None) -> None:
+            address_digest: bytes | None = None, listed_address: bytes | None = None) -> None:
     adapter, installation_id = batch["adapter"], batch["installation_id"]
     received_day = today.isoformat()
     first_day = (today - timedelta(days=BACKFILL_DAYS)).isoformat()
@@ -283,6 +316,11 @@ def _record(database: Path, batch: dict, today: date, retention_days: int, *, co
                 """,
                 (adapter, installation_id, min(accepted_days), max(accepted_days)),
             )
+        if listed_address is not None and received_day in accepted_days:
+            connection.execute(
+                "INSERT INTO observed_network_addresses(day, address) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (received_day, listed_address),
+            )
         if count_request:
             _count_ingestion(connection, today, "accepted", len(accepted_days))
 
@@ -298,7 +336,7 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
                credentials: str | Path | None = None, require_auth: bool = False,
                requests_per_minute: int = DEFAULT_REQUESTS_PER_MINUTE,
                global_requests_per_minute: int = DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
-               address_key: str | None = None) -> Callable:
+               address_key: str | None = None, store_addresses: bool | None = None) -> Callable:
     """Return a WSGI callable for loopback or an explicitly configured receiver."""
     config = registry_path(credentials, required=require_auth)
     registry = CredentialRegistry(config) if config is not None else None
@@ -306,10 +344,13 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
             or not 1 <= requests_per_minute <= global_requests_per_minute <= 60_000):
         raise ValueError("Ingestion limits require 1 <= requests per credential <= global requests <= 60000 per minute.")
     path = Path(database).expanduser().resolve()
-    retention_cutoff(utc_day(), retention_days)
+    cutoff = retention_cutoff(utc_day(), retention_days)
+    list_addresses = _store_addresses(store_addresses)
     init_database(path)
     digest_key = _address_key(path, address_key)
-    prune(path, utc_day(), retention_days)
+    if list_addresses and digest_key is None:
+        raise ValueError(f"Storing network addresses requires {ADDRESS_KEY_ENV}.")
+    _prune_database(path, cutoff)
 
     def app(environ, start_response):
         today = utc_day()
@@ -366,11 +407,15 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
             if len(body) != size:
                 return answer("400 Bad Request", outcome="rejected")
             batch = validate_payload(json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields))
-            # Measure addresses only on the new wire contract. Use the trusted transport peer
-            # supplied by WSGI and keep forwarded headers out of the collector.
-            peer = environ.get("REMOTE_ADDR") if batch["schema_version"] == AGENT_VERSION_SCHEMA else None
+            address = digest = None
+            # Use the numeric peer supplied by WSGI, after any trusted proxy
+            # processing. Only current-protocol events measure addresses.
+            if digest_key is not None and batch["schema_version"] == AGENT_VERSION_SCHEMA:
+                address = _packed_peer_address(environ.get("REMOTE_ADDR"))
+                if address is not None:
+                    digest = hmac.digest(digest_key, b"TrajViz Obs upload address\0" + address, "sha256")
             _record(path, batch, today, retention_days, count_request=True,
-                    address_digest=_address_digest(digest_key, peer))
+                    address_digest=digest, listed_address=address if list_addresses else None)
         except (ValueError, OSError, RecursionError):
             return answer("400 Bad Request", outcome="rejected")
         except sqlite3.Error:
@@ -384,8 +429,8 @@ def create_production_app(database: str | Path, *, retention_days: int = DEFAULT
                           credentials: str | Path | None = None,
                           requests_per_minute: int = DEFAULT_REQUESTS_PER_MINUTE,
                           global_requests_per_minute: int = DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
-                          address_key: str | None = None) -> Callable:
+                          address_key: str | None = None, store_addresses: bool | None = None) -> Callable:
     """Build the authenticated receiver for a production WSGI server behind an HTTPS proxy."""
     return create_app(database, retention_days=retention_days, credentials=credentials, require_auth=True,
                       requests_per_minute=requests_per_minute, global_requests_per_minute=global_requests_per_minute,
-                      address_key=address_key)
+                      address_key=address_key, store_addresses=store_addresses)

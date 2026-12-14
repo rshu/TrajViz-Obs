@@ -84,3 +84,31 @@ jobs:
           python-version: "3.11"
       - name: Test native locking, atomic publication, and installer process cleanup
         run: uv run --no-project --python 3.11 -- python -m unittest discover -s bridge/tests -p test_bootstrap.py -v
+
+  telemetry-native:
+    name: Telemetry network addresses / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the matching sender for integration tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 3469cd582cbc98e9f85dd581c796d9554ba4d922
+          path: sender
+          sparse-checkout: bridge
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.11"
+      - name: Verify IPv4 and IPv6 uploads, private listings, and native sender negotiation
+        env:
+          TRAJVIZ_OBS_CLIENT_CHECKOUT: sender
+        run: >-
+          uv run --no-project --python 3.11 --with "pytest>=8" python -m pytest -q
+          telemetry/test_network_addresses.py telemetry/test_activity.py telemetry/test_address_report.py
+          telemetry/test_transport.py::test_pi_negotiated_versions_consent_and_shared_network_counts

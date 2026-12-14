@@ -14,6 +14,7 @@ from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.types import WSGIApplication
 
+from .address_report import address_report, format_address_report
 from .collector import (
     DEFAULT_GLOBAL_REQUESTS_PER_MINUTE,
     DEFAULT_REQUESTS_PER_MINUTE,
@@ -21,7 +22,6 @@ from .collector import (
     EVENTS_PATH,
     create_app,
     ingestion_status,
-    init_database,
     prune,
     utc_day,
 )
@@ -141,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     output = summary.add_mutually_exclusive_group()
     output.add_argument("--json", type=Path, metavar="PATH", help="Write a portable JSON report to a file.")
     output.add_argument("--html", type=Path, metavar="PATH", help="Write a self-contained HTML report and a JSON copy.")
+    addresses = commands.add_parser("addresses", help="List privately recorded IP addresses on stdout.")
+    addresses.add_argument("--days", type=int, default=30, help="Number of UTC days to include (default: %(default)s).")
+    addresses.add_argument("--as-of", type=_day, help="Last UTC date to include. Defaults to today.")
+    addresses.add_argument("--json", action="store_true", help="Print the private address report as JSON.")
     publish = commands.add_parser("publish", help="Refresh local HTML and JSON reports periodically.")
     publish.add_argument("--html", type=Path, required=True, metavar="PATH", help="HTML report destination, with a sibling JSON copy.")
     publish.add_argument("--days", type=int, default=30, help="Number of UTC days to include.")
@@ -175,6 +179,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(written)
             else:
                 sys.stdout.write(report_json(payload))
+        elif args.command == "addresses":
+            payload = address_report(database, today=today, days=args.days, retention_days=args.retention_days,
+                                     as_of=args.as_of)
+            sys.stdout.write(report_json(payload) if args.json else format_address_report(payload))
         elif args.command == "publish":
             previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
@@ -189,7 +197,6 @@ def main(argv: list[str] | None = None) -> int:
                 database, today=today, days=args.days, retention_days=args.retention_days,
             )))
         elif args.command == "prune":
-            init_database(database)
             prune(database, today, args.retention_days)
         else:
             ingest = create_app(database, retention_days=args.retention_days, credentials=args.credentials,
