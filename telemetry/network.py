@@ -12,6 +12,8 @@ from contextlib import suppress
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 
+from .windows_network import windows_addresses as _windows_addresses
+
 _PRIVATE = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 _SHARED = ip_network("100.64.0.0/10")
 _LINUX_NON_LAN = re.compile(r"^(?:lo$|ppp|tun|tap|wg|tailscale|docker|veth|virbr|br-)")
@@ -101,38 +103,6 @@ def _linux_addresses() -> Iterator[tuple[str, str]]:
         value, _, _, _, flags, name = line.split()
         if not int(flags, 16) & 0x68 and not _LINUX_NON_LAN.match(name):
             yield name, str(ip_address(bytes.fromhex(value)))
-
-
-# Query the local .NET interface list, including Ethernet adapters in VMs.
-# PowerShell's Get-NetIPConfiguration can omit virtual NICs by default.
-_WINDOWS_ADDRESSES = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$interfaces = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
-$candidates = foreach ($nic in $interfaces) {
-    if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -in 'Loopback','Tunnel','Ppp') { continue }
-    if ($nic.Description -match 'WireGuard|Tailscale|OpenVPN|TAP-Windows|Wintun') { continue }
-    $properties = $nic.GetIPProperties()
-    foreach ($entry in $properties.UnicastAddresses) {
-        if ($entry.DuplicateAddressDetectionState -ne 'Preferred') { continue }
-        [pscustomobject]@{
-            NoGateway = $properties.GatewayAddresses.Count -eq 0
-            IPv6 = $entry.Address.AddressFamily -eq 'InterNetworkV6'
-            Line = "$($entry.Address) $($nic.Name)"
-        }
-    }
-}
-$candidates | Sort-Object NoGateway,IPv6 | ForEach-Object { $_.Line }
-"""
-
-
-def _windows_addresses() -> Iterator[tuple[str, str]]:
-    shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = _output(str(shell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_ADDRESSES)
-    for line in result.splitlines():
-        value, _, name = line.partition(" ")
-        if name:
-            yield name, value
 
 
 def collector_lan() -> dict[str, str] | None:

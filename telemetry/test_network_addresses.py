@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes as ct
 import http.client
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 from contextlib import closing
 from ipaddress import ip_address
 from threading import Thread
+from types import SimpleNamespace
 from uuid import uuid4
 from wsgiref.simple_server import make_server
 
@@ -18,7 +20,7 @@ import pytest
 
 from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA
 
-from . import collector, network
+from . import collector, network, windows_network
 from .__main__ import _LocalServer, _QuietHandler
 from .collector import EVENTS_PATH, create_app, database_connection
 from .credentials import REGISTRY_ENV
@@ -68,14 +70,57 @@ def test_macos_prefers_unscoped_default_and_assigned_addresses(monkeypatch):
     assert network.collector_lan() == {"interface": "en0", "ip_address": "fd01::3", "type": "private"}
 
 
-def test_windows_adapter_names_and_unusable_sources(monkeypatch):
-    def output(*args):
-        assert "-NoProfile" in args and "-NonInteractive" in args
-        return "bad LAN\r\n127.0.0.1 Local\r\n169.254.1.2 Adapter\r\n198.51.100.1 Test\r\nfd11::1 以太网 2\r\n"
+def _windows_entry(value, *, state=4, following=None):
+    address = ip_address(value)
+    family, padding = (socket.AF_INET, 2) if address.version == 4 else (socket.AF_INET6, 6)
+    raw = ct.create_string_buffer(int(family).to_bytes(2, "little") + bytes(padding) + address.packed)
+    entry = windows_network._Unicast(dad_state=state)
+    entry.address = windows_network._SocketAddress(ct.cast(raw, ct.c_void_p), ct.sizeof(raw))
+    if following is not None:
+        entry.next = ct.pointer(following)
+    return entry
 
-    monkeypatch.setattr(network, "_output", output)
+
+def test_windows_adapter_names_and_unusable_sources(monkeypatch):
+    addresses = _windows_entry("fd11::1")
+    for value, state in (("10.5.6.7", 1), ("127.0.0.1", 4), ("169.254.1.2", 4), ("198.51.100.1", 4)):
+        addresses = _windows_entry(value, state=state, following=addresses)
+    adapter = windows_network._Adapter(status=1, name="以太网 2", kind=6, unicast=ct.pointer(addresses))
+    monkeypatch.setattr(windows_network, "_adapters", lambda: [adapter])
     monkeypatch.setattr(sys, "platform", "win32")
     assert network.collector_lan() == {"interface": "以太网 2", "ip_address": "fd11::1", "type": "private"}
+
+
+def test_windows_prefers_an_active_low_metric_lan_gateway(monkeypatch):
+    def nic(name, metric, *, gateway=1, status=1, kind=6, description="Ethernet"):
+        return windows_network._Adapter(name=name, kind=kind, status=status, description=description,
+                                        gateway=gateway, ipv4_metric=metric,
+                                        unicast=ct.pointer(_windows_entry(f"10.0.0.{metric}")))
+
+    interfaces = [nic("Tunnel", 1, kind=131), nic("Offline", 2, status=2), nic("VPN", 3, description="Tailscale"),
+                  nic("Local only", 4, gateway=None), nic("Wi-Fi", 30, kind=71), nic("Ethernet 2", 10)]
+    monkeypatch.setattr(windows_network, "_adapters", lambda: interfaces)
+    assert list(windows_network.windows_addresses()) == [
+        ("Ethernet 2", "10.0.0.10"), ("Wi-Fi", "10.0.0.30"), ("Local only", "10.0.0.4"),
+    ]
+
+
+def test_windows_refreshes_native_buffer_after_interface_change(monkeypatch):
+    adapter = windows_network._Adapter(name="LAN", status=1, kind=6, unicast=ct.pointer(_windows_entry("10.2.3.4")))
+    sizes = []
+
+    def query(family, flags, reserved, buffer, size):
+        assert family == socket.AF_UNSPEC and flags & 0x80 and reserved is None
+        sizes.append(ct.sizeof(buffer))
+        if len(sizes) == 1:
+            ct.cast(size, ct.POINTER(ct.c_uint32))[0] = 32000
+            return 111
+        ct.memmove(buffer, ct.byref(adapter), ct.sizeof(adapter))
+        return 0
+
+    monkeypatch.setattr(ct, "WinDLL", lambda dll: SimpleNamespace(GetAdaptersAddresses=query), raising=False)
+    assert list(windows_network.windows_addresses()) == [("LAN", "10.2.3.4")]
+    assert sizes == [15 * 1024, 32000]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux interface ioctl")
