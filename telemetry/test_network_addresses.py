@@ -18,7 +18,7 @@ from wsgiref.simple_server import make_server
 
 import pytest
 
-from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA
+from bridge.telemetry_protocol import ADAPTERS, AGENT_VERSION_SCHEMA, SCHEMA_VERSION
 
 from . import collector, network, windows_network
 from .__main__ import _LocalServer, _QuietHandler
@@ -187,11 +187,12 @@ def test_native_collector_address_is_locally_assigned():
         assert local.getsockname()[0] == str(address)
 
 
+@pytest.mark.parametrize("schema", [SCHEMA_VERSION, AGENT_VERSION_SCHEMA])
 @pytest.mark.parametrize(("host", "server_class"), [
     pytest.param("127.0.0.1", _LocalServer, id="ipv4"),
     pytest.param("::1", _IPv6Server, id="ipv6"),
 ])
-def test_collect_and_deduplicate_real_loopback_addresses(tmp_path, monkeypatch, host, server_class):
+def test_collect_and_deduplicate_real_loopback_addresses(tmp_path, monkeypatch, host, server_class, schema):
     monkeypatch.delenv(REGISTRY_ENV, raising=False)
     monkeypatch.setattr(collector, "utc_day", lambda: TODAY)
     database = tmp_path / "usage.sqlite3"
@@ -201,9 +202,10 @@ def test_collect_and_deduplicate_real_loopback_addresses(tmp_path, monkeypatch, 
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:
-            for adapter, claimed_address in (("claude-code", "192.0.2.1"), ("pi", "192.0.2.2")):
+            for index, adapter in enumerate(ADAPTERS, start=1):
+                claimed_address = f"192.0.2.{index}"
                 payload = batch(uuid4().hex, event(TODAY), adapter=adapter)
-                payload["schema_version"] = AGENT_VERSION_SCHEMA
+                payload["schema_version"] = schema
                 with closing(http.client.HTTPConnection(host, server.server_port, timeout=5)) as connection:
                     connection.request("POST", EVENTS_PATH, json.dumps(payload), headers={
                         "Content-Type": "application/json",
@@ -223,5 +225,5 @@ def test_collect_and_deduplicate_real_loopback_addresses(tmp_path, monkeypatch, 
 
     activity = report(database, today=TODAY, days=1)["activity"]["today"]
     assert activity["distinct_addresses"] == 1
-    assert activity["distinct_installations"] == activity["distinct_address_installation_pairs"] == 2
-    assert activity["events_with_address"] == 2
+    assert activity["distinct_installations"] == activity["distinct_address_installation_pairs"] == len(ADAPTERS)
+    assert activity["events_with_address"] == len(ADAPTERS)

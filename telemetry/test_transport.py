@@ -72,7 +72,9 @@ def test_pi_negotiated_versions_consent_and_shared_network_counts(tmp_path, clie
     activity = snapshot["activity"]["today"]
     assert activity["distinct_addresses"] == 1
     assert activity["distinct_installations"] == activity["distinct_address_installation_pairs"] == 3
-    assert activity["events"] == 9 and activity["events_with_agent_version"] == 6
+    # The initial activation of each sender uses schema 1, before version negotiation.
+    assert activity["events_with_address"] == activity["events"] == 9
+    assert activity["events_with_agent_version"] == 6
     versions = {(row["adapter"], row["agent_version"]): row for row in snapshot["activity"]["by_agent_version"]}
     assert versions["pi", "1.4.0"]["events"] == 1
     assert versions["pi", "1.4.1"]["events"] == 2
@@ -153,7 +155,7 @@ def test_isolated_senders_and_report(tmp_path, client_bridge):
 def test_cohort_reconciles_after_lost_acknowledgement(tmp_path, client_bridge):
     sender = client_bridge / "telemetry_client.py"
     database = tmp_path / "cohort.sqlite3"
-    collector = create_app(database)
+    collector = create_app(database, address_key="91" * 32)
     tab_attempts = []
 
     def app(environ, start_response):
@@ -227,6 +229,8 @@ def test_cohort_reconciles_after_lost_acknowledgement(tmp_path, client_bridge):
         ("claude-code", 2, 1), ("opencode", 2, 2), ("pi", 0, 0),
     ]
     assert [row["invocations"] for row in summary["engagement"]] == [4, 4, 0]
+    assert summary["activity"]["period"]["events_with_address"] == 12
+    assert summary["activity"]["period"]["distinct_address_installation_pairs"] == 4
     assert summary["usage"]["rolling"]["last_7_days"]["active_installations"] == 4
     assert summary["usage"]["rolling"]["last_30_days"]["returning_installations"] == 0
     by_feature = {(row["adapter"], row["feature"]): row for row in summary["usage"]["features"]}

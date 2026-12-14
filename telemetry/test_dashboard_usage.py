@@ -34,7 +34,7 @@ def test_dashboard_usage_callbacks(tmp_path, client_bridge, kind, actions, adapt
     opener = build_opener(ProxyHandler({}))
     registry = tmp_path / "credentials.json"
     token = issue_credential(registry, "dashboard-test")
-    app = create_production_app(database, credentials=registry)
+    app = create_production_app(database, credentials=registry, address_key="91" * 32)
     with local_server(app) as collector:
         Thread(target=collector.serve_forever, daemon=True).start()
         try:
@@ -91,10 +91,12 @@ def test_dashboard_usage_callbacks(tmp_path, client_bridge, kind, actions, adapt
                             assert entry["executed"] == 0 and entry["p95_duration_bucket"] is None
                         assert stats["surfaces"] == [{"adapter": adapter, "surface": "browser",
                                                      "invocations": len(actions), "installations": 1}]
+                        assert stats["activity"]["period"]["events_with_address"] == len(actions)
                         assert not (queue_path / f"{adapter}-consent").exists()
                     else:
                         assert not callbacks
                         assert not queue_path.exists()
+                        assert report(database, today=utc_day())["activity"]["period"]["events"] == 0
                 finally:
                     child.stdin.close()
                     try:

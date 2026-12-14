@@ -113,7 +113,9 @@ The JSON export's `usage.features` includes success, error, and cancellation rat
 
 Installation IDs are scoped to the local state, adapter, and collector. OpenCode Desktop and terminal share an installation when they use the same server state. Clearing state or expiring inactive IDs can affect first-seen counts. Feature counts exclude automatic refreshes and polls, `/obs update` (including `--check`), telemetry status and configuration commands, and `/obs dashboard port`.
 
-The **IP counts** section shows distinct IPs and counts each pair of an IP and an installation. To collect these counts, set `TRAJVIZ_OBS_ADDRESS_KEY` on the collector and restart it. The collector measures IPs for new schema 2 uploads that arrive on the same UTC day as the event. Earlier, delayed, and legacy events still count toward installation activity. **Unavailable** means the collector has no IP data for that window. Open **Daily trends and breakdowns** for the daily chart and coding agent versions.
+To enable **IP counts**, set `TRAJVIZ_OBS_ADDRESS_KEY` and restart the collector. It uses the connection IP for every newly accepted event from Claude Code, OpenCode and Pi, including first uploads (schema 1) and queued batches. Agent version reporting is independent. Retries never overwrite the original measurement. DevEco Code remains telemetry-free.
+
+**Events with an upload IP** groups events by their original UTC day. For delayed events the IP reflects the connection at upload time, which can differ from the network used during the session. **Unavailable** means no event in the window has an IP measurement. Previously accepted events with missing IPs stay unmeasured.
 
 Events include a UTC day, adapter, surface, allowlisted feature, outcome, latency bucket, plugin version, host version when available, and random installation and event IDs. Prompts, transcripts, paths, command arguments, account identifiers, and result text stay on the host. The collector stores a keyed digest for each measured address within the configured retention period. The default browser report, published HTML and JSON, and built-in request logs omit both IPs and digests. The offline HTML sends no usage events.
 
@@ -127,7 +129,9 @@ python -m telemetry --database "$usage_db" serve --show-addresses
 
 **Unique IP addresses** groups local uploads under the collector’s current LAN IP, marked **Local**. Each UTC day counts once per displayed IP. Select **Show recorded IPs** to see the original connections, including `127.0.0.1` and `::1`. The **IP counts** section always counts recorded connections. Other client IPs stay unchanged.
 
-The LAN IP is detected on the computer generating the report, even for a historical period. Windows, Linux, and macOS use local routes and interfaces without contacting an IP lookup service. If no suitable LAN address is available, the table shows the original connections. Only new, same-day schema 2 events add rows. Earlier keyed digests cannot be converted back into IPs.
+The private table uses the UTC day the collector received each upload. A batch containing a week of queued events adds one observation for the upload day. Earlier keyed digests cannot be converted back into IPs.
+
+The LAN IP is detected on the computer generating the report, even for a historical period. Windows, Linux, and macOS use local routes and interfaces without contacting an IP lookup service. If no suitable LAN address is available, the table shows the original connections.
 
 To inspect the original addresses in the terminal or save a private HTML copy, run these commands on the collector host.
 

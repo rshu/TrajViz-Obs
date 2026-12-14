@@ -223,7 +223,10 @@
           "description": "Distinct observed address and adapter-scoped installation pairs. Null means no observed addresses."
         },
         "events": {"$ref": "#/$defs/count", "description": "All accepted observations in scope, including activations."},
-        "events_with_address": {"$ref": "#/$defs/count"},
+        "events_with_address": {
+          "$ref": "#/$defs/count",
+          "description": "Events with a measured upload connection IP, grouped by UTC event day. Queued events may arrive later."
+        },
         "events_with_agent_version": {"$ref": "#/$defs/count"}
       }
     },

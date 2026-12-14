@@ -316,7 +316,7 @@ def _record(database: Path, batch: dict, today: date, retention_days: int, *, co
                 """,
                 (adapter, installation_id, event["id"], event["day"], event["surface"], event["feature"],
                  event["outcome"], event["duration_bucket"], event["version"], event.get("agent_version"),
-                 address_digest if event["day"] == received_day else None),
+                 address_digest),
             )
             if written.rowcount:
                 accepted_days.append(event["day"])
@@ -330,7 +330,9 @@ def _record(database: Path, batch: dict, today: date, retention_days: int, *, co
                 """,
                 (adapter, installation_id, min(accepted_days), max(accepted_days)),
             )
-        if listed_address is not None and received_day in accepted_days:
+        # A queue may contain only earlier events. List the peer once on the
+        # actual upload day, and only if this request committed new events.
+        if listed_address is not None and accepted_days:
             connection.execute(
                 "INSERT INTO observed_network_addresses(day, address) VALUES (?, ?) ON CONFLICT DO NOTHING",
                 (received_day, listed_address),
@@ -424,9 +426,9 @@ def create_app(database: str | Path, *, retention_days: int = DEFAULT_RETENTION_
                 return answer("400 Bad Request", outcome="rejected")
             batch = validate_payload(json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields))
             address = digest = None
-            # Use the numeric peer supplied by WSGI, after any trusted proxy
-            # processing. Only current-protocol events measure addresses.
-            if digest_key is not None and batch["schema_version"] == AGENT_VERSION_SCHEMA:
+            # The peer belongs to the HTTP upload. Even fresh senders use
+            # schema 1 until the collector advertises agent-version support.
+            if digest_key is not None:
                 address = _packed_peer_address(environ.get("REMOTE_ADDR"))
                 if address is not None:
                     digest = hmac.digest(digest_key, b"TrajViz Obs upload address\0" + address, "sha256")

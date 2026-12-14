@@ -11,7 +11,12 @@ from uuid import uuid4
 
 import pytest
 
-from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA, SCHEMA_HEADER
+from bridge.telemetry_protocol import (
+    ADAPTERS,
+    AGENT_VERSION_SCHEMA,
+    BACKFILL_DAYS,
+    SCHEMA_HEADER,
+)
 
 from . import collector
 from .collector import DEFAULT_RETENTION_DAYS, create_app, database_connection, prune
@@ -61,26 +66,29 @@ def test_distinct_addresses_installations_pairs_and_versions(tmp_path):
     snapshot = report(database, today=TODAY, days=2)
     activity = snapshot["activity"]
     assert activity["period"] == {
-        "distinct_addresses": 2, "distinct_installations": 4, "distinct_address_installation_pairs": 4,
-        "events": 7, "events_with_address": 5, "events_with_agent_version": 6,
+        "distinct_addresses": 4, "distinct_installations": 4, "distinct_address_installation_pairs": 6,
+        "events": 7, "events_with_address": 7, "events_with_agent_version": 6,
     }
-    assert activity["today"] == {**activity["period"], "events": 6, "events_with_agent_version": 5}
+    assert activity["today"] == {
+        "distinct_addresses": 3, "distinct_installations": 4, "distinct_address_installation_pairs": 5,
+        "events": 6, "events_with_address": 6, "events_with_agent_version": 5,
+    }
     assert activity["last_30_days"] == activity["period"]
     assert activity["daily"][0] == {
-        "day": older.isoformat(), "distinct_addresses": None, "distinct_installations": 1,
-        "distinct_address_installation_pairs": None, "events": 1,
-        "events_with_address": 0, "events_with_agent_version": 1,
+        "day": older.isoformat(), "distinct_addresses": 1, "distinct_installations": 1,
+        "distinct_address_installation_pairs": 1, "events": 1,
+        "events_with_address": 1, "events_with_agent_version": 1,
     }
     claude, opencode, pi = activity["by_adapter"]
     assert pi["period"]["distinct_installations"] == 0
-    assert claude["period"]["distinct_addresses"] == 2
+    assert claude["period"]["distinct_addresses"] == 4
     assert claude["period"]["distinct_installations"] == 3
     assert opencode["period"]["distinct_addresses"] == 1
     assert opencode["period"]["distinct_installations"] == 1
     by_version = {(row["adapter"], row["agent_version"]): row for row in activity["by_agent_version"]}
-    assert by_version["claude-code", "2.1.311"]["distinct_addresses"] == 1
+    assert by_version["claude-code", "2.1.311"]["distinct_addresses"] == 2
     assert by_version["claude-code", "2.1.312"]["distinct_address_installation_pairs"] == 2
-    assert by_version["claude-code", None]["distinct_addresses"] is None
+    assert by_version["claude-code", None]["distinct_addresses"] == 1
     assert by_version["opencode", "2.2.7"]["distinct_installations"] == 1
     assert snapshot["versions"][-1]["version"] == "0.5.4"
 
@@ -88,10 +96,33 @@ def test_distinct_addresses_installations_pairs_and_versions(tmp_path):
     html = render_html(snapshot)
     with database_connection(database, read_only=True) as connection:
         digests = {row[0] for row in connection.execute("SELECT address_digest FROM events") if row[0] is not None}
-        assert len(digests) == 2 and all(len(digest) == 32 for digest in digests)
-    for value in (SAME_ADDRESS, OTHER_ADDRESS, first, second, KEY, *(digest.hex() for digest in digests)):
+        assert len(digests) == 4 and all(len(digest) == 32 for digest in digests)
+    for value in (SAME_ADDRESS, OTHER_ADDRESS, "192.0.2.99", "192.0.2.100", first, second, KEY,
+                  *(digest.hex() for digest in digests)):
         assert value not in encoded
         assert value not in html
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("make_batch", [batch, v2])
+def test_queued_upload_uses_first_accepted_peer_and_actual_receipt_day(tmp_path, adapter, make_batch):
+    database = tmp_path / "usage.sqlite3"
+    app = create_app(database, address_key=KEY, store_addresses=True)
+    oldest = TODAY - timedelta(days=BACKFILL_DAYS)
+    expired = event(oldest - timedelta(days=1))
+    queued = make_batch(uuid4().hex, expired, event(oldest), event(TODAY - timedelta(days=1)), adapter=adapter)
+    assert submit(app, queued, REMOTE_ADDR=SAME_ADDRESS)[0] == 204
+    assert submit(app, queued, REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+    assert submit(app, make_batch(uuid4().hex, expired, adapter=adapter), REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
+
+    activity = report(database, today=TODAY, days=BACKFILL_DAYS + 1)["activity"]
+    assert activity["period"]["events"] == activity["period"]["events_with_address"] == 2
+    assert activity["period"]["distinct_addresses"] == 1
+    assert activity["today"]["events"] == 0
+    assert activity["daily"][0]["events_with_address"] == activity["daily"][-2]["events_with_address"] == 1
+    with database_connection(database, read_only=True) as connection:
+        peers = connection.execute("SELECT day, address FROM observed_network_addresses")
+        assert [tuple(row) for row in peers] == [(TODAY.isoformat(), ip_address(SAME_ADDRESS).packed)]
 
 
 @pytest.mark.parametrize("peer", [
@@ -150,9 +181,12 @@ def test_private_address_storage_is_optional_and_pruned(tmp_path, monkeypatch):
     storage_disabled = create_app(database, address_key=KEY, store_addresses=False)
     assert submit(storage_disabled, v2(uuid4().hex, event(tomorrow)), REMOTE_ADDR=OTHER_ADDRESS)[0] == 204
     with database_connection(database, read_only=True) as connection:
-        assert [tuple(row) for row in connection.execute(
-            "SELECT day, address FROM observed_network_addresses ORDER BY day",
-        )] == [(day.isoformat(), ip_address(SAME_ADDRESS).packed) for day in (TODAY, tomorrow)]
+        rows = connection.execute("SELECT day, address FROM observed_network_addresses")
+        assert {tuple(row) for row in rows} == {
+            (TODAY.isoformat(), ip_address(SAME_ADDRESS).packed),
+            (TODAY.isoformat(), ip_address(OTHER_ADDRESS).packed),
+            (tomorrow.isoformat(), ip_address(SAME_ADDRESS).packed),
+        }
     public_report = report(database, today=tomorrow)
     assert public_report["activity"]["period"]["distinct_addresses"] == 3
     assert SAME_ADDRESS not in json.dumps(public_report) and SAME_ADDRESS not in render_html(public_report)
