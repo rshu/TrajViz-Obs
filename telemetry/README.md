@@ -88,7 +88,9 @@ Use the actual database path if it differs from the local example. Run `python -
 
 ## Reports
 
-To refresh the report without opening it in a browser, run the publisher as a separate process. It writes both files immediately, then refreshes them from the same snapshot on each interval. Each file replaces its previous copy atomically. Writers use a hidden lock file beside the HTML report to coordinate updates. A power loss between replacements can leave the two files out of sync until the next refresh. Stop the publisher with Ctrl+C or SIGTERM.
+To refresh the report without opening it in a browser, run the publisher as a separate process. It writes both files immediately, then refreshes them from the same snapshot on each interval. Stop the publisher with Ctrl+C or SIGTERM.
+
+Each file replaces its previous copy atomically. Writers coordinate through a hidden lock file beside the HTML report. If a Python reader needs both files from the same refresh, read them together inside `with telemetry.locking.writer_lock(html_path):`. A power loss between replacements can leave the two files out of sync until the next refresh.
 
 ```sh
 python -m telemetry --database "$usage_db" publish \

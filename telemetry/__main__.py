@@ -45,6 +45,8 @@ _LOCAL_HOST = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", re.IGNOR
 class _LocalServer(ThreadingMixIn, WSGIServer):
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+    # Several agents can flush retries at once while a browser opens the report.
+    request_queue_size = max(64, WSGIServer.request_queue_size)
 
     def server_bind(self) -> None:
         # HTTPServer looks up the host name via reverse DNS, which can stall

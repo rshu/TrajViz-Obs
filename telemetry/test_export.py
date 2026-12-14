@@ -126,8 +126,15 @@ def test_cli_serves_live_report_and_ingests_events_on_the_same_port(tmp_path, mo
                     "feature": "help", "outcome": "success", "duration_bucket": "lt_100ms", "version": "1.0.0",
                 }],
             })
-            status, _, body = request("POST", "/v1/events", body=payload, headers={"Content-Type": "application/json"})
-            assert (status, body) == (204, b"")
+
+            def upload(_):
+                status, _, body = request("POST", "/v1/events", body=payload, headers={"Content-Type": "application/json"})
+                assert (status, body) == (204, b"")
+
+            # Simultaneous retries must all be acknowledged and count once.
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                list(pool.map(upload, range(24)))
+
             status, _, page = request("GET")
             assert status == 200
             snapshot = json.loads(embedded_text(page.decode("utf-8")))

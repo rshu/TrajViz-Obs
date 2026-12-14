@@ -15,6 +15,7 @@ import pytest
 
 from . import export, publish
 from .collector import DEFAULT_RETENTION_DAYS, _record, init_database, utc_day
+from .locking import writer_lock
 from .test_export import embedded_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,12 +27,15 @@ def _await_invocations(html: Path, json_copy: Path, count: int, worker: subproce
         if worker.poll() is not None:
             pytest.fail(f"Publisher stopped with {worker.returncode}: {worker.stderr.read()}")
         try:
-            html_report = json.loads(embedded_text(html.read_text(encoding="utf-8")))
-            json_report = json.loads(json_copy.read_text(encoding="utf-8"))
+            # Read one generation. Windows can also deny opens during file replacement.
+            with writer_lock(html):
+                html_report = json.loads(embedded_text(html.read_text(encoding="utf-8")))
+                json_report = json.loads(json_copy.read_text(encoding="utf-8"))
         except FileNotFoundError:
             pass
         else:
-            if html_report == json_report and sum(row["invocations"] for row in json_report["engagement"]) == count:
+            assert html_report == json_report
+            if sum(row["invocations"] for row in json_report["engagement"]) == count:
                 return
         sleep(0.03)
     pytest.fail(f"Publisher did not write matching HTML and JSON reports with {count} tracked actions.")
