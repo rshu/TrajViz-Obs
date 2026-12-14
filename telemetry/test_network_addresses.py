@@ -12,14 +12,14 @@ from contextlib import closing
 from ipaddress import ip_address
 from threading import Thread
 from uuid import uuid4
-from wsgiref.simple_server import WSGIServer, make_server
+from wsgiref.simple_server import make_server
 
 import pytest
 
 from bridge.telemetry_protocol import AGENT_VERSION_SCHEMA
 
 from . import collector, network
-from .__main__ import _QuietHandler
+from .__main__ import _LocalServer, _QuietHandler
 from .collector import EVENTS_PATH, create_app, database_connection
 from .credentials import REGISTRY_ENV
 from .report import report
@@ -27,7 +27,7 @@ from .test_collector import batch, event
 from .test_ingestion_controls import TODAY
 
 
-class _IPv6Server(WSGIServer):
+class _IPv6Server(_LocalServer):
     address_family = socket.AF_INET6
 
 
@@ -143,7 +143,7 @@ def test_native_collector_address_is_locally_assigned():
 
 
 @pytest.mark.parametrize(("host", "server_class"), [
-    pytest.param("127.0.0.1", WSGIServer, id="ipv4"),
+    pytest.param("127.0.0.1", _LocalServer, id="ipv4"),
     pytest.param("::1", _IPv6Server, id="ipv6"),
 ])
 def test_collect_and_deduplicate_real_loopback_addresses(tmp_path, monkeypatch, host, server_class):

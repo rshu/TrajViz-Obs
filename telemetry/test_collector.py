@@ -19,7 +19,7 @@ from wsgiref.util import setup_testing_defaults
 
 from bridge.telemetry_protocol import MAX_BATCH, MAX_BODY
 
-from .__main__ import _QuietHandler
+from .__main__ import _LocalServer, _QuietHandler
 from .collector import (
     EVENTS_PATH,
     create_app,
@@ -28,6 +28,10 @@ from .collector import (
     prune,
 )
 from .report import report
+
+
+def local_server(app):
+    return make_server("127.0.0.1", 0, app, server_class=_LocalServer, handler_class=_QuietHandler)
 
 
 def event(day: date, feature: str = "overview", *, outcome: str = "success", bucket: str = "lt_100ms",
@@ -202,7 +206,7 @@ class CollectorTest(unittest.TestCase):
         ]
         opener = build_opener(ProxyHandler({}))
         with (patch("telemetry.collector.utc_day", return_value=self.today) as clock,
-              make_server("127.0.0.1", 0, self.app, handler_class=_QuietHandler) as server):
+              local_server(self.app) as server):
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:

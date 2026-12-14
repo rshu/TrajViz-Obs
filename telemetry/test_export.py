@@ -56,6 +56,16 @@ def test_cli_exports_the_same_snapshot_as_json_and_html(tmp_path):
     assert not list(html_file.parent.glob(".trajviz-obs-*.tmp"))
 
 
+def test_loopback_startup_does_not_require_reverse_dns(monkeypatch):
+    def unexpected_lookup(*_args):
+        pytest.fail("The collector should use its bound address directly")
+
+    monkeypatch.setattr("socket.gethostbyaddr", unexpected_lookup)
+    with command._LocalServer(("127.0.0.1", 0), command._QuietHandler) as server:
+        assert server.base_environ["SERVER_NAME"] == "127.0.0.1"
+        assert int(server.base_environ["SERVER_PORT"]) == server.server_port > 0
+
+
 def test_cli_serves_live_report_and_ingests_events_on_the_same_port(tmp_path, monkeypatch):
     monkeypatch.delenv("TRAJVIZ_OBS_INGEST_CREDENTIALS", raising=False)
     database = tmp_path / "usage.sqlite3"

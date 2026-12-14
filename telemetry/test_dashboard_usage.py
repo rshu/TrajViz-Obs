@@ -10,16 +10,15 @@ from queue import Queue
 from threading import Thread
 from time import monotonic, sleep
 from urllib.request import ProxyHandler, Request, build_opener
-from wsgiref.simple_server import make_server
 
 import pytest
 
 from scripts.e2e_fixtures import native_run
 
-from .__main__ import _QuietHandler
 from .collector import create_production_app, utc_day
 from .credentials import issue_credential
 from .report import report
+from .test_collector import local_server
 
 
 @pytest.mark.parametrize("kind, actions", [
@@ -36,7 +35,7 @@ def test_dashboard_usage_callbacks(tmp_path, client_bridge, kind, actions, adapt
     registry = tmp_path / "credentials.json"
     token = issue_credential(registry, "dashboard-test")
     app = create_production_app(database, credentials=registry)
-    with make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as collector:
+    with local_server(app) as collector:
         Thread(target=collector.serve_forever, daemon=True).start()
         try:
             env = {**os.environ, "GRADIO_ANALYTICS_ENABLED": "false",

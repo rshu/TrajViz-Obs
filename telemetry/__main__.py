@@ -9,7 +9,7 @@ import sqlite3
 import sys
 from datetime import date
 from pathlib import Path
-from socketserver import ThreadingMixIn
+from socketserver import TCPServer, ThreadingMixIn
 from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 from wsgiref.types import WSGIApplication
@@ -45,6 +45,13 @@ _LOCAL_HOST = re.compile(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", re.IGNOR
 class _LocalServer(ThreadingMixIn, WSGIServer):
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        # HTTPServer looks up the host name via reverse DNS, which can stall
+        # even on loopback. The numeric address is already the intended name.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+        self.setup_environ()
 
 
 class _QuietHandler(WSGIRequestHandler):

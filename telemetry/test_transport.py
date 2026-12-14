@@ -13,11 +13,9 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Thread
-from wsgiref.simple_server import make_server
 
 import pytest
 
-from .__main__ import _QuietHandler
 from .collector import (
     EVENTS_PATH,
     create_app,
@@ -25,6 +23,7 @@ from .collector import (
     database_connection,
 )
 from .report import report
+from .test_collector import local_server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +44,7 @@ def test_pi_negotiated_versions_consent_and_shared_network_counts(tmp_path, clie
     database = tmp_path / "usage.sqlite3"
     queue = tmp_path / "sender"
     app = create_app(database, address_key="91" * 32)
-    with make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as collector:
+    with local_server(app) as collector:
         Thread(target=collector.serve_forever, daemon=True).start()
         env = {**os.environ, "TRAJVIZ_OBS_TELEMETRY": "1", "TRAJVIZ_OBS_TELEMETRY_TOKEN": "",
                "TRAJVIZ_OBS_TELEMETRY_URL": f"http://127.0.0.1:{collector.server_port}{EVENTS_PATH}",
@@ -105,8 +104,7 @@ def test_isolated_senders_and_report(tmp_path, client_bridge):
             return []
         return collector(environ, start_response)
 
-    with (make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as server,
-          make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as redirect):
+    with local_server(app) as server, local_server(app) as redirect:
         redirect_port = redirect.server_port
         for listener in (server, redirect):
             Thread(target=listener.serve_forever, daemon=True).start()
@@ -175,7 +173,7 @@ def test_cohort_reconciles_after_lost_acknowledgement(tmp_path, client_bridge):
 
         return collector(environ, respond)
 
-    with make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as server:
+    with local_server(app) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         base_env = {**os.environ, "TRAJVIZ_OBS_TELEMETRY_URL": f"http://127.0.0.1:{server.server_port}{EVENTS_PATH}",
                     "TRAJVIZ_OBS_TELEMETRY_TOKEN": ""}
@@ -255,7 +253,7 @@ def test_production_ingest_rotation_and_private_status(tmp_path, client_bridge):
     opencode_token = credentials("issue", "opencode-pilot").strip()
     assert set(credentials("list").splitlines()) == {"claude-pilot", "opencode-pilot"}
     app = create_production_app(database, credentials=registry)
-    with make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as server:
+    with local_server(app) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         base = {**os.environ, "TRAJVIZ_OBS_TELEMETRY": "1",
                 "TRAJVIZ_OBS_TELEMETRY_URL": f"http://127.0.0.1:{server.server_port}{EVENTS_PATH}"}
@@ -322,7 +320,7 @@ def test_http_retry_after_and_permanent_rejection_do_not_block_healthy_events(tm
         return []
 
     queue = tmp_path / "queue"
-    with make_server("127.0.0.1", 0, app, handler_class=_QuietHandler) as server:
+    with local_server(app) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         env = {**os.environ, "TRAJVIZ_OBS_TELEMETRY": "1", "TRAJVIZ_OBS_TELEMETRY_TOKEN": "",
                "TRAJVIZ_OBS_TELEMETRY_URL": f"http://127.0.0.1:{server.server_port}{EVENTS_PATH}",
