@@ -56,8 +56,19 @@
     #network-panel .subtle { margin: 0; }
     #network-panel .field { color: var(--accent); cursor: pointer; }
     #recorded-ips { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
-    #peers code { color: var(--accent); font-size: .95rem; }
+    #peers { --ip-width: clamp(6.5rem, 32vw, 14rem); max-height: min(65vh, 36rem); scroll-padding-inline-start: var(--ip-width); }
+    #peers code { display: block; color: var(--accent); font-size: .9rem; white-space: normal; overflow-wrap: anywhere; }
     #peers .local-ip { color: #14634e; background: #e5f5ef; border-radius: 6px; padding: .2rem .45rem; font-weight: 650; }
+    #peers th, #peers td { white-space: nowrap; }
+    #peers th:first-child { position: sticky; left: 0; width: var(--ip-width); min-width: var(--ip-width); max-width: var(--ip-width); border-right: 1px solid var(--line); }
+    #peers tbody th { background: var(--surface); }
+    #peers tbody tr:nth-child(even) th { background: #f7fafb; }
+    #peers thead th:first-child { z-index: 2; }
+    #peers thead th { padding: 0; }
+    #peers th button { width: 100%; padding: .65rem; border: 0; background: transparent; color: inherit; font-weight: inherit; text-align: inherit; outline-offset: -3px; }
+    #peers th button:hover, #peers th[aria-sort] { color: #09588c; background: #e0eff8; }
+    #peers th button span { margin-inline-start: .4rem; color: var(--muted); }
+    #peers th[aria-sort] span { color: inherit; }
     #network-pages { display: flex; align-items: center; justify-content: flex-end; gap: .7rem; margin-top: .8rem; }
     #network-pages button { padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 5px; background: white; }
     .block { margin-top: 16px; }
@@ -113,6 +124,9 @@
       main { padding-top: 14px; }
       .pair { grid-template-columns: 1fr; }
       .pad { padding: 12px; }
+      #peers th button { padding-inline: .45rem; }
+      #peers tbody th { padding-inline: .35rem; }
+      #peers code { font-size: .8rem; }
       .pair { gap: 9px; }
     }
   </style>
@@ -148,6 +162,7 @@
           </label>
         </div>
         <div id="peers" class="table-wrap block" role="region" aria-labelledby="peer-title" tabindex="0"></div>
+        <p id="peer-dates" class="subtle" data-copy="peerDates"></p>
         <div id="network-pages" hidden>
           <button type="button" id="peers-prev" data-copy="previousPage"></button>
           <span id="peer-range" class="subtle" role="status"></span>
@@ -246,9 +261,16 @@
       noPeers: ['No IP addresses recorded in this period.', '所选时段内没有记录到 IP 地址。'],
       peerIP: ['IP address', 'IP 地址'],
       peerType: ['Type', '类型'],
+      peerJoined: ['Join date (UTC)', '加入日期（UTC）'],
       peerFirst: ['First upload (UTC)', '首次上传（UTC）'],
       peerLast: ['Last upload (UTC)', '最近上传（UTC）'],
       peerDays: ['Upload days', '上传天数'],
+      peerDates: [
+        'Join date is the earliest upload still on record for each IP. First upload, last upload and upload days cover the selected period.',
+        '加入日期取该 IP 现存记录中最早的上传日期。首次上传、最近上传和上传天数仅统计所选时段。',
+      ],
+      sortAscending: ['Sort by {column}, ascending', '按{column}升序排列'],
+      sortDescending: ['Sort by {column}, descending', '按{column}降序排列'],
       ip_loopback: ['Loopback', '回环地址'],
       ip_local: ['Local', '本机'],
       ip_linkLocal: ['Link-local', '链路本地地址'],
@@ -629,37 +651,119 @@
     const networkData = element('private-network');
     const network = networkData ? JSON.parse(networkData.textContent) : null;
     const peerPageSize = 50;
+    const peerColumns = [
+      ['ip_address', 'peerIP'], ['type', 'peerType'], ['joined', 'peerJoined'],
+      ['first_seen', 'peerFirst'], ['last_seen', 'peerLast'], ['observed_days', 'peerDays'],
+    ];
+    const peerSortKey = 'trajviz-obs-usage-ip-sort';
+    let peerSort = 'ip_address';
+    let peerDescending = false;
+    let peers = [];
     let peerOffset = 0;
     const recordedIPs = element('recorded-ips');
+    if (network) {
+      try {
+        const [field, direction] = (localStorage.getItem(peerSortKey) || '').split(':');
+        if (peerColumns.some(([key]) => key === field) && ['asc', 'desc'].includes(direction)) {
+          peerSort = field;
+          peerDescending = direction === 'desc';
+        }
+      } catch { /* Sorting also works when browser storage is disabled. */ }
+    }
+
+    function sortedPeers(grouped) {
+      // The server orders the packed IP bytes, IPv4 first. Stable sorts keep that order for ties.
+      let rows = [...network.addresses];
+      if (grouped) {
+        const local = network.local_row;
+        rows.splice(network.local_index, 0, local);
+        rows = rows.filter(row => row === local || (row.type !== 'loopback' && row.ip_address !== local.ip_address));
+      }
+      if (peerSort === 'ip_address') return peerDescending ? rows.reverse() : rows;
+      const collator = new Intl.Collator(locale);
+      return rows.sort((a, b) => {
+        const order = peerSort === 'type' ? collator.compare(t('ip_' + a.type), t('ip_' + b.type))
+          : a[peerSort] < b[peerSort] ? -1 : a[peerSort] > b[peerSort] ? 1 : 0;
+        return peerDescending ? -order : order;
+      });
+    }
+
+    function peerHeader([field, label], index) {
+      const active = field === peerSort;
+      const nextDescending = active ? !peerDescending : field !== 'ip_address' && field !== 'type';
+      const button = node('button', t(label));
+      button.type = 'button';
+      button.title = t(nextDescending ? 'sortDescending' : 'sortAscending', { column: t(label) });
+      const arrow = node('span', active ? (peerDescending ? '↓' : '↑') : '↕');
+      arrow.setAttribute('aria-hidden', 'true');
+      button.append(arrow);
+      button.addEventListener('focus', () => {
+        if (button.matches(':focus-visible')) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
+      button.addEventListener('click', () => {
+        peerSort = field;
+        peerDescending = nextDescending;
+        try { localStorage.setItem(peerSortKey, field + (peerDescending ? ':desc' : ':asc')); }
+        catch { /* Keep the choice for this page. */ }
+        peerOffset = 0;
+        drawNetwork();
+        const header = element('peers').querySelectorAll('thead button')[index];
+        header.focus({ preventScroll: true });
+        header.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
+      return button;
+    }
+
     function drawNetwork() {
       if (!network) return;
       const { collector_lan: lan, local_row: local, generated_at: stamp } = network;
       const grouped = local && !recordedIPs.checked;
-      const addresses = grouped
-        ? [local, ...network.addresses.filter(row => row.type !== 'loopback' && row.ip_address !== local.ip_address)]
-        : network.addresses;
+      peers = sortedPeers(grouped);
       element('network-panel').hidden = false;
       element('network-time').textContent = t('networkUpdated') + ' · ' + stamp.slice(0, 16).replace('T', ' ') + ' UTC';
       element('recorded-option').hidden = !local;
       const detail = lan ? [lan.ip_address, lan.interface, t('ip_' + lan.type)].join(' · ') : t('unavailable');
       element('network-hint').textContent = grouped ? t('lanHint') : t('lanTitle') + ' · ' + detail;
-      element('peer-title').textContent = t('peerTitle', { count: valueLabel(addresses.length) });
-      const rows = addresses.slice(peerOffset, peerOffset + peerPageSize).map(row => [
-        node('code', row.ip_address),
+      element('peer-title').textContent = t('peerTitle', { count: valueLabel(peers.length) });
+      element('peer-dates').hidden = !peers.length;
+      element('network-pages').hidden = peers.length <= peerPageSize;
+      drawPeerPage();
+    }
+
+    function peerAddress(ip) {
+      // Wrap long addresses between components without changing the copied text.
+      const code = node('code');
+      for (const part of ip.split(/([.:]+)/)) {
+        code.append(part);
+        if (/^[.:]/.test(part)) code.append(node('wbr'));
+      }
+      return code;
+    }
+
+    function drawPeerPage() {
+      const { collector_lan: lan, local_row: local } = network;
+      const rows = peers.slice(peerOffset, peerOffset + peerPageSize).map(row => [
+        peerAddress(row.ip_address),
         row === local ? node('span', t('ip_local') + ' · ' + lan.interface, 'local-ip') : t('ip_' + row.type),
-        row.first_seen, row.last_seen, valueLabel(row.observed_days),
+        row.joined, row.first_seen, row.last_seen, valueLabel(row.observed_days),
       ]);
-      element('peers').replaceChildren(rows.length
-        ? table(labels(['peerIP', 'peerType', 'peerFirst', 'peerLast', 'peerDays']), rows, { rowHeader: true, numeric: [4] })
-        : node('p', t('noPeers'), 'subtle'));
-      element('network-pages').hidden = addresses.length <= peerPageSize;
+      const target = element('peers');
+      if (!rows.length) {
+        target.replaceChildren(node('p', t('noPeers'), 'subtle'));
+        return;
+      }
+      const grid = table(peerColumns.map(peerHeader), rows, { rowHeader: true, numeric: [5] });
+      const active = peerColumns.findIndex(([field]) => field === peerSort);
+      grid.tHead.rows[0].cells[active].setAttribute('aria-sort', peerDescending ? 'descending' : 'ascending');
+      target.replaceChildren(grid);
+      target.scrollTop = 0;
       element('peer-range').textContent = valueLabel(peerOffset + 1) + '–' + valueLabel(peerOffset + rows.length);
       element('peers-prev').disabled = peerOffset === 0;
-      element('peers-next').disabled = peerOffset + rows.length >= addresses.length;
+      element('peers-next').disabled = peerOffset + rows.length >= peers.length;
     }
     recordedIPs.addEventListener('change', () => { peerOffset = 0; drawNetwork(); });
-    element('peers-prev').addEventListener('click', () => { peerOffset -= peerPageSize; drawNetwork(); });
-    element('peers-next').addEventListener('click', () => { peerOffset += peerPageSize; drawNetwork(); });
+    element('peers-prev').addEventListener('click', () => { peerOffset -= peerPageSize; drawPeerPage(); });
+    element('peers-next').addEventListener('click', () => { peerOffset += peerPageSize; drawPeerPage(); });
 
     function drawChart(target, title, metric, rows, dates, { address = false } = {}) {
       heading(target, title);

@@ -8,6 +8,7 @@ import re
 import sqlite3
 from datetime import date
 from ipaddress import ip_address
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,7 @@ import pytest
 from . import __main__ as command
 from . import address_report as addresses
 from . import collector, export
-from .address_report import address_report, local_display_row
+from .address_report import address_report, local_display_row, private_snapshot
 from .collector import create_app
 from .export import live_json_path, write_private_html
 from .test_collector import batch, event
@@ -76,6 +77,70 @@ def test_address_report_sorts_numerically_and_summarizes_the_selected_days(addre
     ]
 
 
+def test_private_join_dates_respect_retention_and_historical_report_end(address_database):
+    collector.init_database(address_database)
+    with sqlite3.connect(address_database) as connection:
+        connection.executemany(
+            "INSERT INTO observed_network_addresses VALUES (?, ?)",
+            [(day, ip_address(ip).packed) for day, ip in [
+                ("2026-11-12", "192.0.2.10"),  # Outside the 32 retained days.
+                ("2026-11-13", "::1"), ("2026-12-12", "127.0.0.1"),
+                ("2026-12-12", "100.85.1.2"), ("2026-12-13", "10.0.0.2"),
+            ]],
+        )
+    options = dict(today=TODAY, retention_days=32, as_of=date(2026, 12, 13), days=2)
+    aggregate, network = private_snapshot(address_database, **options)
+    rows = {row["ip_address"]: row for row in network["addresses"]}
+    assert list(rows) == ["10.0.0.2", "100.85.1.2", "127.0.0.1", "192.0.2.2", "192.0.2.10", "2001:db8::2"]
+    assert network["local_index"] == 1
+    assert network["local_row"]["joined"] == "2026-11-13"
+    assert network["local_row"]["observed_days"] == 1
+    assert rows["127.0.0.1"]["joined"] == "2026-12-12"
+    assert rows["192.0.2.10"]["joined"] == "2026-12-11"
+    assert rows["192.0.2.10"]["first_seen"] == "2026-12-12"
+    assert rows["192.0.2.2"]["last_seen"] == "2026-12-12"
+    assert "joined" not in address_report(address_database, **options)["addresses"][0]
+    assert "192.0.2.10" not in json.dumps(aggregate)
+
+
+def test_private_table_sorts_all_pages_in_browser(address_database, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    collector.init_database(address_database)
+    with sqlite3.connect(address_database) as connection:
+        connection.executemany("INSERT INTO observed_network_addresses VALUES (?, ?)", [
+            (TODAY.isoformat(), ip_address(f"10.0.0.{n}").packed) for n in range(1, 51)
+        ])
+    snapshot, network = private_snapshot(address_database, today=TODAY, days=3, retention_days=365)
+    path = tmp_path / "addresses.html"
+    path.write_text(export.render_private_html(snapshot, network), encoding="utf-8")
+    with playwright.sync_playwright() as pw:
+        channel = None if Path(pw.chromium.executable_path).is_file() else "chrome"
+        try:
+            browser = pw.chromium.launch(channel=channel)
+        except playwright.Error as exc:
+            if "not found" in str(exc):
+                pytest.skip("Install Playwright Chromium or Chrome to test private report controls.")
+            raise
+        page = browser.new_page()
+        page.goto(path.as_uri())
+        ips = page.locator("#peers tbody code")
+        assert ips.all_text_contents()[:2] == ["10.0.0.1", "10.0.0.2"]
+        page.get_by_role("button", name="IP address", exact=True).click()
+        assert ips.all_text_contents()[:2] == ["2001:db8::10", "2001:db8::2"]
+        page.locator("#peers-next").click()
+        assert ips.count() == 4
+        joined = page.get_by_role("button", name="Join date (UTC)")
+        joined.press("Enter")
+        assert ips.count() == 50 and page.locator("#peers-prev").is_disabled()
+        assert page.locator("#peers th[aria-sort]").get_attribute("aria-sort") == "descending"
+        joined.press("Space")
+        assert ips.first.text_content() == "192.0.2.10"
+        page.locator('[data-language="zh-CN"]').click()
+        assert page.locator("#peers th[aria-sort]").get_attribute("aria-sort") == "ascending"
+        assert ips.first.text_content() == "192.0.2.10"
+        browser.close()
+
+
 def test_private_address_command_renders_table_or_explicit_json(address_database, monkeypatch, capsys):
     monkeypatch.setattr(command, "utc_day", lambda: TODAY)
     options = ["--database", str(address_database), "addresses", "--days", "2", "--as-of", "2026-12-13"]
@@ -111,7 +176,7 @@ def test_private_file_stays_out_of_live_report_and_exports(tmp_path, monkeypatch
     assert network["total_addresses"] == 1
     assert network["addresses"][0]["ip_address"] == "127.0.0.1"
     assert network["addresses"][0]["type"] == "loopback"
-    assert network["local_row"] == {"ip_address": "100.85.1.2", "type": "local",
+    assert network["local_row"] == {"ip_address": "100.85.1.2", "type": "local", "joined": TODAY.isoformat(),
                                     "first_seen": TODAY.isoformat(), "last_seen": TODAY.isoformat(), "observed_days": 1}
     if os.name != "nt":
         assert private.stat().st_mode & 0o777 == 0o600
@@ -134,8 +199,8 @@ def test_display_groups_local_addresses_by_distinct_utc_day_only(address_databas
         connection.executemany("INSERT INTO observed_network_addresses VALUES (?, ?)",
                                [(day, ip_address(ip).packed) for day, ip in events])
         raw = address_report(connection, today=TODAY, days=3)
-        assert local_display_row(connection, raw) == {
-            "ip_address": "100.85.1.2", "type": "local", "first_seen": "2026-12-12",
+        assert local_display_row(connection, raw, retained_from="2026-12-01") == {
+            "ip_address": "100.85.1.2", "type": "local", "joined": "2026-12-11", "first_seen": "2026-12-12",
             "last_seen": "2026-12-14", "observed_days": 3,
         }
         assert raw["total_addresses"] == 8

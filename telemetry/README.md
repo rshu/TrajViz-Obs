@@ -129,6 +129,10 @@ python -m telemetry --database "$usage_db" serve --show-addresses
 
 **Unique IP addresses** groups local uploads under the collector’s current LAN IP, marked **Local**. Each UTC day counts once per displayed IP. Select **Show recorded IPs** to see the original connections, including `127.0.0.1` and `::1`. The **IP counts** section always counts recorded connections. Other client IPs stay unchanged.
 
+In the live dashboard or a saved private report, click a column heading to sort the full list. Click again to reverse the order. IP addresses sort numerically, with IPv4 first in ascending order. The browser remembers the column and direction when storage is available.
+
+**Join date** is the earliest retained upload from that IP through the report end date. It can predate the selected period. **First upload**, **Last upload**, and **Upload days** use only the selected period. Several installations may share an IP.
+
 The private table uses the UTC day the collector received each upload. A batch containing a week of queued events adds one observation for the upload day. Earlier keyed digests cannot be converted back into IPs.
 
 The LAN IP is detected on the computer generating the report, even for a historical period. Windows, Linux, and macOS use local routes and interfaces without contacting an IP lookup service. If no suitable LAN address is available, the table shows the original connections.
