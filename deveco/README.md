@@ -38,6 +38,146 @@ Keep the checkout and its dependencies in place. Quit DevEco Code and relaunch i
 deveco /absolute/path/to/project
 ```
 
+## Run a fixed test plan (optional)
+
+The default plugin observes the session. To run tests, enable the separate `dist/validation.js` entry in a trusted project. It registers a single tool called `run_validation`. The agent supplies a suite name. The host chooses the executable, files, test suites, expected counts and deadline.
+
+This feature targets self-contained, flat Node test suites. Use a Node installation that supports `--permission`, `--test-isolation=none` and the TAP reporter. Node 26 was used for the integration checks. The runner copies the declared inputs into a private temporary directory, limits Node's filesystem reads to that directory and runs each suite in its own process with a minimal environment. Only enable it for code and tests you trust. Node permissions alone cannot safely isolate hostile code.
+
+### Configure the runner
+
+From the project root, review the test files and calculate their SHA-256 digests.
+
+```sh
+shasum -a 256 test/independent.test.mjs test/project.test.mjs
+```
+
+Add the validation entry alongside your current plugins in a host-controlled configuration for that workspace. Substitute your absolute paths, reviewed digests and expected test counts. Include every source dependency under `files`. The two test entry points are added automatically. Keep the configuration outside the agent's write permissions.
+
+```json
+{
+  "plugin": [
+    "/absolute/path/TrajViz-Obs/deveco/dist/index.js",
+    [
+      "/absolute/path/TrajViz-Obs/deveco/dist/validation.js",
+      {
+        "workspace": "/absolute/path/project",
+        "node": "/absolute/path/to/node",
+        "policy": "all",
+        "files": ["src/countdown.ts"],
+        "suites": [
+          {"name": "independent", "path": "test/independent.test.mjs", "tests": 28, "sha256": "<reviewed digest>"},
+          {"name": "project", "path": "test/project.test.mjs", "tests": 14, "sha256": "<reviewed digest>"}
+        ],
+        "timeoutMs": 10000
+      }
+    ]
+  ]
+}
+```
+
+Restart DevEco Code and ask the agent to call `run_validation` with `{"suite":"independent"}`. With the default `all` policy, the runner executes every required suite in the configured order even if the first one fails. No second model turn is needed to schedule the next suite. An agent can still choose to skip the tool entirely. Require a complete receipt for the intended revision before accepting a pass.
+
+### Interpret a result
+
+- **Passed** requires the expected test counts, consistent TAP results and successful exits for every suite.
+- **Failed** records a confirmed assertion failure, even if another suite passes. Check `remaining` and the per-suite results to see whether the entire plan ran.
+- **Incomplete** means the evidence cannot justify a pass. Examples include skipped tests, timeouts, unsupported output and missing checks. Invalid paths, changed test digests and a changed source snapshot reject the call.
+
+The receipt contains the input revision, suite counts, exits, durations and which suites actually ran. Workflow links a subsequent one-word `PASS`, `FAIL` or `INCOMPLETE` to the preceding check and shows disagreements in English and Simplified Chinese. A green test plan covers its declared tests only. Build, device and interaction checks require their own evidence.
+
+For a comparison run, use `"policy": "single"` with the same configuration, tool name and prompt. Each invocation runs the requested suite. The host combines receipts for an unfinished plan only within the same session, user turn and input revision. Repeat a request to rerun that suite. A completed round clears the partial state.
+
+To compare the policies fairly, start each arm with a fresh copy of the same files, fixed model settings and equal budgets. Alternate the order and control prompt caching. Count missing suites and incorrect conclusions separately. Include all turns and retries in token, time and cost totals.
+
+## Check a HomeTrans migration and record each phase
+
+The optional `dist/migration.js` entry adds one tool, `migration_check`. The default observer stays read-only. The host chooses the workspace, product, checks, source files and a private directory outside the project. In manual mode the model selects only a phase. Each completed invocation records the findings, including blocked and failed checks. It never signs, installs or approves an app.
+
+### Check setup without running project code
+
+Create a private output directory outside the workspace and keep it and the plugin configuration outside the agent's write access. Append the entry to the DevEco Code plugin list and replace the example paths. Use a new `runId` for a new migration.
+
+```json
+{
+  "plugin": [
+    [
+      "/opt/TrajViz-Obs/deveco/dist/migration.js",
+      {
+        "workspace": "/work/SimpleProgressHarmony",
+        "outputDir": "/private/checkpoints",
+        "runId": "simple-progress",
+        "environment": {
+          "product": "default",
+          "sdkManifest": "/opt/command-line-tools/sdk/default/openharmony/ets/oh-uni-package.json",
+          "precheckEntry": ".deveco/hometrans-scripts/hmos-precheck/index.mjs"
+        },
+        "platformRequests": ["requests/canvas.json"]
+      }
+    ]
+  ]
+}
+```
+
+Restart DevEco Code and call `migration_check` with `{"phase":"preflight"}`. The tool reads the selected product in `build-profile.json5`, the installed ETS manifest, the HomeTrans entry and importers, and the local `jsonc-parser` package and main file. It never installs a dependency. A static pass confirms file presence and API alignment. Runtime checks can still fail.
+
+Use `platformRequests` for workspace-relative HomeTrans request JSON files. Each must provide an explicit `api_level` or `api_version`. A request for API 22 on an API 26 target blocks the phase. A missing or ambiguous API value gives an incomplete result. Omit this list when no request exists yet. For a known command-line override, also set `environment.requestedApiLevel`. The tool checks the supplied inputs only. It cannot intercept unrelated shell commands or enforce their flags.
+
+### Run the full check on a trusted project
+
+To enable `{"phase":"implementation"}` and `{"phase":"review"}`, add this `checks` object alongside `environment` in the same configuration. Both phases run fresh checks. Use the first after implementation and the second after review.
+
+```json
+{
+  "checks": {
+    "node": "/opt/node/bin/node",
+    "commandlineTools": "/opt/command-line-tools",
+    "changed": [
+      "entry/src/main/ets/pages/Index.ets",
+      "entry/src/main/ets/model/CountdownModel.ts"
+    ],
+    "timeoutMs": 30000
+  }
+}
+```
+
+**Trust boundary.** Enabling `checks` executes the configured HomeTrans code, its dependencies and SDK tools with the host user's privileges. Use a trusted checkout and a reviewed tool installation protected from agent edits. The runner launches Node directly with fixed arguments and a private temporary output directory. It applies a timeout to the CLI. This does not isolate arbitrary project code or its subprocesses.
+
+- Set `changed` to the complete set of changed files under review. The host supplies this list. Omitted changes have no coverage guarantee. Both static backends must report the same ETS inventory. A suppression or uncovered file requires review, even if the CLI exits successfully.
+- To include behavioral tests, add `checks.validation` with `files`, `suites` and optional `timeoutMs` from the fixed test plan above. The runner uses the same workspace and Node executable, runs all suites and records their counts separately. A confirmed assertion failure fails the phase. Missing evidence cannot pass.
+- The host compares inputs before and after execution, including the declared files, test files, SDK and setup evidence, plus project ETS, TS, MJS, JSON and JSON5 files outside dependency, build and cache directories. Keep the SDK and installed dependencies fixed. Source tracking is bounded to 32 MiB and 32,768 directory entries. Use a fresh check after a change.
+- A returned `passed` covers the requested checks only. `blocked` identifies a prerequisite problem. `incomplete` indicates missing or inconsistent evidence. `review` highlights a coverage gap or warning. `failed` records a confirmed error.
+
+### Check a phase when its sub-agent returns
+
+For HomeTrans workflows that use the foreground `task` tool, add an `automatic` mapping beside `environment`. The names must match the configured DevEco sub-agents. Include the `checks` object above for implementation and review.
+
+```json
+{
+  "automatic": {
+    "preflight": "logic-context-builder",
+    "implementation": "logic-coder",
+    "review": "code-reviewer"
+  }
+}
+```
+
+This mode removes the model-facing `migration_check` tool. DevEco runs the mapped checks as part of the task return. The planner's return triggers the setup check, the coder's return triggers implementation checks and the reviewer's return triggers fresh review checks. Map only `preflight` to check setup alone. Omit `automatic` to restore manual calls.
+
+The host matches the task start and return by session and call ID, then checks the child session, workspace, agent and completion time. A cancelled, background, unrelated or unverified delegation produces no passing receipt. A resumed agent must finish its new assignment. No check is triggered by a text claim, a general idle event or an arbitrary file change.
+
+The parent receives a short summary in its existing task result. Inspect `metadata.trajvizMigration` on that result to locate the receipt. A failed check preserves the original task answer and appends the finding. A host error can leave the result incomplete without a checkpoint. A blocked result prevents that invocation from running further checks. The hook does not stop unrelated tools or enforce release policy.
+
+Use a trusted workspace. In automatic mode a configured delegation can start the same host executables as a manual invocation without a separate model request. Keep the scripts and dependency installation protected from changes by the agents under test.
+
+### Read a checkpoint
+
+Open `<outputDir>/<runId>/pipeline-manifest.md` and follow a row to its JSON receipt. The recorder rebuilds the table from the receipts. Identical evidence for the same phase and revision reuses the existing row, including after restart. A new revision or result adds a row. The manifest keeps the first observation time for each distinct state. A repeated state may already appear earlier in the table. Use the returned checkpoint identifier to locate it.
+
+The directory is private host state. Keep manual notes separately. An edited manifest or an unrelated file stops the recorder. A failed index update can be retried from the JSON receipts. If a process was killed, first confirm no writer is active and inspect the run directory for an abandoned `.writing` lock or temporary file. Preserve the receipts before recovery. Start a new run after 1,000 distinct records.
+
+The final approval stays pending. A skipped tool call creates no evidence. Verify that the intended revision has a receipt before accepting an agent's claim.
+
 ## Inspect a session
 
 Complete an assistant response, then run one of these commands in the terminal or choose it in the command palette. Use each command on its own, without arguments.
