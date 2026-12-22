@@ -114,6 +114,13 @@ def test_replay_failed_check_follow_recovery_and_return_to_delegation(tmp_path):
       click("next-check"); at(5);
       click("over"); at(6);
       check(evidence().includes("已验证"), "Missing positive verification");
+      const picker = control("breakpoint");
+      picker.value = "recovered";
+      picker.dispatchEvent(new Event("change"));
+      click("previous-recovered"); at(5);
+      click("failure-2"); at(2);
+      click("next-recovered"); at(5);
+      click("replay-back"); at(6);
       click("showMore"); at(6);
       click("lanes");
       check(!control("lane-6"), "Collapse failed");
@@ -123,6 +130,88 @@ def test_replay_failed_check_follow_recovery_and_return_to_delegation(tmp_path):
       click("over"); at(7);
       click("lane-2"); at(2);
       click("out"); at(0);
+      document.title = "passed";
+    } catch (error) { document.title = String(error); }
+    """
+    _run_navigation(tmp_path, trace, checks)
+
+
+def test_reverse_replay_respects_verification_scope_and_exact_caller(tmp_path):
+    review = _session("review", [
+        _message("review", "edit", 20, _edit("model")),
+        _message("review", "check", 40, _check("red", 27)),
+        _message("review", "claim", 50, _say("All tests passed.")),
+        _message("review", "new", 60, _say("New task"), role="user"),
+        _message("review", "unsupported", 70, _say("Tests passed.")),
+    ], parent="main")
+    source = _session("main", [
+        _message("main", "test", 5, _check("initial", 28)),
+        _message("main", "delegate", 10, _call("first", "review"), _call("second", "review")),
+        _message("main", "other-edit", 30, _edit("other")),
+        _message("main", "done", 80, _say("Task complete.")),
+    ], children=[review])
+    trace = workflow_navigation_data(_load(tmp_path, source))
+    checks = r"""
+    const control = key => document.querySelector('[data-control="' + key + '"]');
+    const click = key => control(key).click();
+    const check = (ok, message) => { if (!ok) throw new Error(message); };
+    const at = n => check(control("lane-" + n).hasAttribute("aria-current"), "Expected #" + n);
+    const choose = option => {
+      const picker = control("breakpoint");
+      picker.value = option;
+      picker.dispatchEvent(new Event("change"));
+    };
+    const reviews = [];
+    window.tvWorkflowClaimReview = (card, trace, index, locale) => {
+      reviews.push([index, locale, trace.steps[index].verification.claim.verdict].join("/"));
+    };
+    try {
+      at(0);
+      check(control("previous-check").disabled, "Previous check wrapped to the end");
+      click("lane-1");
+      click("into-1"); at(2);
+      click("over"); at(4);
+      click("over"); at(5);
+      click("mark");
+      check(reviews.at(-1) === "5/en/contradicted", "Wrong review step");
+      click("evidence-4"); at(4);
+      check(!control("prior-edit-3"), "Other agent's edit surfaced as local context");
+      check(document.querySelector(".obs-edit-context").textContent.includes("effect is unknown"),
+        "Nearby edits should be presented as context");
+      click("prior-edit-2"); at(2);
+      check(control("previous-check").textContent === "#0", "Missing previous step number");
+      check(control("previous-check").getAttribute("aria-label") === "Previous check · #0", "Lost step zero");
+      click("previous-check"); at(0);
+      document.documentElement.lang = "zh-CN";
+      document.dispatchEvent(new Event("trajviz:language"));
+      check(control("replay-back").textContent.includes("返回 #2"), "Missing localized return");
+      click("replay-back"); at(2);
+      check(control("out").textContent.includes("#1 · 调用 2"), "Lost shared call path");
+      click("replay-back"); at(4);
+      click("replay-back"); at(5);
+      check(control("mark").getAttribute("aria-pressed") === "true", "Debugging changed the mark");
+      check(reviews.at(-1) === "5/zh-CN/contradicted", "Localized claim review missing");
+      click("out"); at(1);
+      click("next-failure"); at(4);
+      click("replay-back"); at(1);
+      check(control("into-1").classList.contains("obs-trace-return"), "Lost returned delegation");
+      click("lane-7"); at(7);
+      check(!control("prior-edit-2") && !control("evidence-4"), "Borrowed evidence from a previous turn");
+      check(reviews.at(-1) === "7/zh-CN/unverified", "Missing unverified verdict");
+      check(control("previous-failure").title.includes("上一处失败 · #5"), "Wrong localized destination");
+      click("previous-failure"); at(5);
+      click("previous-failure"); at(4);
+      check(control("previous-failure").disabled, "Previous failure wrapped");
+      click("next-failure"); at(5);
+      click("replay-back"); at(7);
+      choose("claims");
+      click("previous-claims"); at(5);
+      choose("editAttempt");
+      click("previous-editAttempt"); at(3); // Global breakpoint, distinct from same-turn context.
+      click("previous-editAttempt"); at(2);
+      check(control("previous-editAttempt").disabled, "Previous edit wrapped");
+      click("lane-8");
+      check(!control("replay-back"), "Unrelated selection retained an obsolete return target");
       document.title = "passed";
     } catch (error) { document.title = String(error); }
     """

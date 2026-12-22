@@ -21,6 +21,18 @@ SWIMLANE_CSS = """
   margin-right: auto; color: var(--trace-ink); font-weight: 650; border-color: transparent;
 }
 .obs-lane-zoom { display: inline-flex; gap: 4px; }
+.obs-lane-pair { display: inline-flex; max-width: 100%; }
+.obs-trace-nav .obs-lane-bar .obs-lane-pair button { margin-block: 0; font-variant-numeric: tabular-nums; }
+.obs-trace-nav .obs-lane-pair button:first-child {
+  border-radius: 7px 0 0 7px; min-width: 30px; padding: 4px 6px; gap: 3px;
+}
+.obs-trace-nav .obs-lane-pair button:first-child:is(:focus-visible, :hover) { z-index: 1; }
+.obs-trace-nav .obs-lane-pair button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
+.obs-trace-nav .obs-lane-pair button:first-child .obs-trace-icon { width: 14px; height: 14px; }
+.obs-trace-nav [data-control="replay-back"] { color: var(--trace-accent); }
+.obs-trace-nav .obs-verification .obs-edit-context {
+  padding-top: 6px; border-top: 1px solid var(--trace-border);
+}
 .obs-lane-scroll { overflow: auto; max-height: 229px; background: var(--trace-soft); position: relative; }
 .obs-lane-track { display: grid; position: relative; width: max-content; min-width: 100%; }
 .obs-lane-axis { position: sticky; top: 0; z-index: 2; background: var(--trace-soft); }
@@ -77,6 +89,13 @@ SWIMLANE_JS = r"""
     showLess: ["Zoom out", "缩小"],
     showMore: ["Zoom in", "放大"],
     globalOrder: ["Step order", "步骤顺序"],
+    previousCheck: ["Previous check", "上一次检查"],
+    previousFailure: ["Previous failure", "上一处失败"],
+    previousStop: ["Previous match", "上一处匹配"],
+    editAttempt: ["Edit attempt", "编辑操作"],
+    previousEdit: ["Earlier edit attempt", "上一次编辑操作"],
+    orderNote: ["Earlier in this turn. Its effect is unknown.", "本轮内较早的操作，影响尚未确定。"],
+    backTo: ["Back to", "返回"],
     nextCheck: ["Next check", "下一次检查"],
     nextFailure: ["Next failure", "下一处失败"],
     nextStop: ["Next match", "下一处匹配"],
@@ -132,6 +151,7 @@ SWIMLANE_JS = r"""
       unresolved: Boolean(result?.claim && result.claim.verdict !== "verified"),
       recovered: checks.some(c => Number.isInteger(c.recovers)),
       repeated: result?.repeated,
+      editAttempt: checks.some(c => c.kind === "edit"),
       testEdit: result?.test_edit
     };
   }
@@ -142,6 +162,28 @@ SWIMLANE_JS = r"""
         || step.verification?.checks?.some(c => c.status === "unknown")) return "open";
     if (flags.check || step.verification?.claim?.verdict === "verified") return "good";
     return step.children.length ? "call" : "quiet";
+  }
+
+  // A replay jump may cross an agent boundary or leave a shared session.
+  // Keep exact call paths, independently of the user's own mark.
+  const replayTrail = [];
+  function replayBack() {
+    const saved = replayTrail.pop();
+    openStep(indexById.get(saved.step), saved.path, undefined, saved.returnedCall);
+  }
+  function replayTo(target) {
+    const step = recordAt(index);
+    const destination = trace.steps[target]?.id;
+    if (!destination) return;
+    if (destination === replayTrail.at(-1)?.step) {
+      replayBack();
+      return;
+    }
+    if (step) {
+      replayTrail.push({step: step.id, path, returnedCall, destination});
+      if (replayTrail.length > 32) replayTrail.shift();
+    }
+    openStep(target);
   }
 
   function showEvidence(preview, result, enabled) {
@@ -185,11 +227,24 @@ SWIMLANE_JS = r"""
     if (links.size) {
       const actions = element("div", "", "obs-evidence-buttons");
       for (const [target, [key, name]] of links) {
-        actions.append(button(local(key) + " #" + target, () => openStep(target),
+        actions.append(button(local(key) + " #" + target, () => replayTo(target),
           enabled && Boolean(trace.steps[target]), name + "-" + target));
       }
       card.append(actions);
     }
+    // Unlike a check linked to a claim, this nearby edit is context only.
+    // Never infer causality or borrow an edit from another agent or user turn.
+    const frame = trace.sessions[currentSession()];
+    const start = frame.users.findLast(n => n < index) ?? -1;
+    const edit = frame.steps.findLast(n => n < index && n > start && stops(trace.steps[n]).editAttempt);
+    if (edit !== undefined && !links.has(edit) && (claim || result.checks?.length)) {
+      const context = element("div", "", "obs-evidence-buttons obs-edit-context");
+      context.append(button(local("previousEdit") + " #" + edit, () => replayTo(edit),
+        enabled, "prior-edit-" + edit), element("div", local("orderNote"), "obs-evidence-note"));
+      card.append(context);
+    }
+    if (claim) browser.tvWorkflowClaimReview?.(card, trace, index,
+      document.documentElement.lang.startsWith("zh") ? "zh-CN" : "en");
     preview.append(card);
   }
 
@@ -210,23 +265,32 @@ SWIMLANE_JS = r"""
     bar.append(toggle);
     area.replaceChildren(bar);
     if (!lanesOpen || !order.length) return;
-    const next = kind => order.find(n => n > (index ?? untrackedIndex ?? -1) && stops(trace.steps[n])[kind]);
-    const jump = (kind, key) => {
-      const target = next(kind);
-      return button(local(key) + (target === undefined ? "" : " · #" + target),
-        () => openStep(target), enabled && target !== undefined, "next-" + kind);
+    const position = index ?? untrackedIndex ?? -1;
+    const jumps = (kind, label) => {
+      const previous = order.findLast(n => n < position && stops(trace.steps[n])[kind]);
+      const next = order.find(n => n > position && stops(trace.steps[n])[kind]);
+      const caption = (key, n) => local(key) + (n === undefined ? "" : " · #" + n);
+      const pair = element("div", "", "obs-lane-pair");
+      const back = button(previous === undefined ? "" : "#" + previous, () => replayTo(previous),
+        enabled && previous !== undefined, "previous-" + kind);
+      back.prepend(glyph("previous"));
+      back.title = caption("previous" + label, previous);
+      back.setAttribute("aria-label", back.title);
+      pair.append(back, button(caption("next" + label, next),
+        () => replayTo(next), enabled && next !== undefined, "next-" + kind));
+      return pair;
     };
     const conditions = element("select");
     conditions.dataset.control = "breakpoint";
     conditions.setAttribute("aria-label", local("stopOn"));
-    for (const key of ["unresolved", "claims", "recovered", "repeated", "testEdit"]) {
+    for (const key of ["unresolved", "claims", "recovered", "repeated", "editAttempt", "testEdit"]) {
       const choice = element("option", local(key));
       choice.value = key;
       conditions.append(choice);
     }
     conditions.value = stopOn;
     conditions.onchange = () => { stopOn = conditions.value; render(); };
-    bar.append(jump("check", "nextCheck"), jump("failure", "nextFailure"), conditions, jump(stopOn, "nextStop"));
+    bar.append(jumps("check", "Check"), jumps("failure", "Failure"), conditions, jumps(stopOn, "Stop"));
     const zoomControls = element("div", "", "obs-lane-zoom");
     bar.append(zoomControls);
     for (const [delta, label] of [[-1, "showLess"], [1, "showMore"]]) {

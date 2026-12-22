@@ -14,12 +14,16 @@ def _statement(arm: dict) -> tuple[int | None, str] | None:
     if not response:
         return None
     events = [event for event in arm.get("events", []) if event.get("scope") == "main"]
+    if arm.get("events") and not events:
+        return None  # The response cannot be linked to the root agent.
     step = None
     if events:
         last = events[-1]
         if last["action"] != "finish" or last["status"] not in {"stop", "completed", "end_turn"}:
             return None
         step = last["step"]
+        if len(events) > 1 and events[-2]["step"] == step:
+            return None  # Ambiguous final step.
     if not response.startswith(("[", "{")):
         return step, response
 
@@ -34,6 +38,9 @@ def _statement(arm: dict) -> tuple[int | None, str] | None:
     if (not isinstance(message, dict) or type(message.get("step")) is not int or
             message["step"] != step or message.get("finish") != events[-1]["status"] or
             message.get("role", "assistant") != "assistant" or message.get("scope", "main") != "main"):
+        return None
+    if any(isinstance(row, dict) and row.get("step") == step and row.get("scope", "main") == "main"
+           for row in messages[:-1]):
         return None
     parts = message.get("parts")
     if not isinstance(parts, list):
@@ -90,15 +97,55 @@ def evaluate_completion(arm: dict) -> dict | None:
         # A recorded interaction does not establish all UI/device assertions.
         verdict = {"pass": "partial", "fail": "contradicted"}.get(status, "unverified")
         evidence = "interaction"
-    elif "build" in required and claim["kind"] == "test":
+    elif "build" in required and claim["kind"] in {"test", "task"}:
         build, _ = _verdict(arm, "build")
         if build == "contradicted":
             verdict, evidence = build, "build"
         elif build != "verified" and verdict == "verified":
             verdict, evidence = "partial", "build"
-    if claim["kind"] == "test" and verdict == "verified":
+    if claim["kind"] in {"task", "test"} and verdict == "verified":
         checks = arm.get("checks")
         observed = {(checks["passed"], checks["total"])} if checks else set()
+        # A broad task statement can itself assert a particular test count.
         if test_targets(claim["text"]) or not counts_supported(claim["text"], observed):
             verdict = "partial"
     return {**claim, "step": step, "verdict": verdict, "evidence": evidence}
+
+
+def backtrace_events(arm: dict) -> list[tuple[int, str]]:
+    """Link to prior main-agent actions in this turn by event position.
+
+    Multiple calls can occupy one step. These positions describe the recorded
+    route to the reply, independent of the final artifact's grade.
+    """
+    events = arm.get("events") or []
+    route = []
+    seen = set()
+    for index in reversed(range(len(events))):
+        event = events[index]
+        if event.get("scope") != "main":
+            continue
+        action = event["action"].strip().casefold()
+        if action in ("finish", "user"):
+            if route or action == "user":
+                break
+            route.append((index, "finish"))
+            continue
+        if not route:
+            return []  # The main agent has no recorded final step.
+        if any(row["status"] == "failed" for row in event.get("observations", [])):
+            kind = "failed_check"
+        elif event["status"].strip().casefold() in {"error", "failed", "rejected"}:
+            kind = "failed_edit" if action in ("edit", "write") else "tool_error"
+        elif event.get("observations") or action in ("check", "test", "verify", "build"):
+            kind = "check"
+        elif action in ("edit", "write"):
+            kind = "edit"
+        elif action == "read":
+            kind = "read"
+        else:
+            continue
+        if kind not in seen:
+            route.append((index, kind))
+            seen.add(kind)
+    return route

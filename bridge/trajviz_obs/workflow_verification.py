@@ -75,7 +75,7 @@ def claim_scope(claim: dict) -> set[str]:
     kinds = {claim["kind"]}
     if re.search(r"\b(?:ui|ux|device|emulator|phone|interaction|e2e|end.to.end)\b|真机|设备|模拟器|交互|界面", text):
         kinds.add("interaction")
-    if claim["kind"] == "test" and re.search(r"\b(?:build|compilation)\b|构建|编译", text):
+    if claim["kind"] in {"test", "task"} and re.search(r"\b(?:build|compilation)\b|构建|编译", text):
         kinds.add("build")
     return kinds
 
@@ -83,7 +83,7 @@ def claim_scope(claim: dict) -> set[str]:
 def counts_supported(text: str, observed: set[tuple]) -> bool:
     """A green subset cannot verify a claim about a larger test suite."""
     ratios = re.findall(r"\b([0-9]{1,9})\s*/\s*([0-9]{1,9})\b", text)
-    required = re.findall(r"(?<!\d)([0-9]{1,9})\s*(?:tests?\b|项测试)", text, re.IGNORECASE)
+    required = re.findall(r"(?<!\d)([0-9]{1,9})\s*(?:(?:tests?|checks?)\b|项(?:测试|检查))", text, re.IGNORECASE)
     return (all((int(a), int(b)) in observed for a, b in ratios)
             and all(int(count) in {total for _, total in observed} for count in required))
 
@@ -128,12 +128,11 @@ def _judge(claim: dict, context: _Session, revision: int) -> dict:
 
 
 def _claim_from_parts(step: dict) -> dict | None:
-    for part in step.get("parts", []):
-        if part.get("type") == "text" and not part.get("synthetic"):
-            claim = extract_claim(part.get("text"))
-            if claim:
-                return claim
-    return None
+    # Rank the entire reply, including task claims split from an earlier edit
+    # statement. Keep code fences intact across adjacent text parts.
+    text = (part["text"] for part in step.get("parts", []) if part.get("type") == "text"
+            and not part.get("synthetic") and isinstance(part.get("text"), str))
+    return extract_claim("\n".join(text))
 
 
 def _repeat(state: _Session, part: dict) -> bool:

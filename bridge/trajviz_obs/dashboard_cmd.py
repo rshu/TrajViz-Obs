@@ -319,7 +319,7 @@ def build_preloaded_insight(transcript_path: str | None, *, window: int | None =
                             prompt_live_source: Path | None = None,
                             request_capture_root: Path | None = None,
                             request_session_id: str | None = None,
-                            ab_study: dict | None = None) -> gr.Blocks:
+                            ab_study: dict | None = None, verification_history: tuple = ()) -> gr.Blocks:
     """Build Insight with an optional preloaded trajectory and paired study."""
     display, temporary = _display_source(transcript_path, session_id, display_path) if transcript_path else (None, None)
     try:
@@ -341,7 +341,8 @@ def build_preloaded_insight(transcript_path: str | None, *, window: int | None =
             mount_prompt_explorer(app, transcript_path=transcript_path, session_id=prompt_session_id,
                                   capture_root=prompt_capture_root, claude_raw=prompt_claude_raw,
                                   live_source=prompt_live_source)
-        configure_insight(app, dark=dark, inline_plotly=inline_plotly, ab_study=ab_study)
+        configure_insight(app, dark=dark, inline_plotly=inline_plotly, ab_study=ab_study,
+                          verification_history=verification_history)
         if ab_study is not None and transcript_path is None:
             import gradio as gr
 
@@ -541,7 +542,8 @@ def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdi
                   usage: DashboardUsage | None = None, prompt_capture_root: Path | None = None,
                   prompt_session_id: str | None = None, prompt_claude_raw: Path | None = None,
                   prompt_live_source: Path | None = None, request_capture_root: Path | None = None,
-                  request_session_id: str | None = None, ab_study: dict | None = None) -> None:
+                  request_session_id: str | None = None, ab_study: dict | None = None,
+                  verification_history: tuple = ()) -> None:
     """Serve the preloaded Insight dashboard until terminated; ``{"url"}`` is the first stdout line.
 
     When the preload cannot be wired (a TrajViz release changed the upload row) the dashboard still starts and
@@ -557,7 +559,8 @@ def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdi
                                   dark=dark, inline_plotly=inline_plotly, prompt_capture_root=prompt_capture_root,
                                   prompt_session_id=prompt_session_id, prompt_claude_raw=prompt_claude_raw,
                                   prompt_live_source=prompt_live_source, request_capture_root=request_capture_root,
-                                  request_session_id=request_session_id, ab_study=ab_study)
+                                  request_session_id=request_session_id, ab_study=ab_study,
+                                  verification_history=verification_history)
     try:
         _attach_usage(app, usage, "dashboard")
         allowed = [path for path in (app._obs_display_path, labels_path) if path is not None]
@@ -618,6 +621,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     stdin_help = "Stop when stdin closes (standalone pipe use; default: serve until terminated)."
     p = sub.add_parser("dashboard", help="Open the preloaded Insight dashboard or write an offline HTML snapshot.")
     p.add_argument("--transcript", help="The session transcript.")
+    p.add_argument("--verification-history", type=Path, action="append", metavar="JSON",
+                   help="Earlier DevEco capture for Workflow claim context. Repeat for more runs.")
     p.add_argument("--ab-study", type=Path, help="A local paired study JSON file or model results directory.")
     p.add_argument("--window", type=_positive_int, default=None, help="The preloaded session's context window.")
     p.add_argument("--session-id", type=capture_session_id, help="The exact session inside a saved OTLP capture.")
@@ -649,6 +654,14 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 @register("dashboard")
 def _serve_dashboard(args: argparse.Namespace) -> dict | None:
     usage = DashboardUsage.from_environment(args.usage_adapter, args.usage_version, args.usage_agent_version) if args.html is None else None
+    history = ()
+    if args.verification_history:
+        if not args.transcript or args.html is not None:
+            raise BridgeError("invalid_dashboard_options", "Verification history requires a live transcript dashboard.")
+        from .workflow_experience import read_history
+
+        load_plugins()
+        history = read_history(args.verification_history)
     study = None
     if args.ab_study is not None:
         if args.html is not None:
@@ -691,7 +704,7 @@ def _serve_dashboard(args: argparse.Namespace) -> dict | None:
                   prompt_capture_root=args.prompt_capture_root, prompt_session_id=args.prompt_session_id,
                   prompt_claude_raw=args.prompt_claude_raw, prompt_live_source=args.prompt_live_source,
                   request_capture_root=args.request_capture_root, request_session_id=args.request_session_id,
-                  ab_study=study)
+                  ab_study=study, verification_history=history)
     return None
 
 

@@ -11,7 +11,7 @@ from agent_trajviz.i18n import paired_text as p
 
 from .errors import BridgeError
 from .paired_experiment import DOWNSTREAM_STAGES
-from .paired_experiment_completion import evaluate_completion
+from .paired_experiment_completion import backtrace_events, evaluate_completion
 
 _PAIR = {"request": ("Single model response", "单次模型响应"), "agent": ("Agent run", "智能体执行")}
 _BASELINE = ("A · Baseline", "A · 基线")
@@ -22,6 +22,21 @@ _DIFF_LIMIT = 64_000
 _DIFF_INPUT_LIMIT = 256_000
 _DIFF_LINES_LIMIT = 4_000
 _EVENT_DETAIL_LIMIT = 2_400
+
+# Gradio sets a base URL, so fragment links can reload the dashboard and
+# discard the active pair. Resolve local targets only in this result panel.
+_JUMP_JS = """
+element.addEventListener('click', event => {
+  const origin = event.target.closest?.('button.ab-jump');
+  if (!origin) return;
+  const destination = element.querySelector('#' + CSS.escape(origin.getAttribute('aria-controls')));
+  if (!destination) return;
+  element.querySelector('.ab-selected')?.classList.remove('ab-selected');
+  destination.classList.add('ab-selected');
+  destination.focus({preventScroll:true});
+  destination.scrollIntoView({block: 'center'});
+});
+"""
 
 _STYLE = """
 <style>
@@ -54,6 +69,24 @@ _STYLE = """
 #obs-paired-experiments [data-verdict="contradicted"] strong {
   color: color-mix(in srgb, #dd4032 76%, var(--body-text-color));
 }
+#obs-paired-experiments .ab-route {
+  display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .6rem .2rem;
+}
+#obs-paired-experiments .ab-jump {
+  color: var(--color-accent); cursor: pointer; text-decoration: underline;
+  text-underline-offset: .15rem; overflow-wrap: anywhere; text-align: start;
+}
+#obs-paired-experiments .ab-route .ab-jump {
+  padding: .2rem .45rem; border-radius: .35rem; border: 1px solid var(--border-color-primary);
+  text-decoration: none; font-size: .9em;
+}
+#obs-paired-experiments .ab-route .ab-jump:hover { text-decoration: underline; }
+#obs-paired-experiments .ab-body [id] { scroll-margin-block-start: 6rem; }
+#obs-paired-experiments .ab-body :is(.ab-selected, .ab-jump:focus-visible) {
+  outline: 2px solid var(--color-accent); outline-offset: -2px;
+}
+#obs-paired-experiments .ab-return { display: none; margin-block-start: .4rem; }
+#obs-paired-experiments .ab-selected > .ab-return { display: block; }
 #obs-paired-experiments .ab-scroll { overflow-x: auto; }
 #obs-paired-experiments .ab-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 #obs-paired-experiments .ab-table th, #obs-paired-experiments .ab-table td {
@@ -115,14 +148,29 @@ def _number(value: float | None, spec: str, suffix: str = "") -> str:
     return f"{value:{spec}}{suffix}" if value is not None else p(*_UNAVAILABLE)
 
 
-def _evaluation(baseline: dict, variant: dict) -> str:
-    rows = [(p("Outcome", "结果"), [_grade(arm.get("passed")) for arm in (baseline, variant)], "")]
+def _jump(target: str, label: str, extra: str = "") -> str:
+    return f'<button type="button" class="ab-jump{extra}" aria-controls="{target}">{label}</button>'
+
+
+def _destination(root: str, column: int, key: str, body: str) -> str:
+    """Each link belongs to a single rendering of a single A/B arm."""
+    if not root:
+        return body
+    card = f"{root}-{column}"
+    return (f'<div id="{card}-{key}" tabindex="-1">{body}'
+            + _jump(card, p("Back to verification", "返回核验结果"), " ab-return") + "</div>")
+
+
+def _evaluation(baseline: dict, variant: dict, root: str) -> str:
+    arms = (baseline, variant)
+    rows = [(p("Outcome", "结果"),
+             [_destination(root, i, "grade", _grade(arm.get("passed"))) for i, arm in enumerate(arms)], "")]
     if any(arm.get("outcome") for arm in (baseline, variant)):
         rows.append((p("Grader finding", "评分发现"),
                      [escape(arm["outcome"]) if arm.get("outcome") else p(*_UNAVAILABLE)
                       for arm in (baseline, variant)], ""))
     rows.append((p("Checks passed", "通过的检查"),
-                 [_checks(arm.get("checks")) for arm in (baseline, variant)], ""))
+                 [_destination(root, i, "checks", _checks(arm.get("checks"))) for i, arm in enumerate(arms)], ""))
     for english, chinese, key, spec, suffix in (
         ("Model requests", "模型请求", "requests", ",", ""),
         ("Total tokens", "词元总数", "tokens", ",", ""),
@@ -187,10 +235,16 @@ def _event(event: dict | None) -> str:
     detail = event.get("detail")
     rendered = (_details(lead, _evidence_text(detail, _EVENT_DETAIL_LIMIT)) if detail
                 else lead)
-    return f'<div class="ab-event">{rendered}' + (f"<small>{metadata}</small>" if metadata else "") + "</div>"
+    outcomes = {"passed": ("Pass", "通过"), "failed": ("Fail", "未通过"), "unknown": ("Inconclusive", "证据不足")}
+    results = []
+    for record in event.get("observations", []):
+        label = p("Test", "测试") if record["kind"] == "test" else p("Build", "构建")
+        counts = (" · " + _checks(record)) if None not in (record["passed"], record["total"]) else ""
+        results.append(f'<small>{label} · {p(*outcomes[record["status"]])}{counts}</small>')
+    return f'<div class="ab-event">{rendered}<small>{metadata}</small>{"".join(results)}</div>'
 
 
-def _trajectory(baseline: dict, variant: dict) -> str:
+def _trajectory(baseline: dict, variant: dict, root: str) -> str:
     from .paired_experiment_alignment import align_events
 
     before, after = baseline.get("events") or [], variant.get("events") or []
@@ -203,14 +257,21 @@ def _trajectory(baseline: dict, variant: dict) -> str:
     }
     renders = []
     found_first = False
+    position = [0, 0]
     for row in align_events(before, after):
         relation = row["relation"]
         first = relation != "same" and bool(before) and bool(after) and not found_first
         found_first = found_first or first
         marker = p("First divergence", "首个分歧") + " · " if first else ""
         attr = ' class="ab-first" data-ab-first-divergence' if first else ""
-        renders.append(f'<tr{attr}><td>{_event(row["baseline"])}</td><td>{_event(row["variant"])}</td>'
-                       f'<td>{marker}{p(*states[relation])}</td></tr>')
+        cells = []
+        for column, key in enumerate(("baseline", "variant")):
+            cell = _event(row[key])
+            if row[key] is not None:
+                cell = _destination(root, column, f"event-{position[column]}", cell)
+                position[column] += 1
+            cells.append(f"<td>{cell}</td>")
+        renders.append(f'<tr{attr}>{"".join(cells)}<td>{marker}{p(*states[relation])}</td></tr>')
     note = ""
     if not before or not after:
         note = _muted(p("One arm has no recorded events. Alignment coverage is incomplete.",
@@ -247,13 +308,14 @@ def _stage_result(record: dict | None) -> str:
     return f'<strong>{status}</strong>' + (f'<br>{detail}' if detail else "")
 
 
-def _downstream(baseline: dict, variant: dict) -> str:
+def _downstream(baseline: dict, variant: dict, root: str) -> str:
     before, after = baseline.get("downstream") or {}, variant.get("downstream") or {}
     if not before and not after:
         return ""
     rows = "".join(
         f'<tr><th scope="row">{p(*_STAGE_LABELS[stage])}</th>'
-        f'<td>{_stage_result(before.get(stage))}</td><td>{_stage_result(after.get(stage))}</td></tr>'
+        f'<td>{_destination(root, 0, stage, _stage_result(before.get(stage)))}</td>'
+        f'<td>{_destination(root, 1, stage, _stage_result(after.get(stage)))}</td></tr>'
         for stage in DOWNSTREAM_STAGES if stage in before or stage in after
     )
     headings = "".join(f'<th scope="col">{name}</th>' for name in
@@ -283,33 +345,81 @@ def _claim_label(claim: dict) -> str:
     return location + " · " + p(*_CLAIM_TYPES[claim["kind"]])
 
 
-def _claims(baseline: dict, variant: dict) -> str:
-    arms = (baseline, variant)
-    claims = [evaluate_completion(arm) for arm in arms]
-    if not any(claims):
-        return ""
-    cards = []
-    for label, arm, claim in zip((_BASELINE, _VARIANT), arms, claims, strict=True):
-        if not claim:
-            note = p("No completion claim identified", "未识别到完成声明")
-            cards.append(f'<div class="ab-claim">{p(*label)}<strong>{note}</strong></div>')
+_ROUTE_LABELS = {
+    "finish": ("Finish", "结束"), "check": ("Check", "检查"), "edit": ("Edit", "编辑"),
+    "read": ("Read", "读取"), "failed_edit": ("Edit failed", "编辑失败"),
+    "failed_check": ("Check failed", "检查失败"), "tool_error": ("Tool error", "工具错误"),
+}
+
+
+def _trace_links(arm: dict, card: str) -> str:
+    links = []
+    for position, kind in backtrace_events(arm):
+        step = arm["events"][position]["step"]
+        links.append(_jump(f"{card}-event-{position}", f"{p(*_ROUTE_LABELS[kind])} · {step}"))
+    if not links:
+        return _muted(p("No linked main-agent finish.", "没有关联到主智能体的结束步骤。"))
+    return f'<div class="ab-route">{"".join(links)}</div>'
+
+
+def _support(arm: dict, claim: dict, card: str) -> str:
+    stage = claim["evidence"]
+    if stage == "grade":
+        evidence = p("Task grade", "任务评分") + " · " + _grade(arm.get("passed"))
+    else:
+        record = (arm.get("downstream") or {}).get(stage)
+        status = p(*_STAGE_STATUSES[record["status"]]) if record else p(*_UNAVAILABLE)
+        if stage == "behavior" and arm.get("checks"):
+            status = _checks(arm["checks"]) + (" · " + status if record else "")
+        evidence = p(*_STAGE_LABELS[stage]) + " · " + status
+        if not record:
+            if stage != "behavior" or not arm.get("checks"):
+                return evidence
+            stage = "checks"
+    return _jump(f"{card}-{stage}", evidence)
+
+
+def _app_gap(arm: dict, claim: dict | None, card: str) -> str:
+    """Show where the available app evidence ends, even after a verified repair."""
+    stages = arm.get("downstream") or {}
+    for stage in ("build", "launch", "interaction"):
+        record = stages.get(stage)
+        if record and record["status"] == "pass":
             continue
-        stage = claim["evidence"]
-        if stage == "grade":
-            evidence = p("Task grade", "任务评分") + " · " + _grade(arm.get("passed"))
+        if claim and claim["evidence"] == stage:
+            return ""
+        label = p(*_STAGE_LABELS[stage])
+        if record:
+            detail = _jump(f"{card}-{stage}", label + " · " + p(*_STAGE_STATUSES[record["status"]]))
         else:
-            record = (arm.get("downstream") or {}).get(stage)
-            status = p(*_STAGE_STATUSES[record["status"]]) if record else p(*_UNAVAILABLE)
-            if stage == "behavior" and arm.get("checks"):
-                status = _checks(arm["checks"]) + (" · " + status if record else "")
-            evidence = p(*_STAGE_LABELS[stage]) + " · " + status
-        verdict = claim["verdict"]
-        cards.append(f'<div class="ab-claim" data-verdict="{verdict}">{p(*label)} · {_claim_label(claim)}'
-                     f'<strong>{p(*_VERDICTS[verdict])}</strong>{evidence}</div>')
-    return (f'<section data-ab-claims><h4>{p("Completion claims", "完成声明")}</h4>'
+            detail = label + " · " + p("No evidence recorded", "无记录")
+        return f"<div>{detail}</div>"
+    return ""
+
+
+def _claims(baseline: dict, variant: dict, root: str) -> str:
+    cards = []
+    for column, (label, arm) in enumerate(((_BASELINE, baseline), (_VARIANT, variant))):
+        claim = evaluate_completion(arm)
+        card = f"{root}-{column}"
+        route = _trace_links(arm, card)
+        verdict = claim["verdict"] if claim else "none"
+        if claim:
+            status = (f' · {_claim_label(claim)}<strong>{p(*_VERDICTS[verdict])}</strong>'
+                      + _support(arm, claim, card))
+        else:
+            status = f'<strong>{p("No completion claim identified", "未识别到完成声明")}</strong>'
+        cards.append(f'<div id="{card}" tabindex="-1" class="ab-claim" data-verdict="{verdict}">'
+                     f'{p(*label)}{status}{_app_gap(arm, claim, card)}{route}</div>')
+    delta = (p("Recorded task result", "已记录的任务结果")
+             + f' · A {_grade(baseline.get("passed"))} → B {_grade(variant.get("passed"))}')
+    return (f'<section data-ab-claims><h4>{p("Completion claims", "完成声明")}</h4><p>{delta}</p>'
             f'<div class="ab-columns">{"".join(cards)}</div>'
-            + _muted(p("Verdicts cover the recorded task checks. Build, launch and interaction are separate stages.",
-                       "结论仅针对记录的任务检查。应用构建、启动和交互分别评估。")) + "</section>")
+            + _muted(p("Select the evidence to inspect the final checks. Follow the numbered actions "
+                       "backward to see how each agent reached its reply. Tool completion alone cannot verify the result.",
+                       "点击证据查看最终检查结果，按步骤编号逆序回看两组操作。"
+                       "仅凭工具执行结束无法确认最终结果。"))
+            + "</section>")
 
 
 def _response(arm: dict, agent: bool) -> str:
@@ -327,6 +437,7 @@ def render_pair(pair: dict | None) -> str:
         return _body(_muted(p("Load a recorded experiment study to compare a pair.",
                               "加载已记录的实验以比较配对。")))
     baseline, variant = pair["baseline"], pair["variant"]
+    root = "obs-ab-" + uuid4().hex if pair["level"] == "agent" else ""
     metadata = [p(*_PAIR[pair["level"]]), _operation_label(pair["operation"]), escape(pair["model"]),
                 p(f'Repeat {pair["repeat"]}', f'第 {pair["repeat"]} 次')]
     identity = (p("Recorded pair", "已记录配对") + f'<div><code>{escape(pair["id"])}</code></div>'
@@ -336,10 +447,10 @@ def render_pair(pair: dict | None) -> str:
                  + "".join(f"<span>{value}</span>" for value in metadata) + "</div>"
                  + _controls(pair["controls"])
                  + _details(p("Pair and trial IDs", "配对与试验 ID"), identity)
-                 + _evaluation(baseline, variant)
-                 + (_claims(baseline, variant) if pair["level"] == "agent" else "")
-                 + _downstream(baseline, variant)
-                 + (_trajectory(baseline, variant) if pair["level"] == "agent" else ""))
+                 + _evaluation(baseline, variant, root)
+                 + (_claims(baseline, variant, root) if root else "")
+                 + _downstream(baseline, variant, root)
+                 + (_trajectory(baseline, variant, root) if root else ""))
 
 
 def _prompt_diff(before: str | None, after: str | None) -> str:
@@ -445,7 +556,7 @@ def mount_paired_experiments(app, study: dict | None = None) -> None:
             inspect = gr.Button("Inspect prompt and responses", interactive=bool(pairs),
                                 scale=0, elem_id="obs-ab-inspect")
         evidence = gr.HTML(elem_id="obs-ab-evidence")
-        result = gr.HTML(render_pair(first), elem_id="obs-ab-result")
+        result = gr.HTML(render_pair(first), elem_id="obs-ab-result", js_on_load=_JUMP_JS)
         tab.children.remove(panel)
         tab.children.insert(0, panel)
 

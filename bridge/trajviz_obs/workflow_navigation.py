@@ -13,7 +13,9 @@ from agent_trajviz.insight.ui.workflow_tab import WORKFLOW_JS
 
 from .deveco_request_scope import workflow_request_links
 from .deveco_requests import RequestCaptureError
+from .workflow_experience import prepare_reviews
 from .workflow_navigation_model import workflow_navigation_data
+from .workflow_review import REVIEW_JS, mount_review
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +28,7 @@ _STEP_EVENT = """if (idx != null) {
                                 """
 
 
-def _render_navigation(run):
+def _render_navigation(run, history=(), state=None):
     if run is None:
         return gr.update(value="", visible=False)
     payload = workflow_navigation_data(run)
@@ -43,11 +45,16 @@ def _render_navigation(run):
     # their original content. Give every load a new value, including unchanged
     # snapshots whose native detail panel is reset by Load Trajectory.
     payload["revision"] = uuid4().hex
+    if state is not None or history:
+        briefs = prepare_reviews(run, payload, history)
+        if state is not None:
+            state.update(revision=payload["revision"], briefs=briefs)
+            payload["review"] = True
     data = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=True)
     return gr.update(value=f'<template class="obs-trace-data" data-obs-trace="{data}"></template>', visible=True)
 
 
-def mount_workflow_navigation(app: gr.Blocks) -> bool:
+def mount_workflow_navigation(app: gr.Blocks, history=()) -> bool:
     if getattr(app, "_obs_workflow_navigation", False):
         return True
     loaders = [entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load"]
@@ -72,20 +79,27 @@ def mount_workflow_navigation(app: gr.Blocks) -> bool:
         workflow.children.remove(navigator)
         workflow.children.insert(0, navigator)
 
+    review = mount_review(app, workflow, state_run)
+
     @wraps(original_load)
     def load_with_navigation(*args, **kwargs):
         outputs = original_load(*args, **kwargs)
         # Gradio may coalesce State.change events for repeated loads of the
         # same file. Publish the cards and their navigator in one response.
+        state = {} if review is not None else None
         try:
-            outputs[navigator] = _render_navigation(outputs[state_run])
+            outputs[navigator] = _render_navigation(outputs[state_run], history, state)
         except Exception:
             logger.exception("Workflow navigation could not render")
             outputs[navigator] = gr.update(value="", visible=False)
+        if review is not None:
+            outputs[review] = state
         return outputs
 
     loader.fn = load_with_navigation
     loader.outputs = [*loader.outputs, navigator]
+    if review is not None:
+        loader.outputs.append(review)
     app._obs_workflow_navigation = True
     return True
 
@@ -117,6 +131,7 @@ def mount_navigation_script(page: gr.Blocks) -> None:
             };
             requestAnimationFrame(select);
         };
+        """ + REVIEW_JS + """
         (""" + NAVIGATION_JS + """)(root);
         return [];
     }"""

@@ -184,3 +184,21 @@ def test_study_rejects_ambiguous_pairs_or_mismatched_archive_evidence(tmp_path):
     _pack(tmp_path, requests + entries)
     with pytest.raises(BridgeError, match="does not start with its recorded prompt"):
         read_model_study(tmp_path)
+
+
+def test_native_trial_projects_only_observed_counts_even_when_inputs_claim_success():
+    observation = {"observed": True, "source_unchanged": True, "passed": False,
+                   "counts": {"pass": 0, "fail": 1, "tests": 1}, "failures": ["private failure"]}
+    raw = _wire({"info": {"id": "main"}, "messages": [
+        {"info": {"role": "assistant", "sessionID": "main", "finish": "tool-calls"},
+         "parts": [{"type": "tool", "tool": "experiment_check",
+                    "state": {"status": "completed", "input": {"passed": True}, "output": json.dumps(observation)}}]},
+        {"info": {"role": "assistant", "sessionID": "main", "finish": "stop"},
+         "parts": [{"type": "text", "text": "Task complete.", "synthetic": True}]},
+    ]})
+    events, reply = _trace(raw, None, 2, "trial")
+    assert reply is None
+    assert events[0]["observations"] == [{"kind": "test", "status": "failed", "passed": 0, "total": 1}]
+    assert "private failure" not in str(events)
+    opposite = [{**events[0], "observations": [{"kind": "test", "status": "passed", "passed": 1, "total": 1}]}]
+    assert align_events(events, opposite)[0]["relation"] == "changed"

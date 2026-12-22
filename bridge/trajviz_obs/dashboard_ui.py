@@ -433,7 +433,7 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
 
 
 def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool = False,
-                      ab_study: dict | None = None) -> None:
+                      ab_study: dict | None = None, verification_history: tuple = ()) -> None:
     """Use the native callbacks with options scoped to this Insight app."""
     from agent_trajviz.insight.session import LoadedSession
     from agent_trajviz.insight.ui import upload
@@ -462,7 +462,7 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
 
     install_deveco_request_ui(app, summary_control=render_summary_control)
     mount_prompt_diff_summary(app)
-    mount_workflow_navigation(app)
+    mount_workflow_navigation(app, verification_history)
     mount_workflow_details(app)
     mount_paired_experiments(app, ab_study)
     # Python 3.14's wraps can lose postponed annotations. Gradio needs the

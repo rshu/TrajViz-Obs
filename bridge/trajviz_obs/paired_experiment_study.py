@@ -338,6 +338,8 @@ def _agent_runs(archive: dict[str, bytes]) -> dict[tuple[str, str], tuple[str, d
 
 
 def _trace(raw: bytes, prompt: str | None, expected_steps: int | None, trial_id: str) -> tuple[list[dict], str | None]:
+    from .workflow_checks import check_results
+
     report = _dict(_json(raw, "archived agent trace"), "archived agent trace")
     session_id = _dict(report.get("info") or {}, "native session info").get("id")
     events, final_response = [], None
@@ -351,7 +353,8 @@ def _trace(raw: bytes, prompt: str | None, expected_steps: int | None, trial_id:
         if role not in ("user", "assistant"):
             continue
         parts = [_dict(part, "native step part") for part in _array(record.get("parts"), "native step parts")]
-        text = "\n".join(part["text"] for part in parts if part.get("type") == "text" and isinstance(part.get("text"), str))
+        text = "\n".join(part["text"] for part in parts if part.get("type") == "text"
+                         and isinstance(part.get("text"), str) and (role == "user" or not part.get("synthetic")))
         if role == "user":
             if first_prompt is None:
                 first_prompt = text
@@ -387,6 +390,12 @@ def _trace(raw: bytes, prompt: str | None, expected_steps: int | None, trial_id:
                 event["phase"] = phase
             if target:
                 event["target"] = target[:500]
+            # Tool inputs can contain model-supplied success flags. Only
+            # project parsed results, never arguments or raw output.
+            observed = [{k: check[k] for k in ("kind", "status", "passed", "total")}
+                        for check in check_results(tool) if check["kind"] in ("test", "build")]
+            if observed:
+                event["observations"] = observed
             events.append(event)
         if not tools and (finish or text):
             event = {**source, "action": "finish" if finish else "response", "status": finish or "recorded",

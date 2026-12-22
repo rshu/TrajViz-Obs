@@ -13,8 +13,9 @@ def _identity(event: dict) -> tuple[str, str, str]:
     )
 
 
-def _evidence(event: dict) -> tuple[str, str]:
-    return event["status"].strip().casefold(), event["detail"]
+def _evidence(event: dict) -> tuple:
+    # Two completed calls can have different test outcomes.
+    return event["status"].strip().casefold(), event.get("detail"), event.get("observations") or []
 
 
 def align_events(baseline: list[dict], variant: list[dict]) -> list[dict]:
@@ -39,12 +40,12 @@ def align_events(baseline: list[dict], variant: list[dict]) -> list[dict]:
         for j in range(m - 1, -1, -1):
             score = max(scores[i + 1][j], scores[i][j + 1])
             if baseline_keys[i] == variant_keys[j]:
-                a_status, a_detail = baseline_evidence[i]
-                b_status, b_detail = variant_evidence[j]
+                a_status, a_detail, a_results = baseline_evidence[i]
+                b_status, b_detail, b_results = variant_evidence[j]
                 matches[i][j] = (
                     match_weight
                     + status_weight * bool(a_status and a_status == b_status)
-                    + bool(a_detail and a_detail == b_detail)
+                    + bool((a_detail or a_results) and a_detail == b_detail and a_results == b_results)
                 )
                 score = max(score, matches[i][j] + scores[i + 1][j + 1])
             scores[i][j] = score

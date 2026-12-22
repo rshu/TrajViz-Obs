@@ -198,3 +198,14 @@ def test_tests_named_in_a_claim_must_match_the_observed_suite(tmp_path):
     assert results[1]["claim"]["verdict"] == "unverified"
     assert results[2]["claim"]["verdict"] == "verified"
     assert results[3]["claim"]["verdict"] == "partial"
+
+
+
+@pytest.mark.parametrize("statement", ["All 28 checks passed.", "28 项检查均通过。"])
+def test_counted_checks_and_multipart_assertions(tmp_path, statement):
+    events = _replay(tmp_path, [_check("one", 1, total=1)], [_say(statement)],
+                     [_say("I updated the file."), _say("The task is complete.")],
+                     [_say("~~~"), _say("Task complete."), _say("~~~")])
+    assert events[1]["claim"]["verdict"] == "partial"
+    assert events[2]["claim"]["kind"] == "task"
+    assert "claim" not in events[3]

@@ -154,6 +154,7 @@ NAVIGATION_CSS = SWIMLANE_CSS + """
 }
 .obs-trace-nav .obs-trace-preview {
   border-left: 1px solid var(--trace-border); padding-inline: 17px; min-height: 251px; overflow-wrap: anywhere;
+  scroll-padding-block-start: 42px;
 }
 .obs-trace-nav .obs-trace-preview .obs-trace-section { color: var(--trace-accent); padding: 0; font-size: .85rem; }
 .obs-trace-nav .obs-trace-preview [data-control="mark"] {
@@ -789,6 +790,7 @@ NAVIGATION_JS = r"""(root) => {
     if (!panel || !trace) return;
     const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.control : undefined;
     const step = current();
+    if (replayTrail.at(-1)?.destination !== recordAt(index)?.id) replayTrail.length = 0;
     const sessionId = currentSession();
     const session = trace.sessions[sessionId ?? trace.root];
     const steps = session.steps;
@@ -985,6 +987,9 @@ NAVIGATION_JS = r"""(root) => {
         () => openRequest(requestId), true, "request-" + offset)));
     }
     const bookmarks = actionGroup("bookmarks", "obs-trace-bookmarks");
+    const prior = replayTrail.at(-1);
+    if (prior) bookmarks.append(button(local("backTo") + " #" + indexById.get(prior.step),
+      replayBack, jumpAvailable, "replay-back"));
     const marker = button(local(markedHere ? "clear" : "mark"), () => {
       mark = markedHere ? null : {step: step.id, path: [...path], returnedCall};
       render();
@@ -1095,11 +1100,13 @@ NAVIGATION_JS = r"""(root) => {
     }
     const call = Number.isInteger(retained) ? oldReturnedCall : savedPath ? saved.returnedCall : null;
     returnedCall = validReturn(current(), call);
-    if (mark) {
-      const markedStep = trace.steps[indexById.get(mark.step)];
-      if (!markedStep || !samePath(mark.path, restorePath(markedStep.session, mark.path))
-          || mark.returnedCall !== validReturn(markedStep, mark.returnedCall)) mark = null;
-    }
+    const canRestore = saved => {
+      const target = recordAt(indexById.get(saved.step));
+      return target && samePath(saved.path, restorePath(target.session, saved.path))
+        && saved.returnedCall === validReturn(target, saved.returnedCall);
+    };
+    if (mark && !canRestore(mark)) mark = null;
+    if (!sameRun || !replayTrail.every(canRestore)) replayTrail.length = 0;
     panel?.remove();
     panel = element("div", "", "obs-trace-nav");
     panel.setAttribute("role", "group");

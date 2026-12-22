@@ -64,6 +64,26 @@ def _checks(value, field: str) -> dict | None:
     return {"passed": passed, "total": total}
 
 
+def _observations(value, field: str) -> list[dict]:
+    """Keep only bounded, structured tool observations, separate from final grades."""
+    if not isinstance(value, list) or len(value) > 16:
+        _invalid(field, "must contain at most 16 tool observations")
+    results = []
+    for item in value:
+        item = _object(item, field)
+        kind, status = item.get("kind"), item.get("status")
+        if kind not in ("test", "build") or status not in ("passed", "failed", "unknown"):
+            _invalid(field, "contains an unknown tool observation")
+        passed = _metric(item.get("passed"), field, nullable=True)
+        total = _metric(item.get("total"), field, nullable=True)
+        if (passed is not None and total is not None and passed > total
+                or kind == "test" and status == "passed" and (not total or passed != total)
+                or kind == "build" and (passed is not None or total is not None)):
+            _invalid(field, "contains inconsistent counts")
+        results.append({"kind": kind, "status": status, "passed": passed, "total": total})
+    return results
+
+
 def _events(value, field: str) -> list[dict]:
     if not isinstance(value, list) or len(value) > MAX_PAIRED_EVENTS:
         _invalid(field, f"must be an array of at most {MAX_PAIRED_EVENTS} events")
@@ -81,6 +101,8 @@ def _events(value, field: str) -> list[dict]:
             row[key] = _text(event.get(key), f"{address}.{key}")
         for key, limit in (("detail", 4096), ("phase", 256), ("scope", 1024), ("target", 1024)):
             row[key] = _text(event.get(key), f"{address}.{key}", limit=limit, nullable=True)
+        if "observations" in event:
+            row["observations"] = _observations(event["observations"], f"{address}.observations")
         events.append(row)
     return events
 

@@ -156,11 +156,12 @@ In **Workflow**, the **Agents** tree shows the session hierarchy and the number 
 Open **Workflow → Agent swimlane** on a native DevEco trace. Each row is one session. The horizontal axis follows Workflow step order. Gaps can include user prompts or another agent's work. A connector marks a confirmed delegation with a unique entry point. For shared sessions, choose the original call in **Return to call**.
 
 - Select a cell to synchronize the agent tree, timeline, preview and step controls. Use **−** and **+** to zoom. Left and right move keyboard focus in recorded order. Home and End reach the first and last assistant steps. Enter selects the focused cell.
-- **Next check** finds a test or build. **Next failure** finds a failed check, rejected edit or contradicted claim. Both search forward across agents. **Step over** stays in the selected session.
-- Choose a replay breakpoint and select **Next match** to find a completion claim, a claim lacking full support, a recovery, a test-file edit or a repeated tool call. Repetition means at least three consecutive calls with the same tool and inputs in one session and user turn.
+- **Next check** finds a test or build. **Next failure** finds a failed check, rejected edit or contradicted claim. Use the left arrow beside either control to search backward. These jumps cross agents. **Step over** stays in the selected session.
+- Choose a replay breakpoint and use the previous or next match to find an unsupported claim, any completion claim, a recovery, an edit attempt, a test-file edit or a repeated tool call. Repetition means at least three consecutive calls with the same tool and inputs in one session and user turn.
 - Follow **Evidence** to a supporting or conflicting step. **See recovery** and **Original failure** connect a failure and a later passing check of the same target. A passing rerun after a detected change to that test file or test count is flagged for review.
+- **Earlier edit attempt** points to a preceding edit in the same session and user turn. The timing alone cannot establish what caused the result. Use **Back to #…** to retrace up to 32 jumps, preserving the original delegation path. Your marked step stays available.
 
-These controls replay recorded activity. They do not pause a live agent, execute commands, modify project files or call a model.
+Navigation replays the recorded activity locally. It leaves the live agent and project files untouched.
 
 #### How to read the evidence
 
@@ -177,6 +178,27 @@ A shell can exit successfully even when its test runner reports a failure. For e
 The verifier recognizes a limited set of English and Simplified Chinese completion statements. It uses earlier observations from the same agent session and user turn. It reads Node test summaries, DevEco CLI build output, supported experiment results and recorded edit operations. A new project edit in any agent can invalidate earlier results. A successful edit alone cannot prove the final file contents. Incomplete output, unrecognized commands and changes made outside the recorded edit tools can leave gaps. Use **Inspect step** to check the original evidence.
 
 Workflow keeps the original result visible after a recovery. A green model test does not establish that a device interaction worked. For paired experiments, final task grades and downstream checks can provide additional evidence beyond the agent's own trace.
+
+#### Use earlier runs and ask for a second look
+
+From the repository root, start a live dashboard with an explicit earlier DevEco export. Repeat the history option to include more runs.
+
+```sh
+uv run --project bridge --locked python bridge/trajviz_obs_cli.py dashboard \
+  --transcript current.json --verification-history earlier.json
+```
+
+**Earlier runs** shows the history input number in command-line order, its Workflow step, the matching file or test suite name, and the check result. The search uses up to 16 local JSON files totaling at most 64 MiB. It excludes overlapping sessions and requires earlier recorded messages to finish before the active run starts. The dashboard prefers the same named suite and can also match filenames from earlier edit attempts in the same turn. A filename match can refer to a different project. Earlier passes and failures are context only and never change the current verdict.
+
+For a completion claim, select **Suggest a check with AI** to request a follow-up from the analysis model configured in **Settings**. Only this action sends a review request. The request includes the claim category, recorded verdict, relevant check results, current evidence step numbers, scenario counts when available and matching historical summaries. It omits raw claims, file names, paths, prompts and tool arguments. The model can suggest a check. It cannot run it or change the verdict. Verify its reasoning against the linked evidence.
+
+#### Reproduce a Simple Progress review
+
+In the recorded migration, jump from the failed check at step 159 to its recovery at 168. Use the previous check and earlier edit controls to see what changed. The model fix claim at 174 links to two passing suites at 172. The broader review at 183 also mentions nine scenarios. The recorded tests and build cover only part of that claim.
+
+In **Comparison → Paired A/B experiments**, inspect both sides of the Add import repair. Start from the completion claim and follow its numbered links. On the baseline, trace step 4 back to the check at 3 and the rejected edit at 1. On the variant, follow step 6 to the check at 5, edit at 2 and file read at 1. **Back to verification** restores the corresponding side. The final behavior checks validate the import repair. Launch and interaction remain separate observations.
+
+The [offline evaluation protocol](../scripts/verification-evaluation.md) describes the controls, independent outcomes and coverage measures for these cases.
 
 ### Read the evolution chart
 
