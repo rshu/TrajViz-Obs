@@ -67,6 +67,9 @@ class _Session:
     failures: dict = field(default_factory=dict)
     last_call: tuple | None = None
     repeats: int = 0
+    validation: tuple[int, dict] | None = None
+    validation_checks: dict = field(default_factory=dict)
+    pending_validation: tuple[int, dict] | None = None
 
 
 def claim_scope(claim: dict) -> set[str]:
@@ -188,6 +191,64 @@ def _external_report(part: dict, directory: str) -> bool:
             and "reports" in target.split("/") and target.lower().endswith((".json", ".md", ".txt", ".log")))
 
 
+def _validation_round(state: _Session, revision: int, batches: list[list[dict]], isolated: bool) -> list[dict]:
+    """Only a unique cumulative chain of runner receipts can share a step.
+
+    DevEco can interleave tool parts. Neither their array order nor a green
+    aggregate alone proves that a cached suite ran for this session and revision.
+    """
+    prior, state.pending_validation = state.pending_validation, None
+    pending = prior[1] if prior and prior[0] == revision else {}
+    if any(len(rows) == 1 for rows in batches):
+        # A malformed receipt has no trustworthy plan or scope.
+        return next(rows for rows in batches if len(rows) == 1)
+
+    def observed(rows):
+        return sum("_origin" in row for row in rows)
+
+    batches.sort(key=observed)
+    final = batches[-1]
+    valid = isolated
+    for i, rows in enumerate(batches):
+        cached = {r["scope"]: r["_receipt"] for r in rows if r.get("_origin") == "cached"}
+        fresh = {r["scope"]: r["_receipt"] for r in rows if r.get("_origin") == "executed"}
+        if i and (len(fresh) != 1 or not pending or cached != pending):
+            # A unique continuation must add exactly one result without
+            # dropping or overwriting an earlier result in this same message.
+            valid = False
+        if cached and cached != {key: value for key, value in pending.items() if key not in fresh}:
+            valid = False
+        if any(r["status"] == "unknown" and "_origin" in r for r in rows):
+            pending = {}
+        else:
+            pending = (cached | fresh) if observed(rows) < len(rows) else {}
+    for row in final:
+        row.pop("_origin", None)
+        row.pop("_receipt", None)
+        if not valid:
+            row.update(status="unknown", reason="incomplete", passed=None, total=None, exit=None)
+    if valid and pending:
+        state.pending_validation = revision, pending
+    return final
+
+
+def _validation_summary(index: int, checks: list[dict]) -> dict:
+    statuses = [c["status"] for c in checks]
+    status = "failed" if "failed" in statuses else "incomplete" if "unknown" in statuses else "passed"
+    return {"step": index, "status": status, "resolved": len(checks) - statuses.count("unknown"),
+            "required": len(checks)}
+
+
+def _validation_reply(step: dict, observation: dict) -> dict | None:
+    """Only compare an explicit decision with the immediately preceding plan in this user turn."""
+    answer = " ".join(p["text"] for p in step.get("parts", []) if p.get("type") == "text"
+                      and not p.get("synthetic") and isinstance(p.get("text"), str)).strip().upper()
+    if answer not in {"PASS", "FAIL", "INCOMPLETE"}:
+        return None
+    expected = {"passed": "PASS", "failed": "FAIL", "incomplete": "INCOMPLETE"}[observation["status"]]
+    return {**observation, "answer": answer, "agrees": answer == expected}
+
+
 def attach_verification(rows: list, steps: dict, directory: str = "") -> None:
     """Attach evidence to stable Workflow rows without running tools or sending data.
 
@@ -207,12 +268,23 @@ def attach_verification(rows: list, steps: dict, directory: str = "") -> None:
         claim = _claim_from_parts(step)
         if claim:
             result["claim"] = _judge(claim, state, revision)
+        previous_validation, state.validation = state.validation, None
+        tools = [part.get("tool") for part in message.get("parts") or ()
+                 if isinstance(part, dict) and part.get("type") == "tool"]
+        if not tools and previous_validation and previous_validation[0] == revision:
+            comparison = _validation_reply(step, previous_validation[1])
+            if comparison:
+                result["validation"] = comparison
         checks = []
+        batches = []
         for part in message.get("parts") or ():
             if not isinstance(part, dict) or part.get("type") != "tool":
                 continue
             if _repeat(state, part):
                 result["repeated"] = True
+            if part.get("tool") == "run_validation":
+                batches.append(check_results(part, validation_origins=True))
+                continue
             for check in check_results(part):
                 if (check["kind"] == "edit" and check["status"] == "passed"
                         and not _external_report(part, directory)):
@@ -224,6 +296,21 @@ def attach_verification(rows: list, steps: dict, directory: str = "") -> None:
                 checks.append(check)
         if revision != before and claim and result["claim"]["verdict"] == "verified":
             result["claim"]["verdict"] = "stale"
+
+        isolated = len(batches) == len(tools)
+        if batches:
+            checks.extend(_validation_round(state, revision, batches, isolated))
+        elif tools:
+            state.pending_validation = None
+        if batches and isolated and len(checks) >= 2 and all(c.get("scope") for c in checks):
+            # A receipt covers the entire named plan, including explicit pending slots.
+            # Replace just that plan in the current view, preserving historical rows.
+            plan = tuple(sorted(c["suite"] for c in checks))
+            for key in state.validation_checks.get(plan, ()):
+                state.checks.pop(key, None)
+            state.validation_checks[plan] = [(c["kind"], c["scope"]) for c in checks]
+            result["validation"] = _validation_summary(index, checks)
+            state.validation = revision, result["validation"]
 
         # Tools in one message have no guaranteed execution order. Conflicts
         # and tests alongside a write require a separate rerun for verification.

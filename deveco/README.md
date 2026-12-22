@@ -38,6 +38,58 @@ Keep the checkout and its dependencies in place. Quit DevEco Code and relaunch i
 deveco /absolute/path/to/project
 ```
 
+## Run a fixed test plan (optional)
+
+The default plugin observes the session. To run tests, enable the separate `dist/validation.js` entry in a trusted project. It registers a single tool called `run_validation`. The agent supplies a suite name. The host chooses the executable, files, test suites, expected counts and deadline.
+
+This feature targets self-contained, flat Node test suites. Use a Node installation that supports `--permission`, `--test-isolation=none` and the TAP reporter. Node 26 was used for the integration checks. The runner copies the declared inputs into a private temporary directory, limits Node's filesystem reads to that directory and runs each suite in its own process with a minimal environment. Only enable it for code and tests you trust. Node permissions alone cannot safely isolate hostile code.
+
+### Configure the runner
+
+From the project root, review the test files and calculate their SHA-256 digests.
+
+```sh
+shasum -a 256 test/independent.test.mjs test/project.test.mjs
+```
+
+Add the validation entry alongside your current plugins in a host-controlled configuration for that workspace. Substitute your absolute paths, reviewed digests and expected test counts. Include every source dependency under `files`. The two test entry points are added automatically. Keep the configuration outside the agent's write permissions.
+
+```json
+{
+  "plugin": [
+    "/absolute/path/TrajViz-Obs/deveco/dist/index.js",
+    [
+      "/absolute/path/TrajViz-Obs/deveco/dist/validation.js",
+      {
+        "workspace": "/absolute/path/project",
+        "node": "/absolute/path/to/node",
+        "policy": "all",
+        "files": ["src/countdown.ts"],
+        "suites": [
+          {"name": "independent", "path": "test/independent.test.mjs", "tests": 28, "sha256": "<reviewed digest>"},
+          {"name": "project", "path": "test/project.test.mjs", "tests": 14, "sha256": "<reviewed digest>"}
+        ],
+        "timeoutMs": 10000
+      }
+    ]
+  ]
+}
+```
+
+Restart DevEco Code and ask the agent to call `run_validation` with `{"suite":"independent"}`. With the default `all` policy, the runner executes every required suite in the configured order even if the first one fails. No second model turn is needed to schedule the next suite. An agent can still choose to skip the tool entirely. Require a complete receipt for the intended revision before accepting a pass.
+
+### Interpret a result
+
+- **Passed** requires the expected test counts, consistent TAP results and successful exits for every suite.
+- **Failed** records a confirmed assertion failure, even if another suite passes. Check `remaining` and the per-suite results to see whether the entire plan ran.
+- **Incomplete** means the evidence cannot justify a pass. Examples include skipped tests, timeouts, unsupported output and missing checks. Invalid paths, changed test digests and a changed source snapshot reject the call.
+
+The receipt contains the input revision, suite counts, exits, durations and which suites actually ran. Workflow links a subsequent one-word `PASS`, `FAIL` or `INCOMPLETE` to the preceding check and shows disagreements in English and Simplified Chinese. A green test plan covers its declared tests only. Build, device and interaction checks require their own evidence.
+
+For a comparison run, use `"policy": "single"` with the same configuration, tool name and prompt. Each invocation runs the requested suite. The host combines receipts for an unfinished plan only within the same session, user turn and input revision. Repeat a request to rerun that suite. A completed round clears the partial state.
+
+To compare the policies fairly, start each arm with a fresh copy of the same files, fixed model settings and equal budgets. Alternate the order and control prompt caching. Count missing suites and incorrect conclusions separately. Include all turns and retries in token, time and cost totals.
+
 ## Inspect a session
 
 Complete an assistant response, then run one of these commands in the terminal or choose it in the command palette. Use each command on its own, without arguments.

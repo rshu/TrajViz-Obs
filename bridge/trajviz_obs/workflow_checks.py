@@ -105,6 +105,78 @@ def _experiment(output: str) -> list[dict]:
     return [_node_process(node), build]
 
 
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate validation field")
+    return obj
+
+
+def _validation(output: str, *, origins: bool = False) -> list[dict]:
+    """Project a complete runner receipt. A partial check cannot verify an entire plan."""
+    unknown = [_result("test", "run_validation")]
+    try:
+        data = _dict(json.loads(output, object_pairs_hook=_unique_fields))
+    except (ValueError, RecursionError):
+        return unknown
+    if (set(data) != {"schema", "revision", "policy", "status", "suites", "remaining", "required", "executed"}
+            or data["schema"] != "trajviz.validation.v1" or data["policy"] not in ("single", "all")
+            or not isinstance(data["revision"], str) or not re.fullmatch("[0-9a-f]{64}", data["revision"])):
+        return unknown
+
+    required, suites, remaining, executed = (data[k] for k in ("required", "suites", "remaining", "executed"))
+    if (not all(isinstance(group, list) and len(group) <= 8 for group in (required, suites, remaining, executed))
+            or len(required) < 2 or not suites):
+        return unknown
+    names = [_dict(s).get("name") for s in suites]
+    for group in (required, names + remaining, executed):
+        if (not all(isinstance(n, str) and re.fullmatch("[A-Za-z][A-Za-z0-9_-]{0,47}", n) for n in group)
+                or len(set(group)) != len(group)):
+            return unknown
+    if (set(required) != set(names + remaining) or not set(executed).issubset(names)
+            or (data["policy"] == "single" and len(executed) != 1)
+            or (data["policy"] == "all" and (remaining or set(executed) != set(names)))):
+        return unknown
+
+    def scope(name):
+        return _scope("run_validation", data["revision"], sorted(required), name)
+
+    rows = []
+    for suite in suites:
+        if (set(suite) != {"name", "status", "passed", "total", "failed", "exit", "duration_ms", "reason"}
+                or not isinstance(suite["reason"], str)
+                or any(type(suite[k]) is not int or not 0 <= suite[k] < 10**9
+                       for k in ("passed", "total", "failed", "duration_ms"))):
+            return unknown
+        name, passed, total, failed, code = (suite[k] for k in ("name", "passed", "total", "failed", "exit"))
+        if suite["status"] == "incomplete":
+            if passed or total or failed or code is not None:
+                return unknown
+            rows.append(_result("test", name, scope=scope(name)))
+            continue
+        expected = "failed" if failed else "passed"
+        if (not 1 <= total <= 10_000 or passed + failed != total or suite["status"] != expected or suite["reason"] != "test_counts"
+                or type(code) is not int or code != int(bool(failed))):
+            return unknown
+        row = _result("test", name, expected, "test_counts", passed=passed, total=total, scope=scope(name))
+        row["exit"] = code
+        rows.append(row)
+
+    # Explicit placeholders replace prior observations for every still-required suite.
+    rows.extend(_result("test", name, scope=scope(name)) for name in remaining)
+    statuses = {row["status"] for row in rows}
+    overall = "failed" if "failed" in statuses else "incomplete" if "unknown" in statuses else "passed"
+    if data["status"] != overall:
+        return unknown
+    if origins:
+        # Only the session-aware verifier may corroborate a cached row. Private
+        # fingerprints bind the source, plan and entire original suite receipt.
+        for row, suite in zip(rows[:len(suites)], suites, strict=True):
+            row["_origin"] = "executed" if row["suite"] in executed else "cached"
+            row["_receipt"] = _scope(row["scope"], sorted(suite.items()))
+    return rows
+
+
 def _segments(command):
     """Lex bounded command strings without scripts, substitutions or concurrent output."""
     if (not isinstance(command, str) or len(command) > 8192 or
@@ -218,7 +290,7 @@ def _shell(command, output):
     return [_result(kind, suite, scope=scope) for kind, suite, scope in checks]
 
 
-def check_results(part: dict) -> list[dict]:
+def check_results(part: dict, *, validation_origins: bool = False) -> list[dict]:
     """Project one raw tool part. A successful edit records activity only, never task completion."""
     if _dict(part).get("type") != "tool":
         return []
@@ -234,14 +306,16 @@ def check_results(part: dict) -> list[dict]:
         if status == "completed":
             return [_result("edit", target, "passed", "edit_recorded", scope=scope)]
         return []
-    if tool not in ("bash", "shell", "experiment_check"):
+    if tool not in ("bash", "shell", "experiment_check", "run_validation"):
         return []
     output = state.get("output")
     if not isinstance(output, str) or len(output) > _MAX_OUTPUT or metadata.get("truncated"):
         output = ""
-    rows = _experiment(output) if tool == "experiment_check" else _shell(inputs.get("command"), output)
     code = metadata.get("exit")
     completed = status == "completed" and (code is None or (type(code) is int and code == 0))
+    if tool == "run_validation":
+        return _validation(output, origins=validation_origins) if completed else [_result("test", "run_validation")]
+    rows = _experiment(output) if tool == "experiment_check" else _shell(inputs.get("command"), output)
     for row in rows:
         row["exit"] = code if type(code) is int else None
         # A failed wrapper does not identify the individual failing command.

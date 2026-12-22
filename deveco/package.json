@@ -12,18 +12,20 @@
   "main": "./dist/index.js",
   "exports": {
     ".": "./dist/index.js",
-    "./tui": "./dist/tui.js"
+    "./tui": "./dist/tui.js",
+    "./validation": "./dist/validation.js"
   },
   "files": [
     "dist/index.js",
     "dist/tui.js",
+    "dist/validation.js",
     "runtime/bridge/**/*.py",
     "README.md",
     "LICENSE",
     "scripts/capture-run.mjs"
   ],
   "scripts": {
-    "build": "bun scripts/package.mjs && bun build src/index.ts src/tui.ts --target=bun --external zod --outdir dist",
+    "build": "bun scripts/package.mjs && bun build src/index.ts src/tui.ts src/validation.ts --target=bun --external zod --outdir dist",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./test",
     "prepack": "bun run build"

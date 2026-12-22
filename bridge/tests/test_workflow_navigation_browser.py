@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from test_workflow_navigation_model import _call, _load, _message, _session
+from test_workflow_validation import _part, _receipt
 from test_workflow_verification import _check, _edit, _say
 
 from trajviz_obs.workflow_navigation_model import workflow_navigation_data
@@ -216,6 +217,44 @@ def test_reverse_replay_respects_verification_scope_and_exact_caller(tmp_path):
     } catch (error) { document.title = String(error); }
     """
     _run_navigation(tmp_path, trace, checks)
+
+
+def test_validation_conflict_links_to_the_test_plan_in_both_languages(tmp_path):
+    receipt = _receipt()
+    receipt["suites"][0].update(status="failed", passed=27, failed=1, exit=1)
+    receipt["status"] = "failed"
+    source = _session("main", [
+        _message("main", "test", 10, dict(_part(receipt), id="tool", callID="validation")),
+        _message("main", "claim", 20, _say("PASS")),
+        _message("main", "retest", 30, dict(_part(_receipt()), id="tool2", callID="repeat")),
+        _message("main", "confirm", 40, _say("PASS")),
+    ])
+    trace = workflow_navigation_data(_load(tmp_path, source))
+    _run_navigation(tmp_path, trace, r"""
+    const click = key => document.querySelector('[data-control="' + key + '"]').click();
+    const expect = text => {
+      if (!document.querySelector(".obs-verification").textContent.includes(text)) throw new Error(text);
+    };
+    try {
+      expect("Test exit code 1");
+      click("next-unresolved");
+      expect("Agent answer conflicts with the checks");
+      click("replay-back");
+      expect("27/28");
+      click("lane-1");
+      click("evidence-0");
+      expect("27/28"); expect("14/14");
+      click("replay-back");
+      document.documentElement.lang = "zh-CN";
+      document.dispatchEvent(new Event("trajviz:language"));
+      expect("智能体回答与检查结果不符");
+      click("lane-3");
+      expect("智能体回答与检查结果一致");
+      click("evidence-2");
+      expect("28/28"); expect("测试退出码 0");
+      document.title = "passed";
+    } catch (error) { document.title = String(error); }
+    """)
 
 
 def _run_navigation(tmp_path, trace, checks):

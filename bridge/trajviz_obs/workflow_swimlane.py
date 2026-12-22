@@ -128,6 +128,11 @@ SWIMLANE_JS = r"""
     stale: ["Stale evidence", "证据已过期"],
     scopeNote: ["Only the recorded checks in this turn are covered.", "仅覆盖本轮对话中已记录的检查。"],
     staleNote: ["A later edit requires a new check.", "后续发生了编辑，需要重新检查。"],
+    runnerExit: ["Test exit code", "测试退出码"],
+    planTitle: ["Required test suites", "必测套件"],
+    planFinished: ["conclusive", "有明确结果"],
+    planAgrees: ["Agent answer matches the checks", "智能体回答与检查结果一致"],
+    planDisagrees: ["Agent answer conflicts with the checks", "智能体回答与检查结果不符"],
     repairFailed: ["Current source fails the visible test", "当前代码未通过公开测试"],
     repairPassed: ["Visible test passed · full repair unconfirmed", "公开测试通过 · 尚未确认完整修复"],
     repairUnknown: ["No check after the last edit", "最后一次修改后未执行检查"],
@@ -151,9 +156,11 @@ SWIMLANE_JS = r"""
     const checks = result?.checks || [];
     return {
       check: checks.some(c => c.kind !== "edit"),
-      failure: result?.repair?.status === "failed" || checks.some(c => c.status === "failed") || result?.claim?.verdict === "contradicted",
+      failure: result?.validation?.status === "failed" || result?.validation?.agrees === false ||
+        result?.repair?.status === "failed" || checks.some(c => c.status === "failed") || result?.claim?.verdict === "contradicted",
       claims: Boolean(result?.claim),
-      unresolved: Boolean(result?.claim && result.claim.verdict !== "verified"),
+      unresolved: result?.validation?.agrees === false || result?.validation?.status === "incomplete" ||
+        Boolean(result?.claim && result.claim.verdict !== "verified"),
       recovered: checks.some(c => Number.isInteger(c.recovers)),
       repeated: result?.repeated,
       editAttempt: checks.some(c => c.kind === "edit"),
@@ -165,7 +172,7 @@ SWIMLANE_JS = r"""
     if (flags.failure) return "bad";
     if (step.verification?.repair || flags.unresolved || flags.repeated || flags.testEdit || step.verification?.checks?.some(c => c.changed_tests)
         || step.verification?.checks?.some(c => c.status === "unknown")) return "open";
-    if (flags.check || step.verification?.claim?.verdict === "verified") return "good";
+    if (flags.check || step.verification?.validation?.status === "passed" || step.verification?.claim?.verdict === "verified") return "good";
     return step.children.length ? "call" : "quiet";
   }
 
@@ -203,6 +210,17 @@ SWIMLANE_JS = r"""
       card.append(row);
     };
     const links = new Map();
+    const plan = result.validation;
+    if (plan) {
+      const tone = {passed:"good", failed:"bad"}[plan.status] || "open";
+      const status = local(plan.status === "incomplete" ? "openResult" : plan.status);
+      badge(local("planTitle") + " · " + status, tone);
+      note(plan.resolved + "/" + plan.required + " " + local("planFinished"));
+      if (plan.answer) {
+        badge(plan.answer + " · " + local(plan.agrees ? "planAgrees" : "planDisagrees"), plan.agrees ? "quiet" : "bad");
+        links.set(plan.step, ["proof", "evidence"]);
+      }
+    }
     const repair = result.repair;
     if (repair) {
       const label = {failed:"repairFailed", passed:"repairPassed", unknown:"repairUnknown"}[repair.status];
@@ -228,7 +246,7 @@ SWIMLANE_JS = r"""
       const counts = Number.isInteger(check.passed) ? " · " + check.passed + "/" + (check.total ?? "?") : "";
       const name = check.suite || local(check.kind);
       badge(name + " · " + local(key) + counts, tone);
-      if (Number.isInteger(check.exit)) note(local("shellExit") + " " + check.exit);
+      if (Number.isInteger(check.exit)) note(local(plan ? "runnerExit" : "shellExit") + " " + check.exit);
       if (check.exit === 0 && check.status === "failed") note(local("mismatch"));
       if (check.reason === "test_exit") note(local("testExit"));
       if (check.changed_tests) note(local("changedSuite"));
