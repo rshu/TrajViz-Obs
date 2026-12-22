@@ -146,10 +146,37 @@ A missing or ambiguous baseline makes the comparison unavailable; it does not me
 
 In **Workflow**, the **Agents** tree shows the session hierarchy and the number of visible assistant steps in each session. Narrow screens use the **Agent** menu. Select an agent to open its first visible assistant step, or a user step if there are no visible assistant steps. Empty sessions and steps outside the Workflow display limit are identified separately.
 
-1. Choose a step in the **Step timeline**. You can also use the arrow keys and Enter. The preview shows an excerpt of the first assistant text and up to three tool calls grouped by name and status. For example, `bash +1` means the step includes a second tool call. **Completed** describes a tool invocation. Check its output for the test result.
+1. Choose a step in the **Step timeline**. You can also use the arrow keys and Enter. The preview shows an excerpt of the first assistant text and up to three tool calls grouped by name and status. For example, `bash +1` means the step includes a second tool call. **Tool finished** describes the invocation. The evidence panel shows what the check found.
 2. Under **Step into**, select a delegation. **Step over** advances within the same agent. **Step out** returns to the numbered parent step and highlights the original call. Repeated delegations to one agent in a single step have separate call numbers.
 3. When you open a shared session directly, use **Return to call** to choose a caller. The timeline covers the whole session. The chosen path stays with you through nested calls. **Mark step** saves the step, call path and highlighted delegation. **Go to mark** restores them, even from another visit to the same step.
 4. **Inspect step** opens the arguments and output. **Back to trace navigation** keeps the same step selected. When a verified request is available, **Captured request** opens it in Prompt Evolution.
+
+### Debug a run with the agent swimlane
+
+Open **Workflow → Agent swimlane** on a native DevEco trace. Each row is one session. The horizontal axis follows Workflow step order. Gaps can include user prompts or another agent's work. A connector marks a confirmed delegation with a unique entry point. For shared sessions, choose the original call in **Return to call**.
+
+- Select a cell to synchronize the agent tree, timeline, preview and step controls. Use **−** and **+** to zoom. Left and right move keyboard focus in recorded order. Home and End reach the first and last assistant steps. Enter selects the focused cell.
+- **Next check** finds a test or build. **Next failure** finds a failed check, rejected edit or contradicted claim. Both search forward across agents. **Step over** stays in the selected session.
+- Choose a replay breakpoint and select **Next match** to find a completion claim, a claim lacking full support, a recovery, a test-file edit or a repeated tool call. Repetition means at least three consecutive calls with the same tool and inputs in one session and user turn.
+- Follow **Evidence** to a supporting or conflicting step. **See recovery** and **Original failure** connect a failure and a later passing check of the same target. A passing rerun after a detected change to that test file or test count is flagged for review.
+
+These controls replay recorded activity. They do not pause a live agent, execute commands, modify project files or call a model.
+
+#### How to read the evidence
+
+A shell can exit successfully even when its test runner reports a failure. For example, a command piping test output to `tail` can show exit code zero and 27 of 28 tests passing. Inspect the failed step, follow its recovery link and check which files changed between the two runs.
+
+| Verdict | Meaning in Workflow |
+| --- | --- |
+| Verified | The recorded checks support the specific test or build assertion. |
+| Contradicted | A relevant check or edit failed. |
+| Partially verified | Some evidence supports the claim, but the full scope remains unconfirmed. |
+| Unverified | No conclusive matching evidence is available. |
+| Stale evidence | An intervening edit calls for another check. |
+
+The verifier recognizes a limited set of English and Simplified Chinese completion statements. It uses earlier observations from the same agent session and user turn. It reads Node test summaries, DevEco CLI build output, supported experiment results and recorded edit operations. A new project edit in any agent can invalidate earlier results. A successful edit alone cannot prove the final file contents. Incomplete output, unrecognized commands and changes made outside the recorded edit tools can leave gaps. Use **Inspect step** to check the original evidence.
+
+Workflow keeps the original result visible after a recovery. A green model test does not establish that a device interaction worked. For paired experiments, final task grades and downstream checks can provide additional evidence beyond the agent's own trace.
 
 ### Read the evolution chart
 

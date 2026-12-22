@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replay native DevEco sessions in the Workflow agent swimlane. Jump to checks, failures and recoveries, then compare agent completion claims with recorded outcomes in Workflow and paired experiments.
+
 - Open the seven-tab pane with `/obs` in Claude Code, Pi and OpenCode 2. Inspect cited steps from Issues and filter the newest timeline entries by error.
 - Review an isolated fix, recover the retry prompt, compare six measures and remove the copy after confirmation. Missing evidence now prompts a manual comparison.
 - Inspect the existing runtime with `/obs doctor`, restart an analysis thread with `/obs analyze --new`, and see the collector destination in `/obs telemetry`.

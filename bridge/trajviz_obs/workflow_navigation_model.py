@@ -11,6 +11,7 @@ from agent_trajviz import Trajectory
 from agent_trajviz.insight.session import MAX_STEPS
 
 from .deveco import _SPAWN_TOOLS, NATIVE_KEY, _child_parent_matches, _dict, _spawn_targets, is_native
+from .workflow_verification import attach_verification
 
 
 def _identity(value: Any) -> str:
@@ -213,6 +214,7 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             "tool_count": len(tools),
             "tools": [_tool_preview(tool) for tool in tools[:3]],
         }
+    attach_verification(rows, steps, source.get("directory"))
     outside_view = Counter(
         _identity(step.get("session_id")) for step in run.steps[MAX_STEPS:]
         if step.get("role") in {"user", "assistant"}

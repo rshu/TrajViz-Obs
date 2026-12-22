@@ -203,7 +203,7 @@ The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages.
 - **Overview → Summary** shows health, issues and issue JSON export. Expand **Detailed fix suggestions** to see what to inspect, change and verify. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
 - **Patterns** ranks up to six findings. Click a step number to inspect it in Workflow, or expand the tables for the underlying observations.
-- **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
+- **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place. The [agent swimlane](deveco/README.md#debug-a-run-with-the-agent-swimlane) lets you select individual steps, jump to failed checks and inspect the evidence behind completion claims.
 - **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.
 
 The selected session and cached labels load automatically. Run `/obs dashboard stop` when done. In OpenCode, use the stop command shown when the dashboard starts to target a saved session.
@@ -295,6 +295,8 @@ DevEco’s optional [complete HTTP request capture](deveco/README.md#capture-com
 ### Compare paired prompt experiments
 
 Open **Comparison → Paired A/B experiments** and upload a study JSON. Pick a pair to compare grades, test counts, token use, elapsed time, requests, and cost. **Inspect prompt and responses** shows the available evidence. For agent runs, the comparison aligns actions and keeps unmatched steps visible.
+
+When a final agent reply contains a recognizable completion claim, **Completion claims** compares it with that trial’s recorded checks. Open **Inspect prompt and responses** to read the excerpt. A verified repair covers the measured task. The build, launch and interaction rows show which additional checks actually ran.
 
 <details>
 <summary>Load a study directory or create a portable JSON file</summary>

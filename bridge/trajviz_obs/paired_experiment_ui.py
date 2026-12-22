@@ -11,6 +11,7 @@ from agent_trajviz.i18n import paired_text as p
 
 from .errors import BridgeError
 from .paired_experiment import DOWNSTREAM_STAGES
+from .paired_experiment_completion import evaluate_completion
 
 _PAIR = {"request": ("Single model response", "单次模型响应"), "agent": ("Agent run", "智能体执行")}
 _BASELINE = ("A · Baseline", "A · 基线")
@@ -42,6 +43,17 @@ _STYLE = """
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem;
 }
 #obs-paired-experiments .ab-columns > * { min-width: 0; }
+#obs-paired-experiments .ab-claim {
+  border: 1px solid var(--border-color-primary); border-radius: .5rem;
+  padding: .7rem .85rem; overflow-wrap: anywhere;
+}
+#obs-paired-experiments .ab-claim strong { display: block; margin-block: .2rem; }
+#obs-paired-experiments [data-verdict="verified"] strong {
+  color: color-mix(in srgb, #009568 75%, var(--body-text-color));
+}
+#obs-paired-experiments [data-verdict="contradicted"] strong {
+  color: color-mix(in srgb, #dd4032 76%, var(--body-text-color));
+}
 #obs-paired-experiments .ab-scroll { overflow-x: auto; }
 #obs-paired-experiments .ab-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 #obs-paired-experiments .ab-table th, #obs-paired-experiments .ab-table td {
@@ -251,6 +263,61 @@ def _downstream(baseline: dict, variant: dict) -> str:
             f'<tbody>{rows}</tbody></table></div></section>')
 
 
+_VERDICTS = {
+    "verified": ("Verified", "已验证"),
+    "contradicted": ("Contradicted", "证据不符"),
+    "partial": ("Partially verified", "部分验证"),
+    "unverified": ("Unverified", "未验证"),
+}
+_CLAIM_TYPES = {
+    "task": ("Task completed", "任务已完成"),
+    "test": ("Tests passed", "测试已通过"),
+    "edit": ("Edit applied", "修改已应用"),
+    "build": ("Build succeeded", "构建已成功"),
+}
+
+
+def _claim_label(claim: dict) -> str:
+    step = claim["step"]
+    location = p(f"Step {step}", f"步骤 {step}") if step is not None else p("Final reply", "最终回复")
+    return location + " · " + p(*_CLAIM_TYPES[claim["kind"]])
+
+
+def _claims(baseline: dict, variant: dict) -> str:
+    arms = (baseline, variant)
+    claims = [evaluate_completion(arm) for arm in arms]
+    if not any(claims):
+        return ""
+    cards = []
+    for label, arm, claim in zip((_BASELINE, _VARIANT), arms, claims, strict=True):
+        if not claim:
+            note = p("No completion claim identified", "未识别到完成声明")
+            cards.append(f'<div class="ab-claim">{p(*label)}<strong>{note}</strong></div>')
+            continue
+        stage = claim["evidence"]
+        if stage == "grade":
+            evidence = p("Task grade", "任务评分") + " · " + _grade(arm.get("passed"))
+        else:
+            record = (arm.get("downstream") or {}).get(stage)
+            status = p(*_STAGE_STATUSES[record["status"]]) if record else p(*_UNAVAILABLE)
+            if stage == "behavior" and arm.get("checks"):
+                status = _checks(arm["checks"]) + (" · " + status if record else "")
+            evidence = p(*_STAGE_LABELS[stage]) + " · " + status
+        verdict = claim["verdict"]
+        cards.append(f'<div class="ab-claim" data-verdict="{verdict}">{p(*label)} · {_claim_label(claim)}'
+                     f'<strong>{p(*_VERDICTS[verdict])}</strong>{evidence}</div>')
+    return (f'<section data-ab-claims><h4>{p("Completion claims", "完成声明")}</h4>'
+            f'<div class="ab-columns">{"".join(cards)}</div>'
+            + _muted(p("Verdicts cover the recorded task checks. Build, launch and interaction are separate stages.",
+                       "结论仅针对记录的任务检查。应用构建、启动和交互分别评估。")) + "</section>")
+
+
+def _response(arm: dict, agent: bool) -> str:
+    claim = evaluate_completion(arm) if agent else None
+    excerpt = (f'<div>{_claim_label(claim)}</div><q>{escape(claim["text"])}</q>' if claim else "")
+    return excerpt + _evidence_text(arm.get("response"))
+
+
 def _operation_label(operation: str) -> str:
     return p("Model selection", "模型选择") if operation == "model" else escape(operation.title())
 
@@ -270,6 +337,7 @@ def render_pair(pair: dict | None) -> str:
                  + _controls(pair["controls"])
                  + _details(p("Pair and trial IDs", "配对与试验 ID"), identity)
                  + _evaluation(baseline, variant)
+                 + (_claims(baseline, variant) if pair["level"] == "agent" else "")
                  + _downstream(baseline, variant)
                  + (_trajectory(baseline, variant) if pair["level"] == "agent" else ""))
 
@@ -316,7 +384,7 @@ def render_evidence(pair: dict | None) -> str:
     origin = _muted(p(*source)) if source else ""
     prompts = "".join(_details(p(*label), _evidence_text(arm.get("prompt")))
                       for label, arm in ((_BASELINE, baseline), (_VARIANT, variant)))
-    responses = "".join(_details(p(*label), _evidence_text(arm.get("response")))
+    responses = "".join(_details(p(*label), _response(arm, pair["level"] == "agent"))
                         for label, arm in ((_BASELINE, baseline), (_VARIANT, variant)))
     return _body(f'<h3>{p("Prompt and response evidence", "提示词与响应证据")}</h3>'
                  f'<code>{escape(pair["id"])}</code>'

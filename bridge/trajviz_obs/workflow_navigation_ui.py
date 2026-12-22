@@ -1,6 +1,8 @@
 """Browser controls for stepping through captured Workflow agent calls."""
 
-NAVIGATION_CSS = """
+from .workflow_swimlane import SWIMLANE_CSS, SWIMLANE_JS
+
+NAVIGATION_CSS = SWIMLANE_CSS + """
 .obs-workflow-navigation .obs-trace-nav {
   --trace-border: var(--ov-border, #dce3ef);
   --trace-ink: var(--ov-text, #0f172a);
@@ -273,7 +275,7 @@ NAVIGATION_JS = r"""(root) => {
     calledFrom: ["Called from", "上级委派"],
     timeline: ["Step timeline", "步骤时间线"],
     singleCall: ["Delegation", "委派"],
-    completed: ["Completed", "已完成"],
+    completed: ["Tool finished", "工具执行结束"],
     error: ["Error", "出错"],
     running: ["Running", "运行中"],
     pending: ["Pending", "等待中"],
@@ -454,10 +456,21 @@ NAVIGATION_JS = r"""(root) => {
     return knownPath(session).concat(edges);
   }
 
+  // Direct lane and breakpoint jumps can skip several nested steps. Keep
+  // an explicit caller only when the target is on that confirmed branch.
+  function pathForJump(session) {
+    if (session === currentSession()) return path;
+    if (!path.length) return [];
+    const tail = knownPath(session);
+    const ancestor = tail.length ? trace.steps[indexById.get(tail[0].step)].session : session;
+    const prefix = path.findIndex(edge => edge.child === ancestor);
+    return prefix < 0 ? tail : path.slice(0, prefix + 1).concat(tail);
+  }
+
   function select(position, savedPath) {
     const step = recordAt(position);
     if (!step) return false;
-    const next = restorePath(step.session, savedPath ?? (currentSession() === step.session ? path : []));
+    const next = restorePath(step.session, savedPath ?? pathForJump(step.session));
     if (recordAt(index)?.id !== step.id || !samePath(path, next)) returnedCall = null;
     path = next;
     index = position;
@@ -711,6 +724,7 @@ NAVIGATION_JS = r"""(root) => {
     return control;
   }
 
+""" + SWIMLANE_JS + r"""
   function showToolPreviews(preview, step) {
     const tools = step.tools ?? [];
     if (!tools.length) return;
@@ -850,6 +864,8 @@ NAVIGATION_JS = r"""(root) => {
       nextFocus?.focus({preventScroll: true});
     };
     renderAgents(agents, sessionLabel, agentNumbers, jumpAvailable);
+    laneObserver?.disconnect();
+    renderLanes(agents, sessionLabel, jumpAvailable);
     const targets = element("div", "", "obs-trace-targets");
     if (agents.length > 1) {
       const choices = agents.map(([id]) => ({value: id, label: sessionLabel(id)}));
@@ -994,6 +1010,7 @@ NAVIGATION_JS = r"""(root) => {
       preview.append(response);
     }
 
+    showEvidence(preview, step.verification, jumpAvailable);
     showToolPreviews(preview, step);
     if (callerPicker) preview.append(callerPicker);
     if (children.length) showDelegations(preview, step, sessionLabel, agentNumbers, jumpAvailable);
@@ -1032,6 +1049,7 @@ NAVIGATION_JS = r"""(root) => {
     const source = root.querySelector(".obs-workflow-navigation .obs-trace-data");
     const value = source?.getAttribute("data-obs-trace");
     if (source === template && value === payload && panel?.isConnected) return;
+    laneObserver?.disconnect();
     template = source;
     payload = value;
     if (!template) {
@@ -1093,7 +1111,8 @@ NAVIGATION_JS = r"""(root) => {
     header.append(heading, element("nav", "", "obs-trace-path"), status);
     const body = element("div", "", "obs-trace-body");
     body.append(element("nav", "", "obs-trace-agents"), element("div", "", "obs-trace-content"));
-    panel.append(header, body);
+    const swimlane = element("section", "", "obs-swimlane");
+    panel.append(header, swimlane, body);
     template.after(panel);
     render();
     const priorSelection = oldHash !== null && (oldHash === oldIndex || saved?.step === oldId);
