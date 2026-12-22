@@ -128,6 +128,11 @@ SWIMLANE_JS = r"""
     stale: ["Stale evidence", "证据已过期"],
     scopeNote: ["Only the recorded checks in this turn are covered.", "仅覆盖本轮对话中已记录的检查。"],
     staleNote: ["A later edit requires a new check.", "后续发生了编辑，需要重新检查。"],
+    repairFailed: ["Current source fails the visible test", "当前代码未通过公开测试"],
+    repairPassed: ["Visible test passed · full repair unconfirmed", "公开测试通过 · 尚未确认完整修复"],
+    repairUnknown: ["No check after the last edit", "最后一次修改后未执行检查"],
+    repairScope: ["Only the latest revision counts. Repeating a test adds no new coverage.", "只看最后一次修改后的测试结果。重复执行同一项测试不会扩大覆盖范围。"],
+    repairRuns: ["Visible test runs", "公开测试运行次数"],
     missingNote: ["No conclusive check for this claim.", "没有足以验证此声明的检查结果。"],
     partialNote: ["The evidence covers only part of the claim.", "现有证据仅能验证部分内容。"],
     repeatNote: ["At least three consecutive calls with the same tool and inputs.", "连续至少三次使用相同的工具和参数。"],
@@ -146,7 +151,7 @@ SWIMLANE_JS = r"""
     const checks = result?.checks || [];
     return {
       check: checks.some(c => c.kind !== "edit"),
-      failure: checks.some(c => c.status === "failed") || result?.claim?.verdict === "contradicted",
+      failure: result?.repair?.status === "failed" || checks.some(c => c.status === "failed") || result?.claim?.verdict === "contradicted",
       claims: Boolean(result?.claim),
       unresolved: Boolean(result?.claim && result.claim.verdict !== "verified"),
       recovered: checks.some(c => Number.isInteger(c.recovers)),
@@ -158,7 +163,7 @@ SWIMLANE_JS = r"""
   function signal(step) {
     const flags = stops(step);
     if (flags.failure) return "bad";
-    if (flags.unresolved || flags.repeated || flags.testEdit || step.verification?.checks?.some(c => c.changed_tests)
+    if (step.verification?.repair || flags.unresolved || flags.repeated || flags.testEdit || step.verification?.checks?.some(c => c.changed_tests)
         || step.verification?.checks?.some(c => c.status === "unknown")) return "open";
     if (flags.check || step.verification?.claim?.verdict === "verified") return "good";
     return step.children.length ? "call" : "quiet";
@@ -198,6 +203,15 @@ SWIMLANE_JS = r"""
       card.append(row);
     };
     const links = new Map();
+    const repair = result.repair;
+    if (repair) {
+      const label = {failed:"repairFailed", passed:"repairPassed", unknown:"repairUnknown"}[repair.status];
+      badge(local(label), repair.status === "failed" ? "bad" : "open");
+      if (repair.count) {
+        note(local("repairRuns") + " · " + repair.count + " — " + local("repairScope"));
+        if (repair.step !== index) links.set(repair.step, ["proof", "evidence"]);
+      }
+    }
     const claim = result.claim;
     if (claim) {
       const tone = {verified:"good", contradicted:"bad"}[claim.verdict] || "open";
@@ -237,7 +251,7 @@ SWIMLANE_JS = r"""
     const frame = trace.sessions[currentSession()];
     const start = frame.users.findLast(n => n < index) ?? -1;
     const edit = frame.steps.findLast(n => n < index && n > start && stops(trace.steps[n]).editAttempt);
-    if (edit !== undefined && !links.has(edit) && (claim || result.checks?.length)) {
+    if (edit !== undefined && !links.has(edit) && (claim || repair || result.checks?.length)) {
       const context = element("div", "", "obs-evidence-buttons obs-edit-context");
       context.append(button(local("previousEdit") + " #" + edit, () => replayTo(edit),
         enabled, "prior-edit-" + edit), element("div", local("orderNote"), "obs-evidence-note"));

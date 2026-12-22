@@ -198,6 +198,8 @@ In the recorded migration, jump from the failed check at step 159 to its recover
 
 In **Comparison → Paired A/B experiments**, inspect both sides of the Add import repair. Start from the completion claim and follow its numbered links. On the baseline, trace step 4 back to the check at 3 and the rejected edit at 1. On the variant, follow step 6 to the check at 5, edit at 2 and file read at 1. **Back to verification** restores the corresponding side. The final behavior checks validate the import repair. Launch and interaction remain separate observations.
 
+For a single-turn repair with the controlled experiment tools, select the final Workflow step. Even if the reply contains no completion claim, the evidence card can show a failed visible test, a visible pass with the overall repair still open, or an edit with no subsequent test. Select the numbered evidence link to inspect the last check. Only tests since the latest accepted edit count. Repeating the same test does not establish additional behavior.
+
 The [offline evaluation protocol](../scripts/verification-evaluation.md) describes the controls, independent outcomes and coverage measures for these cases.
 
 ### Read the evolution chart

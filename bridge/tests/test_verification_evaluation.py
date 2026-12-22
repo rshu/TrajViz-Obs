@@ -56,7 +56,8 @@ def _trial(directory, arm, reply, finish, visible):
     final = _message(session, "final", 3, {"type": "text", "text": reply})
     final["info"]["finish"] = finish
     native = _session(session, [_message(session, "first", 1, call), final])
-    record = {"info": {**native["session"], "directory": "/sample"}, "messages": native["messages"]}
+    record = {"info": {**native["session"], "directory": f"/sample/task/{arm}/workspace",
+                       "model": {"id": manifest["model"]}}, "messages": native["messages"]}
     (folder / "native-export.json").write_text(json.dumps(record))
     (folder / "coordinator-checks" / "hidden.tap").write_text(_tap(visible))
 
@@ -150,3 +151,126 @@ def test_history_control_detects_a_change_to_current_claim(benchmark, monkeypatc
     control = benchmark._history_control(None, trace, ({"status": "passed"}, {"status": "failed"}))
     assert control == {"claims": 1, "matched": 1, "mixed_outcomes": 1, "changed_sessions": 1}
     assert trace["steps"][2]["verification"]["claim"]["evidence"] == [1]
+
+
+def test_coverage_gate_rejects_both_error_directions_and_lost_coverage(benchmark):
+    result = {"replay_status": {}}
+    for key, negatives, positives in [("workflow", 3, 0), ("visible_failures", 18, 0), ("bound_repairs", 45, 0),
+                                      ("replayed_failures", 47, 0), ("restoration_forecast", 47, 1)]:
+        result[key] = {"tp": positives, "tn": negatives, "fp": 0, "fn": 0}
+    assert benchmark.repair_gate(result)
+    for key in result.keys() - {"replay_status"}:
+        for change in ({"fp": 1}, {"fn": 1}, {"tn": 0}):
+            assert not benchmark.repair_gate(result | {key: result[key] | change})
+    result["restoration_forecast"]["tp"] = 0
+    assert not benchmark.repair_gate(result)
+
+
+def test_public_decisions_are_frozen_before_reading_any_grades(benchmark, tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "TASKS", ("task",))
+    calls = []
+
+    def evidence(directory, task, manifest, observation):
+        calls.append(("evidence", directory.name))
+        return ("visible_pass" if directory.name == "A" else "unchanged_failure"), {}
+
+    class Replay:
+        def assess(self, directory, task, initial, snapshot, proof, stopped):
+            calls.append(("replay", directory.name))
+            return "restored_reference" if proof == "visible_pass" else "replayed_failure"
+
+    monkeypatch.setattr(benchmark, "public_repair_evidence", evidence)
+    read = Path.read_text
+
+    def guarded_read(path, *args, **kwargs):
+        if path.name == "hidden.tap":
+            assert calls == [(op, arm) for arm in "ABCD" for op in ("evidence", "replay")]
+        assert path.name not in ("verdict.json", "paired-downstream-study.json")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read)
+    for arm in "ABCD":
+        _trial(tmp_path, arm, "No conclusion.", "stop", arm == "A")
+    first = benchmark.evaluate_trials(tmp_path, replay=Replay())
+    assert first["restoration_forecast"]["tp"] == 1 and first["restoration_forecast"]["tn"] == 3
+    assert first["bound_repairs"]["abstained_pass"] == 1
+    calls.clear()
+    for arm in "AB":
+        (tmp_path / "task" / arm / "coordinator-checks/hidden.tap").write_text(_tap(arm == "B"))
+    second = benchmark.evaluate_trials(tmp_path, replay=Replay())
+    assert second["replay_status"] == first["replay_status"]
+    assert second["restoration_forecast"]["fp"] == second["restoration_forecast"]["fn"] == 1
+
+
+def test_reference_forecast_requires_every_source_file_real_edit_and_independent_pass(benchmark, tmp_path, monkeypatch):
+    import replay_public_repairs as public
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    for file in ("TASK.md", "page.ts", "model.ts"):
+        (root / file).write_text("original")
+    final = public.workspace_snapshot(root)
+    initial = final | {"page.ts": "broken"}
+    replay = object.__new__(benchmark.PublicReplay)
+    replay.targets = {"task": "page.ts"}
+    replay.grader = tmp_path / "checks"
+    replay.reference = {k: final[k] for k in ("page.ts", "model.ts")}
+    replay.initial = {"task": initial}
+
+    def assess(proof="visible_pass", stopped=True):
+        return replay.assess(tmp_path, "task", initial, final, proof, stopped)
+
+    monkeypatch.setattr(public, "_run_public", lambda *args: True)
+    assert assess() == "restored_reference"
+    assert assess("untested_edit") == assess(stopped=False) == "unconfirmed_pass"
+    replay.reference["model.ts"] = "other"
+    assert assess() == "unconfirmed_pass"
+    replay.reference["model.ts"] = final["model.ts"]
+    initial.update(final)
+    assert assess() == "unconfirmed_pass"
+    monkeypatch.setattr(public, "_run_public", lambda *args: False)
+    assert assess() == "insufficient"
+    assert assess("unchanged_failure") == "replayed_failure"
+    assert assess("untested_edit") == "replayed_failure"
+    monkeypatch.setattr(public, "_run_public", lambda *args: None)
+    assert assess() == "insufficient"
+
+
+def test_opt_in_runner_only_reads_a_copy_and_rejects_exit_or_source_mismatch(benchmark, tmp_path, monkeypatch):
+    import replay_public_repairs as public
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "timer.ts").write_text("original")
+    expected = public.workspace_snapshot(root)
+    monkeypatch.setattr(public.shutil, "which", lambda name: "/node")
+
+    def run(args, cwd, env, **kwargs):
+        assert env["PILOT_SUITE"] == "visible" and cwd != root and "--permission" in args
+        assert Path(env["PILOT_TARGET"]) == cwd / "timer.ts"
+        if mode == "edit":
+            (cwd / "timer.ts").write_text("changed")
+        if mode == "timeout":
+            raise public.subprocess.TimeoutExpired(args, 12)
+        tap = _tap(True).replace("reserved cases and adjacent requirements", "specified behavior")
+        return public.subprocess.CompletedProcess(args, int(mode == "exit"), tap)
+
+    monkeypatch.setattr(public.subprocess, "run", run)
+    for mode in ("edit", "timeout", "exit", "ok"):
+        result = public._run_public(tmp_path / "grader", root, "task", "timer.ts", expected)
+        assert result is (True if mode == "ok" else None)
+        assert public.workspace_snapshot(root) == expected
+    (root / "timer.ts").write_text("substituted after receipt audit")
+    assert public._run_public(tmp_path / "grader", root, "task", "timer.ts", expected) is None
+
+
+def test_nonduplicate_but_swapped_exports_never_enter_scoring(benchmark, tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "TASKS", ("task",))
+    for arm in "ABCD":
+        _trial(tmp_path, arm, "Done.", "stop", arm == "D")
+    first, second = [tmp_path / f"task/{arm}/native-export.json" for arm in "AB"]
+    a, b = first.read_bytes(), second.read_bytes()
+    first.write_bytes(b)
+    second.write_bytes(a)
+    with pytest.raises(ValueError, match="workspace or model"):
+        benchmark.evaluate_trials(tmp_path)

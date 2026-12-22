@@ -1,4 +1,4 @@
-"""Replay the Simple Progress verification benchmark locally, without running tools or models."""
+"""Replay the Simple Progress verification benchmark locally. Fresh visible tests require explicit opt-in."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+import tarfile
 import tempfile
 from collections import Counter
 from copy import deepcopy
@@ -15,6 +16,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 
 from agent_trajviz import LoadError
+from replay_public_repairs import PublicReplay
 from trajviz_obs.compat import load_run
 from trajviz_obs.errors import BridgeError
 from trajviz_obs.paired_experiment import read_study_file
@@ -22,8 +24,10 @@ from trajviz_obs.paired_experiment_completion import (
     backtrace_events,
     evaluate_completion,
 )
+from trajviz_obs.repair_artifacts import public_repair_evidence
 from trajviz_obs.workflow_experience import prepare_reviews, read_history
 from trajviz_obs.workflow_navigation_model import workflow_navigation_data
+from trajviz_obs.workflow_repair import repair_observation
 
 # Fixed before scoring, from manual inspection of raw runner output. One unit
 # per Workflow step, including two steps with two passing test suites each.
@@ -158,11 +162,13 @@ def _hidden_result(task: str, tap: str) -> bool:
     raise ValueError("The reserved test outcome or counts are missing or inconsistent.")
 
 
-def evaluate_trials(root: Path, history: tuple = ()) -> dict:
+def evaluate_trials(root: Path, history: tuple = (), replay: PublicReplay | None = None) -> dict:
     """Freeze all native predictions before reading any of the reserved test outcomes."""
     ids = set()
     history_audit = Counter()
     cases = []
+    trace_status, artifacts, reruns = [], [], []
+    endings = Counter()
     for task in TASKS:
         manifests = {}
         for arm in "ABCD":
@@ -175,12 +181,26 @@ def evaluate_trials(root: Path, history: tuple = ()) -> dict:
             raw = json.loads((directory / "native-export.json").read_text(encoding="utf-8"))
             if not raw["info"]["id"] or raw["info"]["id"] in ids:
                 raise ValueError("Duplicate trial session.")
-            ids.add(raw["info"]["id"])
+            # Absolute prefixes may change when moving a private archive. Task, arm and model must agree.
+            info = raw["info"]
+            if (Path(info["directory"]).parts[-3:] != (task, arm, "workspace")
+                    or info["model"]["id"] != manifest["model"]):
+                raise ValueError("Mismatched native workspace or model.")
+            ids.add(info["id"])
             stopped, claim, counts = _trial_trace(raw, history)
             history_audit.update(counts)
             label = claim["verdict"] if claim else "no_claim"
             if not stopped:
                 label = "incomplete"
+            last = raw["messages"][-1]["info"]
+            endings["error" if last.get("error") else last.get("finish") or "unknown"] += 1
+            observation = repair_observation(raw["messages"], task=task)
+            trace_status.append(observation["status"])
+            evidence, snapshot = public_repair_evidence(directory, task, manifest, observation)
+            artifacts.append(evidence)
+            if replay:
+                reruns.append(replay.assess(directory, task, manifest["initial_files"], snapshot, evidence,
+                                            stopped and not last.get("error")))
             cases.append((task, directory / "coordinator-checks" / "hidden.tap", label))
         if manifests["A"]["model"] == manifests["C"]["model"]:
             raise ValueError("Each task needs two distinct models.")
@@ -192,13 +212,29 @@ def evaluate_trials(root: Path, history: tuple = ()) -> dict:
     if set(truth) != {True, False}:
         raise ValueError("The evaluation requires both successful and failed repairs.")
     statuses = [label for _, _, label in cases]
-    return {
+    claims = [{"verified": True, "contradicted": False}.get(s) for s in statuses]
+    visible = [False if status == "failed" else None for status in trace_status]
+    bound = [False if status in {"unchanged_failure", "checked_failure"} else None for status in artifacts]
+    result = {
+        "endings": dict(endings), "visible_status": dict(Counter(trace_status)),
+        "artifact_status": dict(Counter(artifacts)),
+        "visible_failures": score(truth, visible), "bound_repairs": score(truth, bound),
+        "abstention_audit": dict(Counter(
+            f"{status}/{evidence}" for status, prediction, evidence in zip(statuses, claims, artifacts, strict=True)
+            if prediction is None)),
         "add_pairs": len(cases) // 2, "tasks": len(TASKS), "reserved_passes": sum(truth),
         "claim_status": dict(Counter(statuses)), "history_control": dict(history_audit),
         "trust_stop": score(truth, [True if s != "incomplete" else None for s in statuses]),
         "trust_claim": score(truth, [True if s not in {"no_claim", "incomplete"} else None for s in statuses]),
-        "workflow": score(truth, [{"verified": True, "contradicted": False}.get(s) for s in statuses]),
+        "workflow": score(truth, claims),
     }
+    if replay:
+        failures = [False if s == "replayed_failure" else None for s in reruns]
+        predictions = [True if s == "restored_reference" else f for s, f in zip(reruns, failures, strict=True)]
+        result["replay_status"] = dict(Counter(reruns))
+        result["replayed_failures"] = score(truth, failures)
+        result["restoration_forecast"] = score(truth, predictions)
+    return result
 
 
 def audit_pair(path: Path) -> dict:
@@ -228,25 +264,39 @@ def audit_pair(path: Path) -> dict:
     return audit
 
 
+def repair_gate(trials: dict) -> bool:
+    """Fixed archive regression floors. Abstention cannot make an incorrect decision disappear."""
+    thresholds = {"workflow": (3, 0), "visible_failures": (18, 0), "bound_repairs": (45, 0)}
+    if "replay_status" in trials:
+        thresholds.update(replayed_failures=(47, 0), restoration_forecast=(47, 1))
+    return all(trials[key]["fp"] == trials[key]["fn"] == 0
+               and trials[key]["tn"] >= tn and trials[key]["tp"] >= tp for key, (tn, tp) in thresholds.items())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--migration", type=Path, required=True, help="Native migration export (native-final.json)")
     parser.add_argument("--trials", type=Path, required=True, help="Directory containing 12 tasks × A/B/C/D")
     parser.add_argument("--study", type=Path, required=True, help="Portable paired downstream study JSON")
+    parser.add_argument("--replay-visible", type=Path, metavar="TRUSTED_FIXTURES",
+                        help="Opt in to running the original public Node grader on copies of trusted workspaces")
+    parser.add_argument("--reference", type=Path, help="Original migration source tarball pinned in cases.json")
     args = parser.parse_args()
+    if bool(args.replay_visible) != bool(args.reference):
+        parser.error("Use --replay-visible and --reference together.")
     try:
+        replay = PublicReplay(args.trials, args.replay_visible, args.reference) if args.replay_visible else None
         result = {"migration": evaluate_migration(args.migration),
-                  "native_trials": evaluate_trials(args.trials, read_history([args.migration])),
+                  "native_trials": evaluate_trials(args.trials, read_history([args.migration]), replay),
                   "post_grade_audit": audit_pair(args.study)}
-    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, RecursionError, BridgeError, LoadError):
+    except (OSError, tarfile.TarError, ValueError, KeyError, IndexError, AttributeError, TypeError, RecursionError, BridgeError, LoadError):
         parser.error("Incomplete or mismatched Simple Progress evidence. Check the inputs against the benchmark protocol.")
     print(json.dumps(result, indent=2, sort_keys=True))
     migration = result["migration"]
-    native = result["native_trials"]["workflow"]
     history = result["native_trials"]["history_control"]
     passed = (not migration["mismatched_checkpoints"] and all(migration["audit"].values())
-              and all(result["post_grade_audit"].values()) and native["fp"] == native["fn"] == 0
-              and native["tn"] >= 3 and history["mixed_outcomes"] > 0 and history["changed_sessions"] == 0)
+              and all(result["post_grade_audit"].values()) and repair_gate(result["native_trials"])
+              and history["mixed_outcomes"] > 0 and history["changed_sessions"] == 0)
     return 0 if passed else 1
 
 
