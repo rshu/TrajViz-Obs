@@ -92,7 +92,7 @@ To compare the policies fairly, start each arm with a fresh copy of the same fil
 
 ## Check a HomeTrans migration and record each phase
 
-The optional `dist/migration.js` entry adds one tool, `migration_check`. The default observer stays read-only. The host chooses the workspace, product, checks, source files and a private directory outside the project. The model selects only a phase. Each completed invocation records the findings, including blocked and failed checks. It never signs, installs or approves an app.
+The optional `dist/migration.js` entry adds one tool, `migration_check`. The default observer stays read-only. The host chooses the workspace, product, checks, source files and a private directory outside the project. In manual mode the model selects only a phase. Each completed invocation records the findings, including blocked and failed checks. It never signs, installs or approves an app.
 
 ### Check setup without running project code
 
@@ -147,6 +147,28 @@ To enable `{"phase":"implementation"}` and `{"phase":"review"}`, add this `check
 - To include behavioral tests, add `checks.validation` with `files`, `suites` and optional `timeoutMs` from the fixed test plan above. The runner uses the same workspace and Node executable, runs all suites and records their counts separately. A confirmed assertion failure fails the phase. Missing evidence cannot pass.
 - The host compares inputs before and after execution, including the declared files, test files, SDK and setup evidence, plus project ETS, TS, MJS, JSON and JSON5 files outside dependency, build and cache directories. Keep the SDK and installed dependencies fixed. Source tracking is bounded to 32 MiB and 32,768 directory entries. Use a fresh check after a change.
 - A returned `passed` covers the requested checks only. `blocked` identifies a prerequisite problem. `incomplete` indicates missing or inconsistent evidence. `review` highlights a coverage gap or warning. `failed` records a confirmed error.
+
+### Check a phase when its sub-agent returns
+
+For HomeTrans workflows that use the foreground `task` tool, add an `automatic` mapping beside `environment`. The names must match the configured DevEco sub-agents. Include the `checks` object above for implementation and review.
+
+```json
+{
+  "automatic": {
+    "preflight": "logic-context-builder",
+    "implementation": "logic-coder",
+    "review": "code-reviewer"
+  }
+}
+```
+
+This mode removes the model-facing `migration_check` tool. DevEco runs the mapped checks as part of the task return. The planner's return triggers the setup check, the coder's return triggers implementation checks and the reviewer's return triggers fresh review checks. Map only `preflight` to check setup alone. Omit `automatic` to restore manual calls.
+
+The host matches the task start and return by session and call ID, then checks the child session, workspace, agent and completion time. A cancelled, background, unrelated or unverified delegation produces no passing receipt. A resumed agent must finish its new assignment. No check is triggered by a text claim, a general idle event or an arbitrary file change.
+
+The parent receives a short summary in its existing task result. Inspect `metadata.trajvizMigration` on that result to locate the receipt. A failed check preserves the original task answer and appends the finding. A host error can leave the result incomplete without a checkpoint. A blocked result prevents that invocation from running further checks. The hook does not stop unrelated tools or enforce release policy.
+
+Use a trusted workspace. In automatic mode a configured delegation can start the same host executables as a manual invocation without a separate model request. Keep the scripts and dependency installation protected from changes by the agents under test.
 
 ### Read a checkpoint
 

@@ -155,3 +155,122 @@ test('an independent failure stays visible even when another suite passes and th
   await f.set('independent.mjs', 'throw Error("unapproved")')
   expect(JSON.parse(await run(review, ctx)).tests.status).toBe('incomplete')
 })
+
+async function workflow() {
+  const f = await fixture()
+  const parent = { id: 'parent', directory: f.root }
+  const child = { id: 'child', directory: f.root, parentID: parent.id }
+  const last = { role: 'assistant', agent: 'planner', sessionID: child.id, finish: 'stop', time: { completed: Date.now() } }
+  const message = { info: last }
+  const sessions = {
+    async get({ path }: { path: {id: string} }) { return { data: path.id === parent.id ? parent : child } },
+    async messages() { return { data: [message] } }
+  }
+  const context = { client: { session: sessions }, directory: f.root }
+  const automatic = { preflight: 'planner', implementation: 'coder', review: 'reviewer' }
+  const open = (mapping: object, checks?: object) => migration(context, { ...f.plan, checks, automatic: mapping })
+  const hooks = await open(automatic, f.checks)
+  const call = { tool: 'task', sessionID: parent.id, callID: 'c1' }
+  const args = { subagent_type: 'planner' }
+  const before = async (extra: object = {}) => {
+    await hooks['tool.execute.before']!(call, { args: { ...args, ...extra } })
+    last.time.completed = Date.now()
+  }
+  const after = async (meta: object = {}, arg: object = {}, input: object = {}) => {
+    const output = {
+      output: 'unchanged task result',
+      metadata: { parentSessionId: parent.id, sessionId: child.id, ...meta } as Record<string, any>
+    }
+    await hooks['tool.execute.after']!({ ...call, args: { ...args, ...arg }, ...input }, output)
+    return output
+  }
+  return { ...f, open, hooks, parent, child, last, before, after, sessions, args }
+}
+
+test('a completed foreground delegation carries the check back in its result with no dedicated model tool', async () => {
+  const f = await workflow()
+  expect(f.hooks.tool).toBeUndefined()
+  await f.before()
+  const first = await f.after()
+  const proof = first.metadata.trajvizMigration
+  expect(proof).toMatchObject({ phase: 'preflight', status: 'passed', final_gate: 'pending' })
+  expect(first.output).toStartWith('unchanged task result')
+  expect(first.output).toContain('Migration check · preflight')
+  expect(first.output).not.toContain(proof.checkpoint)
+  expect(first.metadata.sessionId).toBe(f.child.id)
+  expect(await f.list()).toContain(proof.checkpoint + '.json')
+  expect((await f.after()).metadata.trajvizMigration).toBeUndefined()
+
+  // A resumed session gets fresh checks, even if an earlier state succeeded.
+  await f.query('request.json', { api_level: 22 })
+  await f.before()
+  const second = await f.after()
+  expect(second.output).toContain('request_api_mismatch')
+  expect(second.metadata.trajvizMigration.status).toBe('blocked')
+  for (const [role, phase] of [['coder', 'implementation'], ['reviewer', 'review']] as const) {
+    f.last.agent = f.args.subagent_type = role
+    await f.before()
+    expect((await f.after()).metadata.trajvizMigration).toMatchObject({ phase, status: 'blocked', tests: 'not_run' })
+  }
+  expect((await f.list()).length).toBe(5)
+})
+
+test('unconfirmed identities, cancelled sessions and unrelated calls do not trigger automatic checks', async () => {
+  const f = await workflow()
+  const unchanged = 'unchanged task result'
+  expect((await f.after()).output).toBe(unchanged)
+  await f.before({ run_in_background: true })
+  expect((await f.after()).output).toBe(unchanged)
+  for (const meta of [{ sessionID: 'different' }, { parentSessionId: 'x' }, { sessionId: 'parent' },
+    { cancelled: true }, { background: true }, { sessionId: '' }]) {
+    await f.before()
+    expect((await f.after(meta)).output).toBe(unchanged)
+  }
+  for (const change of [{ tool: 'bash' }, { sessionID: 'other' }, { callID: 'other' }]) {
+    await f.before()
+    expect((await f.after({}, {}, change)).output).toBe(unchanged)
+  }
+  await f.before()
+  expect((await f.after({}, { subagent_type: 'coder' })).output).toBe(unchanged)
+  for (const change of [{ parentID: 'other' }, { directory: f.outputDir }, { fork: true }]) {
+    const previous = f.sessions.get
+    f.sessions.get = async input => {
+      const r = await previous(input)
+      return { data: input.path.id === 'child' ? { ...r.data, ...change } : r.data }
+    }
+    await f.before()
+    expect((await f.after()).output).toBe(unchanged)
+    f.sessions.get = previous
+  }
+  for (const change of [{ finish: 'length' }, { error: {name: 'aborted'} }, { time: { completed: 1 } },
+    { sessionID: 'other' }, { agent: 'reviewer' }, { role: 'user' }]) {
+    f.sessions.messages = async () => ({ data: [{ info: { ...f.last, ...change } }] })
+    await f.before()
+    expect((await f.after()).output).toBe(unchanged)
+  }
+  expect(await readdir(f.outputDir)).toEqual([])
+})
+
+test('workflow configuration rejects ambiguous mappings and unavailable checks', async () => {
+  const f = await workflow()
+  for (const options of [{}, { review: 'reviewer' }, { preflight: 'planner', implementation: 'planner' },
+    { preflight: '*' }, { onIdle: true }]) await expect(f.open(options)).rejects.toThrow()
+  expect((await f.open({ preflight: 'planner' })).tool).toBeUndefined()
+})
+
+test('hook failures preserve the task answer and never leak errors or reuse a pass', async () => {
+  const f = await workflow()
+  await f.before()
+  await f.after()
+  f.sessions.messages = async () => { throw new Error('private provider details') }
+  await f.before()
+  const missing = await f.after()
+  expect(missing.output).toStartWith('unchanged task result')
+  expect(missing.metadata.trajvizMigration.status).toBe('incomplete')
+  expect(missing.metadata.trajvizMigration.checkpoint).toBeUndefined()
+  expect(JSON.stringify(missing)).not.toContain('private provider details')
+  await f.before()
+  await f.hooks.dispose!()
+  expect((await f.after()).metadata.trajvizMigration).toBeUndefined()
+  expect((await f.list()).length).toBe(2)
+})

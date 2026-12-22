@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
 import type { HostPlugin, HostToolContext } from './host'
+import { automatic, boundaries } from './migration-boundaries'
 import { checkpoint, hash, type Phase, type Status } from './migration-checkpoint'
 import { environmentConfig, inspectEnvironment } from './migration-environment'
 import { assessPrecheck, type PrecheckResult } from './migration-precheck'
@@ -18,6 +19,7 @@ const config = z.object({
   outputDir: absolute,
   runId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
   environment: environmentConfig,
+  automatic: automatic.optional(),
   platformRequests: names.default([]),
   checks: z.object({
     node: absolute,
@@ -150,6 +152,8 @@ const migration: HostPlugin = async (context, options) => {
       root.startsWith(runDir + path.sep) ||
       !(await lstat(output)).isDirectory()) throw new Error('Invalid migration workspace or output directory')
   const { checks } = plan
+  if (!checks && (plan.automatic?.implementation || plan.automatic?.review))
+    throw new Error('Automatic implementation and review require a host check plan')
   const tests = checks?.validation
   const runner = tests && checks ? await validation(context, {
     ...tests, node: checks.node, workspace: root, policy: 'all'
@@ -207,7 +211,7 @@ const migration: HostPlugin = async (context, options) => {
       }
     })
     // Do not put raw compiler logs, prompt text, paths or timestamps in the next request.
-    return JSON.stringify({
+    return {
       schema: 'trajviz.migration.v1', phase, status, checkpoint: id, final_gate: 'pending',
       target_api: environment.targetApi, installed_api: environment.installedApi, setup: environment.status,
       issues: [...environment.issues, ...(sourceKnown ? [] : ['source_unavailable']),
@@ -216,16 +220,22 @@ const migration: HostPlugin = async (context, options) => {
       precheck: precheck ? { status: precheck.status, reason: precheck.reason, checked: precheck.checked,
         uncovered: precheck.uncovered.length, suppressed: precheck.suppressed } : 'not_run',
       tests: validationResult ? { status: validationResult.status, suites: validationResult.suites } : 'not_run'
-    })
+    } as const
   }
   let queue = Promise.resolve()
+  function schedule(args: unknown, ctx: HostToolContext) {
+    const next = queue.then(() => run(args, ctx))
+    queue = next.then(() => {}, () => {})
+    return next
+  }
+  if (plan.automatic) {
+    return boundaries(context.client, root, plan.automatic, (phase, ctx) => schedule({ phase }, ctx))
+  }
   return { tool: { migration_check: {
     description: 'Check the configured HomeTrans phase and record its evidence. Preflight checks setup and API alignment only. Final approval stays pending.',
     args: choose.shape,
-    execute(args, ctx) {
-      const next = queue.then(() => run(args, ctx))
-      queue = next.then(() => {}, () => {})
-      return next
+    async execute(args, ctx) {
+      return JSON.stringify(await schedule(args, ctx))
     }
   } } }
 }
