@@ -5,6 +5,7 @@ import { withActionProgress } from './progress'
 import { publicationGeneration } from './publication'
 import { derivedTranscriptPath } from './session'
 import { readSavedPane, readSession } from './state'
+import { confirmChoice } from '../render/confirmation'
 
 export type ActionContext = {
   options: PluginOptions
@@ -49,6 +50,13 @@ export async function isCurrentSnapshot($: EngineInterface, snap: SnapshotSource
 
 /** Recheck on press. The active session uses the live engine context window. */
 export async function runSnapshotCommand($: EngineInterface, snap: SnapshotSource, command: string, ctx: ActionContext): Promise<CommandRunResult> {
+  if (command === 'analyze' || command === 'fixes') {
+    const prompt = command === 'analyze'
+      ? 'Run AI trajectory analysis? This sends session excerpts to the configured model and may incur charges.'
+      : 'Run AI fix suggestions? This sends issue excerpts to the configured model and may incur charges.'
+    const action = command === 'analyze' ? 'Run analysis' : 'Run fixes'
+    if (!(await confirmChoice($, prompt, action))) return {}
+  }
   const args = await isCurrentSnapshot($, snap) ? command : `${command} ${sessionOptions(snap.transcript.path, snap.transcript.capture_session_id)}`
   return runAction($, args, ctx)
 }

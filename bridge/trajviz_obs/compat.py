@@ -439,6 +439,7 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
     from .dashboard_language import localize_report, localized_warnings
     from .dashboard_metrics import token_summary_html
     from .dashboard_patterns import PATTERNS_CSS, render_patterns
+    from .dashboard_ui import dark_mode_css
 
     def localized(session, **kwargs):
         def section(title, inner):
@@ -449,9 +450,13 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
                 inner = render_patterns(session.shown, workflow_links=False) + inner
             return report._section(title, inner)
 
+        def embedded_css():
+            native = report._embedded_css().replace("@media (prefers-color-scheme: dark)", "@media not all")
+            return native + "\n" + PATTERNS_CSS + "\n" + dark_mode_css()
+
         render = _clone_native_function(report.build_report_html, {
             "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
-            "_section": section, "_embedded_css": lambda: report._embedded_css() + PATTERNS_CSS,
+            "_section": section, "_embedded_css": embedded_css,
         })
         return localize_report(render(session, **kwargs))
 

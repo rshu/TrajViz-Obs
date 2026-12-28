@@ -193,6 +193,25 @@ export class Runtime {
     this.environment = undefined
     return this.ready(extras, signal)
   }
+  /** Fast, read-only check for whether an optional extra is already present without installing. */
+  async hasExtra(extra: string): Promise<boolean> {
+    const source = this.source
+    const pythonOption = this.options.python ?? ''
+    const matches = (env: Environment) => env?.revision === ENV_REVISION && env.source === source
+      && runtimeMatches(source, env.trajviz) && (env.pythonOption ?? '') === pythonOption
+      && typeof env.python === 'string' && path.isAbsolute(env.python)
+      && Array.isArray(env.extras) && env.extras.includes(extra)
+    if (this.environment && matches(this.environment)) return true
+    try {
+      const prior: Environment = JSON.parse(await readFile(path.join(this.cache, 'state.json'), 'utf8'))
+      const relativeSource = /^(?:\.\.?[/\\]|~[/\\])/.test(source) && !source.startsWith('~')
+      const relative = typeof prior.python === 'string' ? path.relative(this.cache, prior.python).split(path.sep).join('/') : ''
+      const managed = /^envs\/[a-f0-9]{24}\/[a-f0-9]{32}\/(?:bin\/python|Scripts\/python\.exe)$/.test(relative)
+      return matches(prior) && managed && (!relativeSource || prior.sourceCwd === this.cwd) && await exists(prior.python)
+    } catch {
+      return false
+    }
+  }
   async ready(extras: string[] = [], signal?: AbortSignal, install = true): Promise<Environment> {
     signal?.throwIfAborted()
     const source = this.source

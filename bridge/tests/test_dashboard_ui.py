@@ -587,3 +587,194 @@ handler({key: 'j', target: {tagName: 'DIV'}});
 assert.deepEqual(selected, [card0]);
 """
     subprocess.run([node, "-e", harness, json.dumps(snippet)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_dark_mode_css_covers_prompt_evolution_run_group_and_controls_and_converge_gets_i18n():
+    from trajviz_obs.dashboard_ui import dark_mode_css
+
+    css = dark_mode_css()
+    for selector in (
+        "html.tv-theme-dark",
+        "#tv-theme-toggle",
+        "#tv-language-selector",
+        "--button-secondary-background-fill",
+        ".settings-connection-result.is-error",
+        ".overview-issue-analyze",
+        ".obs-deveco-agent-coverage",
+        ".pc-summary",
+        ".pc-text-card",
+        ".rg-badge-r",
+        ".rg-atype-other",
+    ):
+        assert selector in css
+    assert "@media (prefers-color-scheme: dark)" not in css
+
+    for kind, native in (("insight", dashboard.insight_presentation()), ("converge", dashboard.converge_presentation())):
+        adapted = presentation(kind, native)
+        assert "html.tv-theme-dark" in adapted["css"]
+        assert "@media (prefers-color-scheme: dark)" not in adapted["css"]
+        assert "No step token usage was recorded." in adapted["head"]
+        assert "Cost unknown: token or tool timing evidence is incomplete" in adapted["head"]
+
+
+def test_theme_toggle_script_persists_switches_classes_and_restyles_plotly():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    from trajviz_obs.dashboard_ui import _theme_js
+
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const storage = new Map();
+const docClasses = new Set();
+const bodyClasses = new Set();
+const headerChildren = [];
+const listeners = {};
+const relayouts = [];
+let button;
+const makeClassList = set => ({
+  add: (...names) => names.forEach(n => set.add(n)),
+  remove: (...names) => names.forEach(n => set.delete(n)),
+  toggle: (name, force) => force ? set.add(name) : set.delete(name),
+  contains: name => set.has(name),
+});
+const plot = {
+  _fullLayout: {paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff', xaxis: {}, yaxis: {}},
+  dataset: {},
+};
+const header = {
+  firstChild: null,
+  insertBefore(el) { headerChildren.unshift(el); this.firstChild = el; },
+};
+const document = {
+  documentElement: {lang: 'zh-CN', style: {}, classList: makeClassList(docClasses)},
+  body: {classList: makeClassList(bodyClasses)},
+  getElementById: id => id === 'tv-theme-toggle' ? button : null,
+  querySelector: sel => sel.includes('#tv-app-header') ? header : null,
+  querySelectorAll: sel => sel === '.js-plotly-plot' ? [plot] : [],
+  createElement: tag => {
+    button = {
+      tagName: tag.toUpperCase(), id: '', type: '', textContent: '', title: '', dataset: {}, attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(type, fn) { listeners[type] = fn; },
+    };
+    return button;
+  },
+  addEventListener() {},
+};
+const window = {
+  Plotly: {relayout: (gd, patch) => { relayouts.push({gd, patch}); return Promise.resolve(); }},
+};
+class Observer { observe() {} disconnect() {} }
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window,
+  localStorage: {getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v)},
+  MutationObserver: Observer,
+  requestAnimationFrame: fn => fn(),
+});
+assert.equal(headerChildren[0], button);
+assert.equal(docClasses.has('tv-theme-dark'), false);
+assert.equal(button.attrs['aria-pressed'], 'false');
+assert.equal(button.textContent, '☾ 深色');
+assert.equal(relayouts.length, 1);
+assert.equal(plot.dataset.obsTheme, 'light');
+// Toggle to dark: sets classes, persists preference, updates label, restyles plot.
+listeners.click();
+assert.equal(storage.get('trajviz-obs-theme-v1'), 'dark');
+assert.equal(docClasses.has('tv-theme-dark'), true);
+assert.equal(docClasses.has('dark'), true);
+assert.equal(bodyClasses.has('dark'), true);
+assert.equal(button.attrs['aria-pressed'], 'true');
+assert.equal(button.textContent, '☀ 浅色');
+assert.equal(relayouts.length, 2);
+assert.equal(relayouts[1].patch.paper_bgcolor, '#1e293b');
+assert.equal(plot.dataset.obsTheme, 'dark');
+// Toggle back to light in English mode.
+document.documentElement.lang = 'en';
+listeners.click();
+assert.equal(storage.get('trajviz-obs-theme-v1'), 'light');
+assert.equal(docClasses.has('tv-theme-dark'), false);
+assert.equal(button.textContent, '☾ Dark');
+"""
+    subprocess.run([node, "-e", harness, json.dumps(_theme_js(False))], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_empty_chart_annotations_carry_tv_i18n_metadata():
+    from trajviz_obs.dashboard_ui import _EMPTY_CHART, _responsive_plot_data
+
+    payload = {"type": "plotly", "plot": json.dumps({"data": [{"y": []}], "layout": {}})}
+    out = _responsive_plot_data(payload, _EMPTY_CHART["token-chart"])
+    figure = json.loads(out["plot"])
+    assert figure["layout"]["meta"]["tv_i18n"] == {
+        "layout": {"annotations[0].text": "No step token usage was recorded."}
+    }
+
+
+def test_analyze_issue_button_requires_inline_confirmation_before_firing_native_click():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    from trajviz_obs.dashboard_ui import _ANALYZE_CONFIRM_JS
+
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const docListeners = [];
+let nativeClicks = 0;
+let focused = null;
+const makeEl = (tag, cls = '') => ({
+  tagName: tag.toUpperCase(), className: cls, type: '', textContent: '', dataset: {}, attrs: {}, children: [], listeners: {},
+  parentElement: null,
+  setAttribute(k, v) { this.attrs[k] = v; },
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+  append(...items) { items.forEach(i => { i.parentElement = this; this.children.push(i); }); },
+  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(c => c !== this); },
+  querySelector(sel) { return this.children.find(c => '.' + c.className === sel) || null; },
+  closest(sel) { return '.' + this.className === sel ? this : this.parentElement?.closest(sel) || null; },
+  focus() { focused = this; },
+  click() {
+    const event = {
+      target: this, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; },
+      stopImmediatePropagation() { this.stopped = true; },
+    };
+    for (const fn of docListeners) fn(event);
+    if (!event.prevented) nativeClicks++;
+  },
+});
+const container = makeEl('div', 'obs-issue-actions');
+const btn = makeEl('button', 'overview-issue-analyze');
+container.append(btn);
+class Element {}
+Object.setPrototypeOf(btn, Element.prototype);
+const document = {
+  documentElement: {lang: 'zh-CN'},
+  addEventListener(type, fn) { if (type === 'click') docListeners.push(fn); },
+  querySelectorAll: () => container.children.filter(c => c.className === 'obs-analyze-confirm'),
+  createElement: tag => makeEl(tag),
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {document, window: {}, Element});
+// First click is intercepted; shows Cancel-first confirmation without firing native click.
+btn.click();
+assert.equal(nativeClicks, 0);
+const bar = container.querySelector('.obs-analyze-confirm');
+assert.ok(bar);
+assert.equal(bar.children[1].className, 'obs-analyze-confirm-cancel');
+assert.equal(bar.children[1].textContent, '取消');
+assert.equal(bar.children[2].className, 'obs-analyze-confirm-send');
+assert.equal(bar.children[2].textContent, '发送分析');
+assert.equal(focused, bar.children[1]);
+// Cancel closes bar cleanly and never fires native click.
+bar.children[1].listeners.click[0]();
+assert.equal(container.querySelector('.obs-analyze-confirm'), null);
+assert.equal(nativeClicks, 0);
+// Reopen and click Send to AI -> fires native click once and removes bar.
+btn.click();
+const bar2 = container.querySelector('.obs-analyze-confirm');
+bar2.children[2].listeners.click[0]();
+assert.equal(nativeClicks, 1);
+assert.equal(container.querySelector('.obs-analyze-confirm'), null);
+assert.equal(btn.dataset.obsAnalyzeConfirmed, undefined);
+"""
+    subprocess.run([node, "-e", harness, json.dumps(_ANALYZE_CONFIRM_JS)], check=True, capture_output=True, text=True, timeout=10)

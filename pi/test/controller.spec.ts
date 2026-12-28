@@ -51,6 +51,7 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
   } as unknown as ExtensionCommandContext
   const backend = new Backend(directory, { cacheRoot: path.join(directory, 'cache') })
   backend.snapshot = async () => structuredClone(SNAPSHOT)
+  backend.runtime.hasExtra = async () => true
   const controller = new Controller(backend, context, '1.5.2'); controllers.push(controller)
   controller.usage.report = event => { tracked.push(event) }
   return { controller, backend, context, manager, directory, widgets, statuses, notifications, overlays, tracked }

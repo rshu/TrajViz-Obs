@@ -146,7 +146,7 @@ def test_selector_names_native_steps_physical_attempts_and_unknown_child_without
     assert 'Attempt 2/2' in result[1][0]
     assert 'Unlinked request' in result[2][0] and 'Unidentified subagent' in result[2][0]
     chinese = request_choices(catalog, choices, 'zh-CN')
-    assert '步骤 7' in chinese[0][0] and '尝试 2/2' in chinese[1][0] and '未知子代理' in chinese[2][0]
+    assert '步骤 7' in chinese[0][0] and '尝试 2/2' in chinese[1][0] and '未标识的子智能体' in chinese[2][0]
 
 
 def test_actual_captured_output_panels_use_inventory_delta_and_keep_original_json():

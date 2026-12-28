@@ -22,7 +22,7 @@ function host(...responses: unknown[]) {
   const actions = { current: true, approve: () => true }
   const job = {
     origin, runID, signal: controller.signal, forking: false, current: () => actions.current,
-    confirm: async (...question: string[]) => { prompts.push(question); return actions.approve() },
+    confirm: async (title: string, message: string, label: string) => { prompts.push([title, message, label]); return actions.approve() },
     progress: (line: string) => progress.push(line),
   }
   const server = {

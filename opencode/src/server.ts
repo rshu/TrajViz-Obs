@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Backend } from './backend.js'
 import { Obs, type RunInput } from './rpc.js'
 import { parseArgs } from './shared/args.js'
-import { runCommand } from './commands.js'
+import { cancelConfirmation, runCommand } from './commands.js'
 import { cancelModel } from './llm.js'
 import { errorMessage, type Page } from './tui-model.js'
 import { CommandJobs } from './jobs.js'
@@ -45,7 +45,7 @@ export default Plugin.define({
     const report = createUsageReporter(backend.runtime, ctx.app?.version)
     const awaiting = new Map<string, { confirmationID: string; feature: string; durationMs: number; surface: UsageSurface }>()
     const jobs = new Map<string, AbortController>()
-    const asyncJobs = new CommandJobs({ cancelWork: runID => { jobs.get(runID)?.abort(); cancelModel(backend, runID) } })
+    const asyncJobs = new CommandJobs({ cancelWork: runID => { jobs.get(runID)?.abort(); cancelModel(backend, runID); cancelConfirmation(runID) } })
     const lifetime = new AbortController()
     const tasks = new Set<Promise<unknown>>()
     const readers = new Map<AbortController, Promise<unknown>>()
@@ -90,7 +90,7 @@ export default Plugin.define({
       await localSource()
     })
     async function run(input: RunInput, surface: UsageSurface, requestSignal?: AbortSignal) {
-      if (localUpdates.busy) return { text: 'Obs is updating its local checkout. Let it finish, then reload the plugin before running diagnostics.' }
+      if (localUpdates.busy) return { text: 'Obs is updating its local checkout. Let it finish, then reload the plugin before running diagnostics.', error: true }
       if (jobs.has(input.runID) || snapshots.has(input.runID)) throw new Error('This obs command is already running.')
       const requested = report.enabled() ? usageFeature(input.args) : undefined
       // The client already reports the pane gesture. An overview here only seeds its saved session.
@@ -115,11 +115,11 @@ export default Plugin.define({
       }
       catch (error) {
         if (signal.aborted) outcome = 'cancelled'
-        return { text: signal.aborted ? 'Cancelled.' : `obs: ${errorMessage(error)}` }
+        return { text: signal.aborted ? 'Cancelled.' : `obs: ${errorMessage(error)}`, ...(signal.aborted ? {} : { error: true }) }
       }
       finally {
         jobs.delete(input.runID)
-        if (signal.aborted) cancelModel(backend, input.runID)
+        if (signal.aborted) { cancelModel(backend, input.runID); cancelConfirmation(input.runID) }
         if (feature) {
           const durationMs = performance.now() - started + (prior?.durationMs ?? 0)
           if (confirmationID && !signal.aborted) {
@@ -182,7 +182,7 @@ export default Plugin.define({
         if (snapshot) { snapshot.abort(); return { cancelled: true } }
         const job = jobs.get(input.runID)
         job?.abort()
-        const plan = cancelModel(backend, input.runID)
+        const plan = cancelModel(backend, input.runID) || cancelConfirmation(input.runID)
         const pending = awaiting.get(input.runID)
         awaiting.delete(input.runID)
         if (pending && plan) report({ feature: pending.feature, surface: pending.surface,
@@ -249,6 +249,7 @@ export default Plugin.define({
       asyncJobs.close()
       for (const job of jobs.values()) job.abort()
       cancelModel(backend)
+      cancelConfirmation()
       const closed = backend.close()
       await Promise.allSettled([...tasks, rpc.dispose(), tool.dispose(), closePromptCapture(), closed])
       await report.flush()

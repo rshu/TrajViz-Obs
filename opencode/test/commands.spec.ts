@@ -512,3 +512,19 @@ test('Desktop surface help shows accurate Rune controls instead of terminal-only
   expect(pane).toContain('command field')
   for (const line of [...first.split('\n'), ...pane.split('\n')]) expect(line.length).toBeLessThanOrEqual(80)
 })
+
+test('dashboard and converge request install confirmation when the app extra is missing and mark rejected errors', async () => {
+  const { backend, execute } = fixture()
+  Object.assign(backend.runtime, { hasExtra: async () => false })
+  const bad = await execute('sessions 9999')
+  expect(bad.error).toBe(true)
+
+  const prompt = await runCommand(backend, { sessionID: 'ses_current', args: 'dashboard', runID: 'run_app' }, new AbortController().signal)
+  expect(prompt.confirmation).toMatchObject({ kind: 'install', confirmLabel: 'Install', title: 'Install dashboard components?' })
+  expect(prompt.url).toBeUndefined()
+
+  const launched = await runCommand(backend, {
+    sessionID: 'ses_current', args: 'dashboard', runID: 'run_app', confirmationID: prompt.confirmation!.id,
+  }, new AbortController().signal)
+  expect(launched.url).toBe('http://127.0.0.1:7860/')
+})

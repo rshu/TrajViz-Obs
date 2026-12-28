@@ -4,7 +4,8 @@ import { comparisonSummary } from '../shared/comparison-summary.js'
 import { issueLabel, statusIcon } from '../shared/display.js'
 import { duration, failures, issueActions, issueDetails, issueSteps, latestPhaseLabel, metricName, metrics, qualitySummary, quantity, safeText, sections } from '../tui-model.js'
 import type { Issue, Snapshot } from '../types.js'
-import { paneCharts } from './charts.js'
+import { paneCharts, type ChartHover } from './charts.js'
+export type { ChartHover }
 
 /** An unset issue opens the first finding. Null means the user collapsed it. */
 export type PaneDetails = { health?: boolean; issue?: string | null }
@@ -15,6 +16,8 @@ type Options = {
   errorsOnly: boolean
   details?: PaneDetails
   setDetails(change: PaneDetails): void
+  hover?: ChartHover
+  setHover?(hover?: ChartHover): void
   toggleErrors(): void
   run(args: string): void
   openIssues?(): void
@@ -114,9 +117,11 @@ function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
       }, open ? [body()] : []),
     ]))
   })
-  if (!summary || (!opts.openIssues && total)) nodes.push(row([
-    button(opts, 'All issues', 'issues'), button(opts, 'Export JSON', 'issue_export'),
-  ]))
+  if (!summary || (!opts.openIssues && total)) {
+    const footer = [button(opts, 'All issues', 'issues')]
+    if (total) footer.push(button(opts, 'Export JSON', 'issue_export'))
+    nodes.push(row(footer))
+  }
   return nodes
 }
 

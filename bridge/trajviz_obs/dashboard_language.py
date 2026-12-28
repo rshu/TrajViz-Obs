@@ -52,7 +52,7 @@ PLUGIN_TRANSLATIONS = {
     "Evolution in this lane": "当前通道中的变化",
     "Changed components": "有变化的组件",
     "Components": "组件",
-    "Changes from baseline": "与基准的差异",
+    "Changes from baseline": "与基线的差异",
     "Before and after content": "变化前后的内容",
     "Identity": "标识",
     "Source": "来源",
@@ -81,6 +81,24 @@ PLUGIN_TRANSLATIONS = {
     "Agent swimlane": "智能体泳道图",
     "File interactions": "文件交互",
     "Plan timeline": "计划进度时间线",
+    "No step token usage was recorded.": "未记录任何步骤的 Token 用量。",
+    "No step durations were recorded.": "未记录任何步骤的耗时。",
+    "No drawable execution intervals. A recorded start and positive duration are required.":
+        "没有可绘制的执行区间（需要已记录的开始时间及正耗时）。",
+    "Cost unknown: token or tool timing evidence is incomplete": "成本未知：Token 或工具耗时证据不完整",
+    "Comparison failed": "对比失败",
+    "The host-selected source changed identity. Reopen /obs dashboard for the current session.":
+        "宿主选定的来源标识已变化，请为当前会话重新打开 /obs dashboard。",
+    "The session or its local captures are temporarily unavailable. Retry Refresh captures after the current write finishes.":
+        "会话或其本地捕获记录暂时不可用，请等待当前写入完成后点击“刷新捕获记录”。",
+    "Added": "新增",
+    "Removed": "已移除",
+    "Changed": "已变更",
+    "Moved": "已移动",
+    "Content same": "内容未变",
+    "Size unknown": "大小未知",
+    "Partial size": "部分大小",
+    "Capture incomplete": "捕获不完整",
 }
 
 
@@ -285,7 +303,7 @@ _REPORT_SELECTOR = """
 #tv-language-selector {display:flex;float:right;align-items:center;gap:8px;}
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}
-#tv-language-selector [aria-pressed=true] {color:#1d4ed8;background:#eef2ff;font-weight:700;}
+#tv-language-selector [aria-pressed=true] {color:var(--ov-accent,#1d4ed8);background:var(--ov-link-hover-bg,#eef2ff);font-weight:700;}
 </style>
 <div id="tv-language-selector" role="group" aria-label="Language / 语言">
   <button type="button" lang="en" aria-label="English">EN</button> |
@@ -293,7 +311,7 @@ _REPORT_SELECTOR = """
 </div>
 """
 
-_REPORT_LANGUAGE = """
+_REPORT_LANGUAGE = r"""
 <script>
 (() => {
   // These headers belong to the report. Leave filenames, cells and evidence untouched.
@@ -302,6 +320,20 @@ _REPORT_LANGUAGE = """
   for (const node of document.querySelectorAll(headings)) {
     const key = node.textContent.trim();
     if (!node.childElementCount && Object.hasOwn(window.__tvTranslations, key)) node.dataset.tvI18n = key;
+    if (key !== 'Tool calls') continue;
+    const suffix = node.nextSibling;
+    const match = suffix?.nodeType === 3 && suffix.textContent.trim().match(
+      /^\(([0-9]+) total, (?:([0-9.]+)% success|success rate unavailable(?:, ([0-9]+)\/[0-9]+ outcomes recorded)?)\)$/
+    );
+    if (!match) continue;
+    const [, count, rate, observed] = match;
+    const text = document.createElement('span');
+    text.textContent = suffix.textContent.trim();
+    text.dataset.tvI18nArgs = JSON.stringify({count, rate, observed});
+    text.dataset.tvI18n = rate ? '({count} total, {rate}% success)' : observed
+      ? '({count} total, success rate unavailable, {observed}/{count} outcomes recorded)'
+      : '({count} total, success rate unavailable)';
+    suffix.replaceWith(document.createTextNode(' '), text);
   }
   const key = 'trajviz-obs-report-language';
   const buttons = document.querySelectorAll('#tv-language-selector button');

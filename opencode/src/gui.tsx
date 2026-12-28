@@ -112,7 +112,7 @@ function Action(props: {
 /** Native Desktop commands do not submit prompts or alter the conversation. */
 export function setup(ctx: GuiContext): () => void {
   const confirmationOwner = getOwner()
-  const confirm = (plan: { title: string; message: string }, signal: AbortSignal): Promise<boolean> => new Promise(resolve => {
+  const confirm = (plan: { title: string; message: string; confirmLabel?: string; kind?: 'model' | 'install' | 'cleanup' }, signal: AbortSignal): Promise<boolean> => new Promise(resolve => {
     if (signal.aborted) { resolve(false); return }
     runWithOwner(confirmationOwner, () => createRoot(dispose => {
       let settled = false
@@ -125,7 +125,7 @@ export function setup(ctx: GuiContext): () => void {
       onCleanup(() => { signal.removeEventListener('abort', abort); if (!settled) { settled = true; resolve(false) } })
       signal.addEventListener('abort', abort, { once: true })
       const title = safeText(plan.title), description = safeText(plan.message)
-      const action = title === 'Apply fix?' ? 'Apply fix' : title === 'Update TrajViz Obs?' ? 'Update' : 'Run'
+      const action = plan.confirmLabel ?? (title === 'Apply fix?' ? 'Apply fix' : title === 'Update TrajViz Obs?' ? 'Update' : 'Run')
       try {
         if (typeof document === 'undefined') {
           void ctx.dialogs.confirm({ title, description, confirm: action, cancel: 'Cancel' }).then(finish, abort)
@@ -153,8 +153,8 @@ export function setup(ctx: GuiContext): () => void {
               {fix ? <FixReview message={description} cancel={abort} apply={() => finish(true)} /> : <>
                 <div class="obs-scroll"><div class="obs-line">{description}</div></div>
                 <footer class="obs-footer obs-row">
-                  <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
                   <button class="obs-button" onClick={abort}>Cancel</button>
+                  <button class={plan.kind === 'cleanup' ? 'obs-button obs-tone-danger' : 'obs-button obs-tone-info'} onClick={() => finish(true)}>{action}</button>
                   <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
                 </footer>
               </>}

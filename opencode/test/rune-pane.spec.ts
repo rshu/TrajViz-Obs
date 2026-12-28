@@ -3,19 +3,25 @@ import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { PARTIAL_SNAPSHOT } from '../../hooks/testdata/quality.js'
-import type { PaneDetails } from '../src/rune/pane.js'
+import type { ChartHover, PaneDetails } from '../src/rune/pane.js'
 import type { Snapshot } from '../src/types.js'
 
-type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string }
+type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string; color?: string }
 type Widget = {
   kind: string; key?: string; children?: Widget[]; text?: string; cols?: number; color?: string
   title?: string; label?: string; badge?: string; open?: boolean; wrap?: boolean; selectable?: boolean
   onToggle?(event: { open: boolean }): void
-  onPress?(): void; onPointerDown?(event: { nx: number }): void; shapes?: Shape[]
+  onPress?(): void
+  onPointerDown?(event: { nx: number }): void
+  onPointerMove?(event: { nx: number }): void
+  onPointerUp?(event: { nx: number }): void
+  onHover?(event: { entered: boolean }): void
+  shapes?: Shape[]
 }
 type Options = {
   width: number; errorsOnly: boolean; toggleErrors(): void; live: boolean; busy: boolean; run(command: string): void
   details?: PaneDetails; setDetails(change: PaneDetails): void
+  hover?: ChartHover; setHover?(hover?: ChartHover): void
 }
 let renderPane: (snap: Snapshot, tab: number, options: Options) => Widget[]
 
@@ -235,10 +241,36 @@ test('context uses the true window, skips empty prompts, breaks on unknown data,
   expect(dots[2]!.center![1]).toBeGreaterThan(54)
   const lines = chart.shapes!.filter(shape => shape.kind === 'line' && shape.from![1] !== shape.to![1])
   expect(lines).toEqual([expect.objectContaining({ from: dots[0]!.center, to: dots[1]!.center })])
-  for (const nx of [0, 0.3, 0.5, 1]) chart.onPointerDown!({ nx })
+  // Click triggers on pointer-up when pointer did not drag; drag is ignored.
+  for (const nx of [0, 0.3, 0.5, 1]) {
+    chart.onPointerDown!({ nx })
+    chart.onPointerUp!({ nx })
+  }
   expect(view.commands).toEqual(['step 0', 'step 2', 'step 4'])
+  chart.onPointerDown!({ nx: 0.0 })
+  chart.onPointerUp!({ nx: 0.3 })
+  expect(view.commands).toEqual(['step 0', 'step 2', 'step 4'])
+  // Hover updates readout + crosshair and clears on pointer exit.
+  let hover: ChartHover | undefined
+  const hoveredView = pane(5, snap, { hover, setHover: next => { hover = next } })
+  hoveredView.canvas[0]!.onPointerMove!({ nx: 0.45 })
+  expect(hover).toEqual({ kind: 'context', index: 2 })
+  const withReadout = pane(5, snap, { hover, setHover: next => { hover = next } })
+  expect(withReadout.text).toContain('Step 2 · 10% context')
+  withReadout.canvas[0]!.onHover!({ entered: false })
+  expect(hover).toBeUndefined()
   snap.context.window = null
   expect(pane(5, snap).canvas).toHaveLength(0)
+})
+
+test('Export JSON is hidden when there are zero issues and Tool calls shows its color legend', () => {
+  const emptySnap = { ...structuredClone(SNAPSHOT), issues: [], counts: { ...SNAPSHOT.counts, issues: 0 } }
+  const emptyIssues = pane(2, emptySnap)
+  expect(emptyIssues.text).not.toContain('Export JSON')
+  const tools = pane(1, structuredClone(SNAPSHOT))
+  expect(tools.text).toContain('Succeeded')
+  expect(tools.text).toContain('Failed')
+  expect(tools.text).toContain('Unknown')
 })
 
 test('tool bars allocate separate widths to failures and unknowns, and ranking actions open the full view', () => {

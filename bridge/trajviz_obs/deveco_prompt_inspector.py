@@ -126,7 +126,7 @@ def _preview(component: dict | None, budget: _Budget, *, missing: str = "", loca
         if locator:
             rendered += ('<p class="dpi-warning">' + _p(
                 "Preview limited. The complete baseline value is available in Evidence JSON at:",
-                "预览已达到上限。完整基线值可在 Evidence JSON 的以下位置查看：") + ' ' + _code(locator)
+                "预览已达到上限。完整基线值可在证据 JSON 的以下位置查看：") + ' ' + _code(locator)
                 + '. ' + _p("This JSON pointer belongs to the baseline request, not the selected request:",
                              "以下 JSON Pointer 属于基线请求，并非所选请求：")
                 + ' ' + _code(component.get("json_pointer")) + ' · '
@@ -134,7 +134,7 @@ def _preview(component: dict | None, budget: _Budget, *, missing: str = "", loca
         else:
             rendered += ('<p class="dpi-warning">' + _p(
                 "Preview limited. The complete component is available in Evidence JSON → request_body at this JSON pointer:",
-                "预览已达到上限。完整组件可在 Evidence JSON → request_body 中通过以下 JSON Pointer 查看：")
+                "预览已达到上限。完整组件可在证据 JSON → request_body 中通过以下 JSON Pointer 查看：")
                 + ' ' + _code(component.get("json_pointer")) + '</p>')
     return rendered
 
@@ -168,19 +168,19 @@ def _coverage_note(detail: dict) -> str:
     if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
         return ('<p class="dpi-warning">' + _p(
             "Component analysis is unavailable because the captured JSON exceeds the analysis budget. This is not an empty prompt. The complete request_body, serialized_body and body SHA-256 remain available in Evidence JSON; JSON pointers still locate values within request_body. No component counts or step-to-step changes are inferred.",
-            "捕获的 JSON 超出分析预算，组件分析不可用。这不表示提示词为空。完整的 request_body、serialized_body 和请求体 SHA-256 仍保留在 Evidence JSON 中；仍可通过 JSON Pointer 定位 request_body 中的值。不推断组件数量或步骤间变化。") + '</p>')
+            "捕获的 JSON 超出分析预算，组件分析不可用。这不表示提示词为空。完整的 request_body、serialized_body 和请求体 SHA-256 仍保留在证据 JSON 中；仍可通过 JSON Pointer 定位 request_body 中的值。不推断组件数量或步骤间变化。") + '</p>')
     if coverage.get("complete") is not False:
         return ""
     return ('<p class="dpi-warning">' + _p(
         "The component inventory is partial because its limit was reached. Unlisted fields are still present in the complete Evidence JSON → request_body and serialized_body. Step-to-step changes are unavailable for a partial inventory.",
-        "组件列表已达到上限，因此仅展示部分组件。未列出的字段仍完整保留在 Evidence JSON → request_body 与 serialized_body 中。组件列表不完整时，不提供步骤间变化推断。")
+        "组件列表已达到上限，因此仅展示部分组件。未列出的字段仍完整保留在证据 JSON → request_body 与 serialized_body 中。组件列表不完整时，不提供步骤间变化推断。")
         + ' ' + _code(coverage.get("loaded_components")) + ' / ' + _code(coverage.get("total_components")) + '</p>')
 
 
 def _size_note() -> str:
     return '<p class="dpi-note">' + _p(
         "Component sizes and hashes use canonical JSON UTF-8 values, not slices of the original HTTP bytes. String values are displayed decoded; structured values are formatted for reading. Compact labels and metadata can be shortened; complete values remain in Evidence JSON, including the original request_body and serialized_body.",
-        "组件大小与哈希基于规范 JSON 的 UTF-8 值，并非原始 HTTP 字节切片。字符串按解码后的内容显示，结构化值为便于阅读而排版。紧凑标签与元数据可能缩短；完整值保留在 Evidence JSON 中，包括原始 request_body 与 serialized_body。") + '</p>'
+        "组件大小与哈希基于规范 JSON 的 UTF-8 值，并非原始 HTTP 字节切片。字符串按解码后的内容显示，结构化值为便于阅读而排版。紧凑标签与元数据可能缩短；完整值保留在证据 JSON 中，包括原始 request_body 与 serialized_body。") + '</p>'
 
 
 def _baseline(detail: dict, delta: dict) -> str:
@@ -239,7 +239,7 @@ def render_inventory(detail: dict) -> str:
     if len(components) > rendered:
         parts.append('<p class="dpi-warning">' + _p(
             "The HTML component list is limited. All components remain in Evidence JSON → component_inventory.",
-            "HTML 组件列表已达到上限。所有组件仍保留在 Evidence JSON → component_inventory 中。") + '</p>')
+            "HTML 组件列表已达到上限。所有组件仍保留在证据 JSON → component_inventory 中。") + '</p>')
     if delta.get("available") is not True:
         parts.append('<p class="dpi-note">' + _p("Change status is unavailable until a comparable baseline is captured.", "捕获可比较基线后才能显示变化状态。") + '</p>')
     return ''.join(parts) + '</div>'
@@ -262,7 +262,7 @@ def _diff(before: dict | None, after: dict | None, budget: _Budget) -> str:
     if old_clip or new_clip or len(old_lines) > MAX_DIFF_LINES or len(new_lines) > MAX_DIFF_LINES:
         output += '<p class="dpi-warning">' + _p(
             "Diff preview limited to 200 lines and 20,000 characters per value, within the shared HTML budget. Inspect the full before/after values in Evidence JSON → component_delta.rows.",
-            "差异预览受共享 HTML 配额限制，每个值最多 20,000 字符、200 行。完整前后值可在 Evidence JSON → component_delta.rows 中查看。") + '</p>'
+            "差异预览受共享 HTML 配额限制，每个值最多 20,000 字符、200 行。完整前后值可在证据 JSON → component_delta.rows 中查看。") + '</p>'
     return output
 
 
@@ -277,7 +277,7 @@ def render_changes(detail: dict, summary_control: str = "") -> str:
              _p("What changed in this prompt?", "这次提示词改变了什么？"), '</h3>', _coverage_note(detail), _baseline(detail, delta)]
     if delta.get("available") is not True:
         parts += ['<p>', _p("Inspect the captured components in Prompt snapshot; no step-to-step difference is inferred.",
-                           "可在 Prompt snapshot 中检查已捕获组件，此处不推断步骤之间的差异。"), '</p></div>']
+                           "可在提示词快照中检查已捕获组件，此处不推断步骤之间的差异。"), '</p></div>']
         return ''.join(parts)
     parts.append('<div class="dpi-counts">')
     for status in ('added', 'removed', 'updated', 'moved', 'unchanged'):
@@ -310,18 +310,18 @@ def render_changes(detail: dict, summary_control: str = "") -> str:
             parts.append('<p class="dpi-note">' + _p("Captured content is unchanged; only its position changed.", "捕获内容未变，仅位置发生变化。") + '</p>')
         else:
             parts += ['<h4>', _p("Exact-value difference", "捕获值差异"), '</h4>', _diff(before, after, budget)]
-        parts += ['<details><summary>', _p("Before and after captured values", "之前与之后的捕获值"), '</summary><div class="dpi-pair"><section><h4>',
-                  _p("Before", "之前"), '</h4>', _meta(before) if before else '', _preview(before, budget, locator=f'component_delta.rows[{row_positions[id(row)]}].before.content'), '</section><section><h4>', _p("After", "之后"),
+        parts += ['<details><summary>', _p("Before and after captured values", "变化前后的捕获值"), '</summary><div class="dpi-pair"><section><h4>',
+                  _p("Before", "变化前"), '</h4>', _meta(before) if before else '', _preview(before, budget, locator=f'component_delta.rows[{row_positions[id(row)]}].before.content'), '</section><section><h4>', _p("After", "变化后"),
                   '</h4>', _meta(after) if after else '', _preview(after, budget), '</section></div></details></details>']
     if len(changed) > MAX_COMPONENT_ROWS:
-        parts.append('<p class="dpi-warning">' + _p("The HTML change list is limited. All changes remain in Evidence JSON → component_delta.rows.", "HTML 变化列表已达到上限。所有变化仍保留在 Evidence JSON → component_delta.rows 中。") + '</p>')
+        parts.append('<p class="dpi-warning">' + _p("The HTML change list is limited. All changes remain in Evidence JSON → component_delta.rows.", "HTML 变化列表已达到上限。所有变化仍保留在证据 JSON → component_delta.rows 中。") + '</p>')
     retained = [row for row in rows if row.get('status') == 'unchanged']
     if retained:
         parts.append('<details class="dpi-retained"><summary>' + _p("Unchanged components", "未变组件") + ' · ' + str(len(retained)) + '</summary><ul>')
         for row in retained[:MAX_COMPONENT_ROWS]:
             component = _mapping(row.get('after') or row.get('before'))
             parts.append('<li>' + _label(component.get('label')) + ' ' + _code(component.get('json_pointer')) + '</li>')
-        parts += ['</ul><p class="dpi-note">', _p("Open Prompt snapshot to inspect retained component content.", "打开 Prompt snapshot 可检查保留组件的内容。"), '</p></details>']
+        parts += ['</ul><p class="dpi-note">', _p("Open Prompt snapshot to inspect retained component content.", "打开提示词快照可检查保留组件的内容。"), '</p></details>']
     return ''.join(parts) + '</div>'
 
 
@@ -352,7 +352,7 @@ def request_choices(catalog: list[dict], choices: list, language: str) -> list:
                     '标题请求' if chinese and row.get('purpose') == 'title' else 'Title request' if row.get('purpose') == 'title' else
                     '未关联请求' if chinese else 'Unlinked request')
         kind = row.get('actor_kind')
-        actor = ('主代理' if chinese else 'Main agent') if kind == 'main' else ('未知子代理' if chinese else 'Unidentified subagent') if kind == 'unknown_child' else str(row.get('actor_name') or row.get('agent_id') or row.get('session_id') or '')
+        actor = ('主智能体' if chinese else 'Main agent') if kind == 'main' else ('未标识的子智能体' if chinese else 'Unidentified subagent') if kind == 'unknown_child' else str(row.get('actor_name') or row.get('agent_id') or row.get('session_id') or '')
         attempt_label = ('尝试 ' if chinese else 'Attempt ') + str(attempt) + '/' + str(len(attempts))
         output.append((' · '.join((boundary, actor, attempt_label, str(identifier)[:8])), identifier))
     return output

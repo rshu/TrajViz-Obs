@@ -27,12 +27,13 @@ const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.string
  * `snapshot` answers in order (the last one repeats); the engine's own
  * CommandOutput row is the Text `engine`.
  */
-function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}, noColor = false): { runs: string[]; rows: string[]; calls: string[][]; opens: PaneOpenArgs[] } {
+function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}, noColor = false, askAnswer?: string): { runs: string[]; rows: string[]; calls: string[][]; opens: PaneOpenArgs[]; asks: { question: string; options: string[] }[] } {
   let n = 0
   const runs: string[] = []
   const rows: string[] = []
   const calls: string[][] = []
   const opens: PaneOpenArgs[] = []
+  const asks: { question: string; options: string[] }[] = []
   on('command.register', () => ({ value: { command: 'obs' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -45,6 +46,11 @@ function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const questions = (e as { questions?: { question: string; options?: { label: string }[] }[] }).questions ?? []
+    for (const q of questions) asks.push({ question: q.question, options: (q.options ?? []).map(o => o.label) })
+    return { result: { questions, answers: Object.fromEntries(questions.map(q => [q.question, askAnswer ?? q.options?.at(-1)?.label ?? ''])) } }
+  })
   on('ui.open', (_, e) => {
     opens.push(e)
     return { value: { isPlaced: true } }
@@ -75,7 +81,7 @@ function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}
     }
     return { value: undefined }
   })
-  return { runs, rows, calls, opens }
+  return { runs, rows, calls, opens, asks }
 }
 
 const obs = ($: { command: { run: (args: never) => Promise<{ text?: string }> } }, args = 'overview'): Promise<string> =>
@@ -486,5 +492,17 @@ test('pruned id falls through to the engine', async ($, on) => {
   // Another command's row is never ours.
   ui = await $.ui.mount({ ...row('obs snapshot 1 · x', 'terminal', vp), props: { command: 'cost', args: '', text: 'obs snapshot 1 · x', isErrored: false } })
   expect((await ui.find({ type: 'Text', text: /^engine$/ }))?.text).toBe('engine')
+  await ui.unmount()
+})
+
+test('card AI buttons prompt Cancel-first before running paid model actions', async ($, on) => {
+  const { runs, asks } = host(on, [SNAPSHOT], {}, false, 'Cancel')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const text = await obs($)
+  const ui = await $.ui.mount(row(text, 'terminal', { columns: 120, rows: 40, isFullscreen: true }))
+  await ui.press({ key: 'analyze' })
+  await ui.press({ key: 'fixes' })
+  expect(asks.map(a => a.options)).toEqual([['Cancel', 'Run analysis'], ['Cancel', 'Run fixes']])
+  expect(runs).toEqual([])
   await ui.unmount()
 })

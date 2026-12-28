@@ -527,6 +527,42 @@ test('cleanup forwards its separate confirmation and never opens an apply dialog
   expect(bridgeCalls(ran)).toEqual([[...base, 'current'], [...base, id, '--confirm', AUTO_FIX.token]])
 })
 
+test('cleanup with structured cleanup fields opens a Cancel-first confirmation without forking', async ($, on) => {
+  const id = '1234567890abcdef12345678', token = '0123456789abcdef01234567'
+  const cleanupDoc = {
+    text: 'Remove this detached copy?',
+    cleanup_id: id,
+    cleanup_token: token,
+    cleanup_preview: 'Remove this detached copy?\n/tmp/copy',
+  }
+  const { ran } = host(on, { bridge: { auto_fix: [json(cleanupDoc), json({ text: 'Removed the detached worktree.' })] } })
+  on('ui.close', () => ({ value: undefined }))
+  let opened: (reqId: string) => void = () => {}
+  const ready = new Promise<string>(resolve => { opened = resolve })
+  let finish!: () => void
+  const wait = new Promise<void>(resolve => { finish = resolve })
+  on('ui.open', async (_, e) => {
+    opened(e.id)
+    await wait
+    return { value: { isPlaced: true, origin: { kind: 'plugin' }, value: true } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const running = obs($, 'auto_fix cleanup')
+  const reqId = await ready
+  const ui = await $.ui.mount({
+    plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId: reqId,
+    props: { title: 'Review', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  })
+  expect((await ui.find({ key: 'cancel' }))?.props['autoFocus']).toBe(true)
+  expect((await ui.find({ key: 'accept' }))?.props['label']).toBe('Remove copy')
+  await ui.press({ key: 'accept' })
+  await ui.unmount()
+  finish()
+  expect((await running).text).toBe('Removed the detached worktree.')
+  const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc', '--cleanup']
+  expect(bridgeCalls(ran)).toEqual([[...base, 'current'], [...base, id, '--confirm', token]])
+})
+
 for (const answer of ['accept', 'cancel', 'escape', 'switched'] as const) test(`interactive auto-fix confirmation: ${answer}`, async ($, on) => {
   let id = 'abc'
   const applied = 'Turn 2 excerpt · Check the failing test'

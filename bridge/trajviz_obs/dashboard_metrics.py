@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .native_quality import _clone_native_function, dashboard_field_observed
 
 METRIC_TRANSLATIONS = {
@@ -53,7 +55,15 @@ def format_deep_dive_metrics(metrics, wall_clock, rows):
     def metric_text(value):
         # Gradio strips data attributes from Markdown. This class lets the
         # dashboard restore localization for authored labels and hints only.
-        return formatting.ui_text(value).replace("<span ", '<span class="obs-metric-text" ', 1)
+        if match := re.fullmatch(r"Partial coverage: (\d+)/(\d+) recorded", value):
+            rendered = formatting.ui_text(
+                "Partial coverage: {observed}/{total} recorded",
+                observed=int(match.group(1)),
+                total=int(match.group(2)),
+            )
+        else:
+            rendered = formatting.ui_text(value)
+        return rendered.replace("<span ", '<span class="obs-metric-text" ', 1)
 
     native_chip = _clone_native_function(formatting._metric_chip, {"ui_text": metric_text})
     tokens = metrics["tokens"]

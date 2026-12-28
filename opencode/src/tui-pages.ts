@@ -5,6 +5,7 @@ import { commandDisplay, type DisplayResult, type Page } from './tui-model.js'
  * bridge limits each to 500 entries / 200 KiB. No transcript or disk cache. */
 export class ViewPages {
   private windows: Array<(offset: number, limit: number) => DisplayResult | undefined> = []
+  constructor(private readonly surface: 'terminal' | 'desktop' = 'terminal') {}
 
   add(result: DisplayResult): boolean {
     const data = result.data
@@ -35,7 +36,7 @@ export class ViewPages {
       return commandDisplay({
         text: prefix + text + suffix,
         data: { ...data, page: { ...page, offset, count }, inline: header ? { table: text } : { series: text } },
-      })
+      }, this.surface)
     })
     this.windows.length = Math.min(this.windows.length, 2)
     return true

@@ -43,7 +43,7 @@ def render_summary_control(detail: dict, run, language: str) -> str:
         + paired_text("Summarize changes", "总结提示词变化") + '</button>'
         '<p class="dpi-note">' + paired_text(
             "Sends changed prompt excerpts and the later step’s tool titles and statuses to the analysis model in Settings.",
-            "将变化的 prompt 模块节选和后一助手步骤的工具标题与状态发送给设置中的分析模型。") + '</p>'
+            "将变化的提示词模块节选和后一助手步骤的工具标题与状态发送给设置中的分析模型。") + '</p>'
         '<div id="obs-prompt-diff-summary-result" role="status" aria-live="polite"></div></div>'
     )
 

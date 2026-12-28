@@ -191,7 +191,7 @@ export function commandHelp(host: Host, topic?: string): string {
       'and context above 80%. A ~ marks estimated cost.'],
     pane: desktop ? [
       '1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
-      'f expand · 0 return to live · Esc return to prompt · x close',
+      'f expand · l last · c cancel · / command · ? help · 0 live · Esc/x close',
       'Overview · Expand Health · 7 Timeline · e errors only',
       '3 Issues · open Details to inspect a step, Ask AI or Preview fix',
       'Run commands or switch tabs from the command field at the bottom.',

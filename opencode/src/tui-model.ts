@@ -59,8 +59,9 @@ export function privateRetry(args: string) {
   return sub === 'auto_fix' && !!flags.retry
 }
 
-/** Reopen final results, never a retry prompt or a fix approval command. */
-export function canReopen(args: string, data?: unknown) {
+/** Reopen final results, never errors, retry prompts, or fix approval commands. */
+export function canReopen(args: string, data?: unknown, error?: boolean) {
+  if (error === true) return false
   const { sub, flags } = parseArgs(args)
   return sub !== 'auto_fix' || flags.finish === true ||
     (!flags.retry && !flags.cleanup && !!data && typeof data === 'object' && 'applied' in data && data.applied === true)
@@ -118,8 +119,9 @@ export function overviewMetrics(snap: Snapshot) {
 
 /** Row cards can exceed the UI text cap even when the original table fit the bridge.
  * Advance only through complete visible rows. Keep the original view file intact. */
-export type DisplayResult = { text: string; data?: unknown; tableSource?: string }
+export type DisplayResult = { text: string; data?: unknown; tableSource?: string; error?: boolean }
 export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'desktop' = 'terminal'): DisplayResult {
+  const err = result.error ? { error: true as const } : {}
   const data = result.data
   if (!data || typeof data !== 'object') return result
   const { inline, page } = data as { inline?: { table?: string; series?: string }; page?: Page }
@@ -128,13 +130,13 @@ export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'des
   // Desktop renders real tables. Count rows before any terminal-only reflow.
   const format = (text: string, columns?: number) => surface === 'desktop' ? text : commandText({ text, data }, columns)
   const text = format(result.text, page ? 0 : undefined)
-  if (!page && text !== result.text && result.text.length <= 64_000) return { text, data, tableSource: safeText(result.text) }
-  if (text.length <= 64_000) return { text, data }
+  if (!page && text !== result.text && result.text.length <= 64_000) return { text, data, tableSource: safeText(result.text), ...err }
+  if (text.length <= 64_000) return { text, data, ...err }
   const source = inline?.table ?? inline?.series
   if (typeof source !== 'string' || !page || !Number.isSafeInteger(page.count) || page.count < 2 ||
-      !result.text.includes(source)) return { text, data }
+      !result.text.includes(source)) return { text, data, ...err }
   const lines = source.split('\n'), header = inline?.table ? 2 : 0
-  if (lines.length < header + page.count) return { text, data }
+  if (lines.length < header + page.count) return { text, data, ...err }
   // The bridge emits one line per record, plus an optional table header and a range footer.
   const render = (count: number) => {
     const body = lines.slice(0, header + count).join('\n')
@@ -147,7 +149,7 @@ export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'des
     if (render(mid).length <= 64_000) low = mid
     else high = mid - 1
   }
-  return { text: render(low), data: { ...data, page: { ...page, count: low } } }
+  return { text: render(low), data: { ...data, page: { ...page, count: low } }, ...err }
 }
 
 export function resultText(result: DisplayResult | undefined, columns: number, measure?: Measure): string {

@@ -113,7 +113,7 @@ def _evaluation(baseline: dict, variant: dict) -> str:
                  [_checks(arm.get("checks")) for arm in (baseline, variant)], ""))
     for english, chinese, key, spec, suffix in (
         ("Model requests", "模型请求", "requests", ",", ""),
-        ("Total tokens", "词元总数", "tokens", ",", ""),
+        ("Total tokens", "Token 总数", "tokens", ",", ""),
         ("Elapsed time", "用时", "elapsed_seconds", ",.2f", " s"),
         ("Cost (USD)", "费用（美元）", "cost_usd", ",.4f", ""),
     ):
@@ -282,7 +282,7 @@ def _prompt_diff(before: str | None, after: str | None) -> str:
         return _muted(p("The recorded prompt texts are identical.", "已记录的提示词文本一致。"))
     if len(before) + len(after) > _DIFF_INPUT_LIMIT or max(before.count("\n"), after.count("\n")) >= _DIFF_LINES_LIMIT:
         return _muted(p("The prompt texts exceed the dashboard diff limit.",
-                        "提示词文本超出了仪表板的差异比较上限。"))
+                        "提示词文本超出了面板的差异比较上限。"))
     def split(text):
         *complete, final = text.split("\n")
         return [line + "\n" for line in complete] + ([final] if final else [])

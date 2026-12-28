@@ -1,6 +1,6 @@
 import type { LocationRef, OpenCodeClient } from '@opencode/client'
 import { Obs } from './rpc.js'
-export { fixReview } from './fix-review.js'
+export { cleanupReview, fixReview } from './fix-review.js'
 
 /** Only the window running this apply command can answer, and only once. */
 export function listenForFork(client: OpenCodeClient, sessionID: string, runID: string,

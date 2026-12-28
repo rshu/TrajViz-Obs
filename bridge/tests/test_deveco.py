@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import html as html_lib
 import json
 import os
 import zipfile
@@ -323,7 +324,7 @@ def test_stale_live_native_source_is_visible_without_inventing_prompt_records(tm
     assert not result.get("capture_gaps")
     html = render_explorer(result)
     assert "Live DevEco session refresh failed" in html and "child-session discovery may be stale" in html
-    assert 'Retry the obs tool with command "overview" or "dashboard"' in html
+    assert 'Retry the obs tool with command "overview" or "dashboard"' in html_lib.unescape(html)
     if has_capture:
         assert result["records"][0]["record_id"] == "retained-prompt"
         assert result["records"][0]["stage"] == "context"

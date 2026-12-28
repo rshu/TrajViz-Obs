@@ -43,9 +43,9 @@ _CSS = """
 .obs-dashboard .obs-guide { padding: 12px 16px; border: 1px solid var(--ov-border, #dce3ef);
   border-radius: 10px; background: var(--ov-nav-bg, #f8fafc); color: var(--ov-text, #0f172a); }
 .obs-dashboard .obs-dashboard-heading { align-items: start; }
-.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) { padding: 0; margin: 0; flex: 0 0 auto; }
+.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) {
+  padding: 0; margin: 0; flex: 0 0 auto !important; display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 .obs-dashboard .obs-dashboard-heading > #tv-app-header {
-  flex: 0 0 calc(104px + var(--obs-sidebar-closed, 0) * 190px) !important;
   padding-right: calc(var(--obs-sidebar-closed, 0) * 190px) !important; }
 .obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) .form { flex: 0 0 auto; }
 .obs-dashboard .obs-guide-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
@@ -135,6 +135,15 @@ _CSS = """
 .obs-dashboard .obs-issue-actions button.overview-issue-analyze { margin-left: auto !important; min-height: 30px;
   background: var(--ov-card); color: var(--ov-accent); border-color: var(--ov-border); }
 .obs-dashboard .obs-issue-actions button.overview-issue-analyze:hover { border-color: var(--ov-accent); }
+.obs-dashboard .obs-analyze-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 8px; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--ov-border); border-radius: 6px;
+  background: var(--ov-card); color: var(--ov-text); font-size: 12px; }
+.obs-dashboard .obs-analyze-confirm-note { flex: 1 1 200px; color: var(--ov-muted); }
+.obs-dashboard .obs-analyze-confirm button { min-height: 28px; padding: 4px 10px; border-radius: 5px;
+  font: inherit; font-weight: 550; cursor: pointer; border: 1px solid var(--ov-border);
+  background: var(--ov-nav-bg); color: var(--ov-text); }
+.obs-dashboard .obs-analyze-confirm button.obs-analyze-confirm-send { background: var(--ov-accent);
+  color: #ffffff; border-color: var(--ov-accent); }
 .obs-dashboard .overview-issue-tech summary, .obs-dashboard .obs-recap summary {
   cursor: pointer; font-size: 13px; color: var(--ov-muted); padding: 4px 0; }
 .obs-dashboard .obs-issue-guidance summary { color: var(--ov-accent); font-weight: 600; }
@@ -189,8 +198,8 @@ _CSS = """
 .obs-dashboard .obs-markdown > div > div > div { max-width: 100%; overflow-wrap: anywhere; }
 .obs-dashboard .obs-metric-text { font-size: max(1em, 11px); }
 .obs-dashboard .cvg-report { min-width: 0; max-width: 100%; overflow-x: auto; }
-.obs-dashboard .obs-chart:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-.obs-dashboard .insight-step-link:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.obs-dashboard .obs-chart:focus-visible { outline: 2px solid var(--ov-accent, #2563eb); outline-offset: 2px; }
+.obs-dashboard .insight-step-link:focus-visible { outline: 2px solid var(--ov-accent, #2563eb); outline-offset: 2px; }
 .obs-dashboard .obs-workflow-filters { display: grid; align-items: start; gap: 12px;
   grid-template-areas: "toc view filters search";
   grid-template-columns: max-content minmax(210px, 250px) minmax(0, 1fr) minmax(160px, .4fr); }
@@ -215,7 +224,6 @@ _CSS = """
 .obs-dashboard .detail-panel { top: 56px; }
 @media (max-width: 1220px) {
   .obs-dashboard .obs-dashboard-heading > #tv-app-header {
-    flex-basis: calc(104px + var(--obs-sidebar-closed, 0) * 64px) !important;
     padding-right: calc(var(--obs-sidebar-closed, 0) * 64px) !important; }
   .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { content: "AI" !important; }
   .obs-dashboard .obs-main-tabs > .tab-wrapper {
@@ -299,11 +307,278 @@ _CSS = """
 """
 
 _LIGHT = """document.documentElement.style.colorScheme = 'light';
-  document.documentElement.classList.remove('dark');
+  document.documentElement.classList.remove('dark', 'tv-theme-dark');
   document.body?.classList.remove('dark');"""
 _DARK = """document.documentElement.style.colorScheme = 'dark';
   document.documentElement.classList.add('dark', 'tv-theme-dark');
   document.body?.classList.add('dark');"""
+
+_DARK_CSS = """
+#tv-theme-toggle {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 10px;
+  border: 1px solid var(--ov-border, var(--cvg-border, #dce3ef)); border-radius: 6px;
+  background: var(--ov-card, var(--cvg-card, #ffffff));
+  color: var(--ov-text, var(--cvg-text, #0f172a));
+  font: inherit; font-size: 12px; font-weight: 550; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+}
+#tv-theme-toggle:hover {
+  border-color: var(--ov-accent, var(--cvg-accent, #1d4ed8));
+  color: var(--ov-accent, var(--cvg-accent, #1d4ed8));
+}
+#tv-theme-toggle:focus-visible {
+  outline: 2px solid var(--ov-accent, var(--cvg-accent, #2563eb)); outline-offset: 2px;
+}
+html.tv-theme-dark, html.tv-theme-dark .gradio-container {
+  --ov-bg: #0f172a; --ov-card: #1e293b; --ov-border: #334155; --ov-text: #e2e8f0;
+  --ov-muted: #94a3b8; --ov-accent: #60a5fa; --ov-success: #34d399; --ov-warn: #fbbf24;
+  --ov-bad: #f87171; --ov-nav-bg: #1e293b; --ov-link-hover-bg: #1e3a5f;
+  --ov-table-header-bg: #1e293b;
+  --cvg-bg: #0f172a; --cvg-card: #1e293b; --cvg-border: #334155; --cvg-text: #e2e8f0;
+  --cvg-muted: #94a3b8; --cvg-accent: #60a5fa; --cvg-success: #34d399; --cvg-warn: #fbbf24;
+  --cvg-bad: #f87171; --cvg-warning-bg: #422006; --cvg-warning-border: #b45309;
+  --cvg-warning-text: #fde68a; --cvg-badge-bg: #1e3a5f; --cvg-badge-text: #93c5fd;
+  --cvg-table-header-bg: #1e293b; --cvg-table-alt-bg: #0f172a;
+  --color-accent-soft: #1e3a5f;
+  --button-secondary-background-fill: #1e293b;
+  --button-secondary-background-fill-hover: #334155;
+  --button-secondary-border-color: #334155;
+  --button-secondary-text-color: #e2e8f0;
+  --button-secondary-text-color-hover: #93c5fd;
+}
+html.tv-theme-dark #tv-language-selector label:has(input:checked),
+html.tv-theme-dark #tv-language-selector [aria-pressed=true] {
+  color: #93c5fd !important; background: #1e3a5f !important;
+}
+html.tv-theme-dark .settings-connection-result.is-success {
+  background: rgba(5,150,105,0.2); color: #6ee7b7; border-color: rgba(52,211,153,0.4);
+}
+html.tv-theme-dark .settings-connection-result.is-error {
+  background: rgba(220,38,38,0.2); color: #fca5a5; border-color: rgba(248,113,113,0.4);
+}
+html.tv-theme-dark .settings-connection-result.is-testing {
+  background: rgba(59,130,246,0.2); color: #93c5fd; border-color: rgba(96,165,250,0.4);
+}
+html.tv-theme-dark .overview-issue-analyze {
+  background: #1e293b; color: #93c5fd; border-color: #334155;
+}
+html.tv-theme-dark .obs-deveco-agent-coverage a,
+html.tv-theme-dark .obs-prompt-inspector a { color: #60a5fa; }
+html.tv-theme-dark .obs-deveco-agent-coverage button {
+  background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 2px 8px;
+}
+html.tv-theme-dark .pc-summary, html.tv-theme-dark .pc-note {
+  background: #1e293b !important; color: #e2e8f0 !important; border-color: #334155 !important;
+}
+html.tv-theme-dark .pc-badge { background: #1e3a5f !important; color: #93c5fd !important; }
+html.tv-theme-dark .pc-badge.pc-estimated, html.tv-theme-dark .pc-badge.pc-partial {
+  background: #422006 !important; color: #fde68a !important;
+}
+html.tv-theme-dark .pc-stats small, html.tv-theme-dark .pc-meta, html.tv-theme-dark .pc-parts summary small,
+html.tv-theme-dark .pc-parts .pc-source, html.tv-theme-dark .pc-component-meta dt,
+html.tv-theme-dark .pc-component-origin, html.tv-theme-dark .pc-text-source,
+html.tv-theme-dark .pc-text-note, html.tv-theme-dark .pc-text-repeat-note { color: #94a3b8 !important; }
+html.tv-theme-dark .pc-parts details, html.tv-theme-dark .pc-change-grid section,
+html.tv-theme-dark .pc-composition-key > span, html.tv-theme-dark .pc-category,
+html.tv-theme-dark .pc-source-list, html.tv-theme-dark .pc-text-card {
+  background: #1e293b !important; color: #e2e8f0 !important; border-color: #334155 !important;
+}
+html.tv-theme-dark .pc-parts summary { color: #e2e8f0 !important; }
+html.tv-theme-dark .pc-parts pre, html.tv-theme-dark .pc-component-snippet,
+html.tv-theme-dark pre.pc-text-content {
+  background: #0f172a !important; color: #e2e8f0 !important; border-color: #334155 !important;
+}
+html.tv-theme-dark .pc-text-status, html.tv-theme-dark .pc-text-repeat-badge {
+  background: #1e3a5f !important; color: #93c5fd !important;
+}
+html.tv-theme-dark .pc-text-added > pre.pc-text-content, html.tv-theme-dark ins.pc-text-added {
+  background: rgba(5,150,105,0.2) !important; color: #6ee7b7 !important;
+}
+html.tv-theme-dark .pc-text-removed > pre.pc-text-content, html.tv-theme-dark del.pc-text-removed {
+  background: rgba(220,38,38,0.2) !important; color: #fca5a5 !important;
+}
+html.tv-theme-dark .pc-text-repeated > pre.pc-text-content {
+  background: rgba(245,158,11,0.18) !important; color: #fde68a !important;
+}
+html.tv-theme-dark span.pc-text-retained, html.tv-theme-dark span.pc-text-uncompared { color: #cbd5e1 !important; }
+html.tv-theme-dark .rg-badge-r, html.tv-theme-dark .rg-atype-read { background: rgba(59,130,246,0.25); color: #93c5fd; }
+html.tv-theme-dark .rg-badge-w, html.tv-theme-dark .rg-atype-write { background: rgba(234,88,12,0.25); color: #fdba74; }
+html.tv-theme-dark .rg-badge-shared, html.tv-theme-dark .rg-kind-shared,
+html.tv-theme-dark .rg-both-read { background: rgba(5,150,105,0.25); color: #6ee7b7; }
+html.tv-theme-dark .rg-kind-partial { background: rgba(99,102,241,0.25); color: #a5b4fc; }
+html.tv-theme-dark .rg-kind-unique { background: rgba(245,158,11,0.25); color: #fcd34d; }
+html.tv-theme-dark .rg-mix-shared { background: #34d399; }
+html.tv-theme-dark .rg-mix-partial { background: #818cf8; }
+html.tv-theme-dark .rg-tree-both { background: rgba(5,150,105,0.18); box-shadow: inset 3px 0 0 #34d399; }
+html.tv-theme-dark .rg-run-0 { --rg-run: #60a5fa; --rg-run-bg: rgba(37,99,235,0.28); --rg-run-fg: #bfdbfe; }
+html.tv-theme-dark .rg-run-1 { --rg-run: #c4b5fd; --rg-run-bg: rgba(124,58,237,0.28); --rg-run-fg: #ddd6fe; }
+html.tv-theme-dark .rg-run-2 { --rg-run: #f9a8d4; --rg-run-bg: rgba(219,39,119,0.28); --rg-run-fg: #fbcfe8; }
+html.tv-theme-dark .rg-run-3 { --rg-run: #67e8f9; --rg-run-bg: rgba(14,116,144,0.28); --rg-run-fg: #a5f3fc; }
+html.tv-theme-dark .rg-run-4 { --rg-run: #fdba74; --rg-run-bg: rgba(194,65,12,0.28); --rg-run-fg: #fed7aa; }
+html.tv-theme-dark .rg-run-5 { --rg-run: #a5b4fc; --rg-run-bg: rgba(67,56,202,0.28); --rg-run-fg: #c7d2fe; }
+html.tv-theme-dark .rg-atype-search { background: rgba(139,92,246,0.25); color: #c4b5fd; }
+html.tv-theme-dark .rg-atype-cmd { background: rgba(148,163,184,0.25); color: #cbd5e1; }
+html.tv-theme-dark .rg-atype-spawn { background: rgba(236,72,153,0.25); color: #f9a8d4; }
+html.tv-theme-dark .rg-atype-other { background: rgba(148,163,184,0.2); color: #cbd5e1; }
+"""
+
+
+def dark_mode_css() -> str:
+    """Shared html.tv-theme-dark overrides for live dashboards and offline reports."""
+    return _DARK_CSS
+
+
+_ANALYZE_CONFIRM_JS = r"""() => {
+  if (window.__obsAnalyzeConfirmBound) return [];
+  window.__obsAnalyzeConfirmBound = true;
+  const dismissAll = () => {
+    for (const el of document.querySelectorAll('.obs-analyze-confirm')) el.remove();
+  };
+  document.addEventListener('click', event => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const btn = target.closest('.overview-issue-analyze');
+    if (!btn || btn.dataset.obsAnalyzeConfirmed === '1') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const container = btn.closest('.obs-issue-actions') || btn.parentElement;
+    if (!container) return;
+    const existing = container.querySelector('.obs-analyze-confirm');
+    if (existing) { existing.remove(); return; }
+    dismissAll();
+    const isEn = document.documentElement.lang === 'en';
+    const bar = document.createElement('div');
+    bar.className = 'obs-analyze-confirm';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', isEn ? 'Confirm AI analysis' : '确认 AI 分析');
+    const note = document.createElement('span');
+    note.className = 'obs-analyze-confirm-note';
+    note.textContent = isEn
+      ? 'Sends session excerpts to the configured AI provider.'
+      : '将向已配置的 AI 提供商发送会话摘录。';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'obs-analyze-confirm-cancel';
+    cancel.textContent = isEn ? 'Cancel' : '取消';
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.className = 'obs-analyze-confirm-send';
+    send.textContent = isEn ? 'Send to AI' : '发送分析';
+    const close = () => { bar.remove(); btn.focus?.(); };
+    cancel.addEventListener('click', close);
+    send.addEventListener('click', () => {
+      bar.remove();
+      btn.dataset.obsAnalyzeConfirmed = '1';
+      try { btn.click(); } finally { delete btn.dataset.obsAnalyzeConfirmed; }
+    });
+    bar.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+    bar.append(note, cancel, send);
+    container.append(bar);
+    cancel.focus?.();
+  }, true);
+  return [];
+}"""
+
+
+def _theme_js(default_dark: bool) -> str:
+    initial = "dark" if default_dark else "light"
+    return (
+        "() => {\n"
+        f"  const defaultTheme = '{initial}';\n"
+        r"""  const storageKey = 'trajviz-obs-theme-v1';
+  const relayoutPlots = isDark => {
+    const Plotly = window.Plotly;
+    if (!Plotly?.relayout) return;
+    const fg = isDark ? '#e2e8f0' : '#334155';
+    const grid = isDark ? '#334155' : '#e5eaf2';
+    const bg = isDark ? '#1e293b' : '#ffffff';
+    const target = isDark ? 'dark' : 'light';
+    for (const gd of document.querySelectorAll('.js-plotly-plot')) {
+      if (!gd._fullLayout || gd.dataset.obsTheme === target) continue;
+      gd.dataset.obsTheme = target;
+      const update = {paper_bgcolor: bg, plot_bgcolor: bg, 'font.color': fg};
+      for (const key of Object.keys(gd._fullLayout)) {
+        if (/^[xy]axis\d*$/.test(key)) {
+          update[key + '.gridcolor'] = grid;
+          update[key + '.linecolor'] = grid;
+          update[key + '.zerolinecolor'] = grid;
+          update[key + '.tickfont.color'] = fg;
+          update[key + '.title.font.color'] = fg;
+        }
+      }
+      try { Plotly.relayout(gd, update); } catch {}
+    }
+  };
+  const labelButton = (btn, isDark) => {
+    if (!btn) return;
+    const en = isDark ? '☀ Light' : '☾ Dark';
+    const zh = isDark ? '☀ 浅色' : '☾ 深色';
+    const ariaEn = isDark ? 'Switch to light theme' : 'Switch to dark theme';
+    const ariaZh = isDark ? '切换为浅色主题' : '切换为深色主题';
+    btn.setAttribute('aria-pressed', String(isDark));
+    btn.dataset.tvI18n = en;
+    btn.dataset.tvI18nEn = en;
+    btn.dataset.tvI18nZh = zh;
+    btn.dataset.tvThemeLabelEn = ariaEn;
+    btn.dataset.tvThemeLabelZh = ariaZh;
+    const lang = document.documentElement.lang === 'en' ? 'en' : 'zh';
+    btn.textContent = lang === 'en' ? en : zh;
+    btn.setAttribute('aria-label', lang === 'en' ? ariaEn : ariaZh);
+    btn.title = lang === 'en' ? ariaEn : ariaZh;
+  };
+  const apply = (mode, persist) => {
+    const isDark = mode === 'dark';
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('tv-theme-dark', isDark);
+    document.documentElement.classList.toggle('tv-theme-light', !isDark);
+    document.body?.classList.toggle('dark', isDark);
+    if (persist) { try { localStorage.setItem(storageKey, isDark ? 'dark' : 'light'); } catch {} }
+    labelButton(document.getElementById('tv-theme-toggle'), isDark);
+    relayoutPlots(isDark);
+  };
+  window.tvSetTheme = mode => apply(mode === 'dark' ? 'dark' : 'light', true);
+  let initial = defaultTheme;
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved === 'dark' || saved === 'light') initial = saved;
+  } catch {}
+  const mount = () => {
+    const header = document.querySelector('#tv-app-header, #tv-converge-header');
+    if (!header || document.getElementById('tv-theme-toggle')) return;
+    const btn = document.createElement('button');
+    btn.id = 'tv-theme-toggle';
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.classList.contains('tv-theme-dark') ? 'light' : 'dark';
+      apply(next, true);
+    });
+    header.insertBefore(btn, header.firstChild);
+    labelButton(btn, document.documentElement.classList.contains('tv-theme-dark'));
+  };
+  apply(initial, false);
+  mount();
+  if (!window.__obsThemeObserver) {
+    let queued = false;
+    window.__obsThemeObserver = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        mount();
+        const isDark = document.documentElement.classList.contains('tv-theme-dark');
+        labelButton(document.getElementById('tv-theme-toggle'), isDark);
+        if (isDark || isDark !== (defaultTheme === 'dark')) relayoutPlots(isDark);
+      });
+    });
+    const root = document.querySelector('.gradio-container');
+    if (root) window.__obsThemeObserver.observe(root, {childList: true, subtree: true});
+    new MutationObserver(() => {
+      labelButton(document.getElementById('tv-theme-toggle'), document.documentElement.classList.contains('tv-theme-dark'));
+    }).observe(document.documentElement, {attributes: true, attributeFilter: ['lang']});
+  }
+  return [];
+}"""
+    )
 
 _JS = "() => {\n  " + _LIGHT + r"""
   const root = document.querySelector('.gradio-container');
@@ -551,8 +826,8 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
         from .workflow_navigation_ui import NAVIGATION_CSS
 
         explorer_css += "\n" + NAVIGATION_CSS + PATTERNS_CSS
-    result = {**upstream, "css": f'{native_css}\n{css}\n{explorer_css}'}
-    if kind == "insight" and isinstance(result.get("head"), str):
+    result = {**upstream, "css": f'{native_css}\n{css}\n{_DARK_CSS}\n{explorer_css}'}
+    if kind in {"insight", "converge"} and isinstance(result.get("head"), str):
         result["head"] = translation_head(result["head"])
     return result
 
@@ -905,6 +1180,9 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             gr.HTML(dashboard_guide(kind), elem_classes=["obs-guide-block"], scale=1)
         app.render()
         page.load(fn=None, js=_JS.replace(_LIGHT, _DARK) if dark else _JS)
+        page.load(fn=None, js=_theme_js(dark))
+        if kind == "insight":
+            page.load(fn=None, js=_ANALYZE_CONFIRM_JS)
         if getattr(app, "_obs_prompt_diff_summary", False):
             from .prompt_diff_summary_ui import SUMMARY_JS
 
@@ -982,7 +1260,9 @@ def _responsive_plot_data(value: Any, empty: tuple[str, str] | None = None, *,
         if not any(any(cell is not None for cell in series) if isinstance(series, list) else bool(series)
                    for series in values):
             figure["data"] = []
-            layout.update(height=160, showlegend=False, xaxis={"visible": False}, yaxis={"visible": False}, annotations=[{
+            meta = dict(layout.get("meta") or {})
+            meta["tv_i18n"] = {"layout": {"annotations[0].text": note}}
+            layout.update(height=160, showlegend=False, meta=meta, xaxis={"visible": False}, yaxis={"visible": False}, annotations=[{
                 "text": note, "showarrow": False, "xref": "paper", "yref": "paper", "x": 0.5, "y": 0.5,
                 "font": {"color": "#64748b"},
             }])

@@ -1,10 +1,11 @@
 import type { CommandResult, JobPoll, RunInput } from '../rpc.js'
 import type { LocalUpdatePoll, LocalUpdateResult } from '../shared/local-update.js'
 import { record } from '../collect.js'
-import { fixReview } from '../fix-review.js'
+import { cleanupReview, fixReview } from '../fix-review.js'
 import { parseArgs } from '../shared/args.js'
 import { clean, display, localQuestion, localSummary } from '../update-review.js'
 import { privateRetry } from '../tui-model.js'
+import type { ReviewOptions } from './dialogs.js'
 
 export type Origin = Pick<Session, 'id' | 'directory' | 'serverId'>
 export const keyFor = (s: Origin) => JSON.stringify([s.serverId, s.directory, s.id])
@@ -29,15 +30,23 @@ export type Job = {
   origin: Origin
   runID: string
   signal: AbortSignal
+  mutating?: boolean
+  awaitingConfirm?: boolean
   current(): boolean
   progress(text: string): void
-  confirm(title: string, message: string, label: string): Promise<boolean>
+  confirm(title: string, message: string, label: string, opts?: ReviewOptions): Promise<boolean>
   forking: boolean
 }
 
-async function approve(job: Job, title: string, body: string, label: string) {
+async function approve(job: Job, title: string, body: string, label: string, opts?: ReviewOptions) {
   const current = () => !job.signal.aborted && job.current()
-  return current() && await job.confirm(title, body, label) && current()
+  if (!current()) return false
+  job.awaitingConfirm = true
+  try {
+    return (opts ? await job.confirm(title, body, label, opts) : await job.confirm(title, body, label)) && current()
+  } finally {
+    job.awaitingConfirm = false
+  }
 }
 
 // Watch can refresh hundreds of times in one session. Read the snapshot
@@ -100,11 +109,25 @@ export async function execute(server: ServerService, job: Job, input: RunInput):
       if (await approve(job, fix.question.title, fix.question.message, 'Apply fix')) return await dispatch(fix.apply)
       return { text: 'Cancelled. No fix was applied.' }
     }
+    const cleanup = cleanupReview(input, first)
+    if (cleanup) {
+      if (await approve(job, cleanup.question.title, cleanup.question.message, 'Remove copy', { danger: true })) {
+        return await dispatch(cleanup.remove)
+      }
+      return { text: 'Cancelled. Detached copy was not removed.' }
+    }
     if (!first.confirmation) return first
-    const { title, message, id } = first.confirmation
-    if (await approve(job, title, message, 'Run')) return await dispatch({ ...input, confirmationID: id })
+    const { title, message, id, kind, confirmLabel } = first.confirmation
+    const label = confirmLabel ?? (kind === 'install' ? 'Install' : kind === 'cleanup' ? 'Remove copy' : 'Run')
+    if (await approve(job, title, message, label, kind === 'cleanup' ? { danger: true } : undefined)) {
+      return await dispatch({ ...input, confirmationID: id })
+    }
     if (!signal.aborted) cancel()
-    return { text: 'Cancelled. No model call was made.' }
+    return {
+      text: kind === 'install' ? 'Cancelled. Dashboard extra was not installed.'
+        : kind === 'cleanup' ? 'Cancelled. Detached copy was not removed.'
+          : 'Cancelled. No model call was made.',
+    }
   } catch (error) {
     if (!signal.aborted) cancel()
     throw error

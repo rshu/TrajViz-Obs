@@ -99,7 +99,7 @@ test('unexpected worker rejection becomes a final result and progress remains bo
   const state = jobs.poll(input()); expect(state.state === 'pending' && state.progress?.length).toBe(64_000)
   pending.resolve({ text: 'done' }); await flush()
   jobs.start(input('error'), async () => { throw new Error('worker failed') }); await flush()
-  expect(jobs.poll(input('error'))).toEqual({ state: 'finished', result: { text: 'obs: worker failed' } })
+  expect(jobs.poll(input('error'))).toEqual({ state: 'finished', result: { text: 'obs: worker failed', error: true } })
 })
 
 test('poll renews the active lease but progress cannot keep abandoned paid work alive', async () => {

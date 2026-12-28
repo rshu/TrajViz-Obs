@@ -37,20 +37,20 @@ def _estimation_method(token_explain, paired_text):
             f"Text: divide basic CJK characters (U+4E00–U+9FFF) by {cjk} and other characters by {other}. "
             "Round the sum to the nearest whole number, with a minimum of one token for nonempty text.",
             f"文本：基本中日韩统一表意文字（U+4E00–U+9FFF）数量 ÷ {cjk} + 其他字符数 ÷ {other}。"
-            "合计取最接近的整数，非空文本至少计 1 个 token。",
+            "合计取最接近的整数，非空文本至少计 1 个 Token。",
         ),
         paired_text(
             f"Input framing adds about {tool_result} tokens per tool result, {tool_batch} per group of results from "
             f"the previous step, and {user_message} per user message. Output framing adds about {tool_call} per tool "
             f"call and {assistant} once for an assistant message with tool calls.",
-            f"输入框架按每条工具结果约 {tool_result} 个 token、上一步的整组结果约 {tool_batch} 个、"
+            f"输入框架按每条工具结果约 {tool_result} 个 Token、上一步的整组结果约 {tool_batch} 个、"
             f"每条用户消息约 {user_message} 个估算。输出框架按每次工具调用约 {tool_call} 个估算，"
             f"有工具调用的助手消息另计一次约 {assistant} 个。",
         ),
         paired_text(
             "A partial SGLang cache page is estimated only when the cache-hit count matches "
             f"the previous call’s full pages of {page} tokens each.",
-            f"仅当 SGLang 缓存命中量与上一次调用的整页 token 数一致时，才按 {page} token/页估算尾页。",
+            f"仅当 SGLang 缓存命中量与上一次调用的整页 Token 数一致时，才按 {page} Token/页估算尾页。",
         ),
     )
     title = paired_text("How the estimates are calculated", "估算方法（带 ≈ 的数值如何得出）")
@@ -91,8 +91,8 @@ def _token_presenters():
                 heading = paired_text(f"Step {index}", f"第 {index} 步") + " · assistant"
                 if model := step.get("model_id"):
                     heading += f" · {escape(str(model))}"
-                title = paired_text("Available token counts", "可用的 token 数量")
-                jump = paired_text("Open step in Workflow →", "在 Workflow 中查看该步 →")
+                title = paired_text("Available token counts", "可用的 Token 数量")
+                jump = paired_text("Open step in Workflow →", "在工作流中查看该步 →")
                 unavailable = paired_text("Unavailable", "不可用")
                 # The raw counters may overlap. Show only recorded values and do
                 # not infer a fresh-input or completion sum from partial usage.
@@ -101,7 +101,7 @@ def _token_presenters():
                     f"{format(step['tokens'][key], ',') if key in observed else unavailable}</td></tr>"
                     for key, (en, zh) in _COUNTS.items()
                 ]
-                missing = paired_text("Some token counts are unavailable.", "部分 token 数量不可用。")
+                missing = paired_text("Some token counts are unavailable.", "部分 Token 数量不可用。")
                 return (
                     "<div style='margin-top:0.4em;'>"
                     f"<div style='font-weight:600;margin-bottom:4px;'>{heading} — {title}"

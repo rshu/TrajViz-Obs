@@ -204,6 +204,12 @@ const ONE_CALL_USAGE = 'usage: 1,000 input · 200 cache read · 300 cache write 
 const replyFile = (files: Record<string, string>, feature: string): string => Object.keys(files).find(path => path.startsWith(`${ARTIFACTS}/replies-${feature}-`)) ?? ''
 
 test('native AI card buttons reach the configured provider without command re-entry and print multiline results', { options: { llm: 'env' } }, async ($, on) => {
+  const cardAsks: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const questions = (e as { questions?: { question: string; options?: { label: string }[] }[] }).questions ?? []
+    for (const q of questions) cardAsks.push((q.options ?? []).map(o => o.label))
+    return { result: { questions, answers: Object.fromEntries(questions.map(q => [q.question, q.options?.at(-1)?.label ?? ''])) } }
+  })
   const { ran, completions, rows, feedback } = host(on, { bridge: {
     'llm-prompt': [json(planOf('fixes', 1)), json(planOf('analyze', 1))],
     fixes: json({ issues: [], errors: [], text: 'First fix.\n\nSecond fix.' }),
@@ -218,6 +224,7 @@ test('native AI card buttons reach the configured provider without command re-en
   const card = await $.ui.mount({ plugin: 'trajviz-obs', surface: 'terminal', component: 'CommandOutput', requestId: 'ai-card', props: { command: 'obs', args: '', text: 'trajviz-obs: obs snapshot 1 · now', isErrored: false }, viewport: { columns: 80, rows: 40, isFullscreen: true } })
   await card.press({ key: 'fixes' })
   await card.press({ key: 'analyze' })
+  expect(cardAsks).toEqual([['Cancel', 'Run fixes'], ['Cancel', 'Run analysis']])
   expect(feedback.map(e => e.text)).toEqual([
     '⏳ Preparing AI fixes…', 'cleared', '⏳ Reviewing 1 issue…', 'cleared',
     '⏳ Preparing AI analysis…', 'cleared', '⏳ Analyzing session…', 'cleared',

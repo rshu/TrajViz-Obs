@@ -2,7 +2,7 @@ import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { autoFix, autoFixApproval } from '../../shared/auto-fix.js'
+import { autoFix, autoFixApproval, autoFixCleanupApproval } from '../../shared/auto-fix.js'
 import { attributionText, type AttributionDoc } from '../../shared/diagnostics.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
@@ -126,6 +126,15 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
       if (selected.sessionID !== ctx.sessionManager.getSessionId()) return rejected('Session changed. Reopen the fork to retry.')
       return { text: doc.text, retrySession: selected.sessionID }
     }
+    if (flags.cleanup && !flags.confirm) {
+      const cleanup = autoFixCleanupApproval(doc, flags.cleanup)
+      if (!cleanup || !ctx.hasUI || !actions.confirm) return written(doc)
+      signal.throwIfAborted()
+      const accepted = await actions.confirm('Remove detached copy?', cleanup.preview, signal)
+      signal.throwIfAborted()
+      if (!accepted) return { text: 'Cancelled. Detached copy was not removed.', outcome: 'cancelled' }
+      return written(await execute(cleanup.flags))
+    }
     if (flags.finish || flags.cleanup || flags.confirm) return written(doc)
     const approval = !flags.apply && autoFixApproval(doc, flags.issue)
     if (!approval) return fixResult(doc, selected.sessionID)
@@ -180,6 +189,16 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     }
     const port = dashboardPortValue(flags.port) ?? (sub === 'dashboard' ? (await dashboardPort(backend.options.dashboardPort)).port : 0)
     if (port) argv.push('--port', String(port))
+    if (backend.runtime.hasExtra && !(await backend.runtime.hasExtra('app')) && ctx.hasUI && actions.confirm) {
+      signal.throwIfAborted()
+      const accepted = await actions.confirm(
+        'Install dashboard components?',
+        "Install TrajViz's app extra (browser dashboards, ~150 MB)? Run /obs setup --extras app to install manually.",
+        signal,
+      )
+      signal.throwIfAborted()
+      if (!accepted) return { text: 'Cancelled. Dashboard extra was not installed. Run /obs setup --extras app to install manually.', outcome: 'cancelled' }
+    }
     const server = await backend.serve(key, argv, usage.dashboardArgs(), signal)
     let note = server.labels_preloaded === false ? '\nCached labels could not load. Run /obs label again or upload a valid file in the Labels tab.' : ''
     if (backend.options.openBrowser) {

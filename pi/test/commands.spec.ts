@@ -562,6 +562,34 @@ test('auto_fix cleanup uses the host session but never offers to fork or apply',
   expect(h.calls.every(args => !args.includes('--apply'))).toBe(true)
 })
 
+test('auto_fix cleanup with structured cleanup fields prompts interactively and dashboard prompts for missing app extra', async () => {
+  const id = '1234567890abcdef12345678', token = '0123456789abcdef01234567'
+  const prompts: string[] = []
+  let approve = false
+  const h = await harness(async args => {
+    if (args.includes('--confirm')) return { text: 'Removed the detached worktree.' }
+    return { text: 'Review cleanup', cleanup_id: id, cleanup_token: token, cleanup_preview: 'Remove copy /tmp/x?' }
+  })
+  h.actions.confirm = async title => { prompts.push(title); return approve }
+  expect((await h.run('auto_fix cleanup')).text).toContain('Cancelled')
+  expect(h.calls.filter(args => args.includes('--confirm'))).toHaveLength(0)
+  approve = true
+  expect((await h.run('auto_fix cleanup')).text).toBe('Removed the detached worktree.')
+  expect(h.calls.at(-1)?.slice(-4)).toEqual(['--cleanup', id, '--confirm', token])
+  expect(prompts).toEqual(['Remove detached copy?', 'Remove detached copy?'])
+
+  // Missing app extra prompts before launching browser dashboard.
+  Object.assign(h.backend.runtime, { hasExtra: async () => false })
+  let served = 0
+  h.backend.serve = async () => { served++; return { url: 'http://127.0.0.1:7860' } }
+  approve = false
+  expect((await h.run('dashboard')).text).toContain('Cancelled. Dashboard extra was not installed.')
+  expect(served).toBe(0)
+  approve = true
+  expect((await h.run('dashboard')).url).toBe('http://127.0.0.1:7860')
+  expect(served).toBe(1)
+})
+
 test('auto_fix cleans up an unused worktree even after the command is cancelled', async () => {
   const controller = new AbortController()
   const f = await harness(async (args, signal) => {

@@ -419,8 +419,17 @@ def _review_copy(args: argparse.Namespace, root: Path, tree: Path) -> dict:
                          review=_cleanup_command(tree))
     if args.confirm is None:
         effect = f"Only the reviewed change to {name} will be discarded." if reviewed else "The copy is clean."
-        return {"text": f"Remove this detached copy?\n{_copy_label(receipt)}\n{tree}\n{effect} The original checkout stays unchanged.\n"
-                f"Close the fork first. To confirm within 15 minutes, run\n{_cleanup_command(tree)} --confirm {approval}"}
+        preview = (
+            f"Remove this detached copy?\n{_copy_label(receipt)}\n{tree}\n"
+            f"{effect} The original checkout stays unchanged.\nClose the fork first."
+        )
+        copy_id = tree.parent.name.removeprefix("obs-")
+        return {
+            "text": f"{preview} To confirm within 15 minutes, run\n{_cleanup_command(tree)} --confirm {approval}",
+            "cleanup_id": copy_id,
+            "cleanup_token": approval,
+            "cleanup_preview": preview,
+        }
     _remove_copy(root, tree, path, checkout, reviewed)
     try:
         _retire_approval(tree.parent.name.removeprefix("obs-"))

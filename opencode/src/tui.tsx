@@ -4,7 +4,7 @@ import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
 import { elapsedLabel } from './activity.js'
-import { fixReview, listenForFork } from './fork.js'
+import { cleanupReview, fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
@@ -25,7 +25,7 @@ import { canCheckForUpdates, UPDATE_TOAST_MS, type UpdateNoticeState } from './s
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 type SnapshotDoc = Snapshot | EmptySnapshot
-type Job = { dialog?: boolean; keepCurrent?: boolean; args: string; sessionID: string; targetID?: string; text: string; tableSource?: string; started?: number; pending: boolean; url?: string; path?: string; snapshot?: SnapshotDoc; data?: unknown }
+type Job = { dialog?: boolean; keepCurrent?: boolean; error?: boolean; args: string; sessionID: string; targetID?: string; text: string; tableSource?: string; started?: number; pending: boolean; url?: string; path?: string; snapshot?: SnapshotDoc; data?: unknown }
 type UIState = {
   tab: number
   selected: Record<string, string>
@@ -56,7 +56,7 @@ function dialogRows(text: string, width: number, maximum: number): number {
 export function setup(context: Plugin.Context): () => void {
   let mountedPanel: Panel | undefined
   const [resultID, setResultID] = createSignal<string>()
-  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
+  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix' | 'install' | 'cleanup'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: typeof context.options.statusline === 'boolean' ? context.options.statusline : null } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
@@ -265,7 +265,7 @@ export function setup(context: Plugin.Context): () => void {
 
   // A native dialog.confirm() can remain pending after a command or its plugin
   // has been cancelled. Own the dialog so only this prompt closes on abort.
-  function confirmAction(base: string, action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  function confirmAction(base: string, action: 'update' | 'model' | 'fix' | 'install' | 'cleanup', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
     // The user may have dismissed the loading dialog and navigated away
     // while the original session's plan was being prepared.
     const current = () => (active() ?? 'home') === base
@@ -286,6 +286,8 @@ export function setup(context: Plugin.Context): () => void {
             fix: 'Cancelled. No fix was applied.',
             model: 'Cancelled. No model call was made.',
             update: 'Update cancelled. No changes were made.',
+            install: 'Cancelled. Dashboard extra was not installed.',
+            cleanup: 'Cancelled. Detached copy was not removed.',
           }[action]
           notice(reason === 'reconnect' ? `OpenCode reconnected. ${message} Run the command again.` : CANCELLED)
         }
@@ -339,7 +341,7 @@ export function setup(context: Plugin.Context): () => void {
             </scrollbox>
             <box flexDirection="row" flexWrap="wrap" gap={2}>
               <Action label="x Cancel" run={controls.cancel} />
-              <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : 'r Run'} run={accept} />
+              <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'r Run'} run={accept} />
             </box>
             <Text muted>Enter/y accept · Esc/n/x cancel · ↑↓ scroll</Text>
           </box>
@@ -404,9 +406,17 @@ export function setup(context: Plugin.Context): () => void {
       context.ui.dialog.clear(); void command('pane')
     }
     const browser = () => { const url = job()?.url; if (url) void openURL(url) }
+    const retryFailed = () => {
+      const args = job()?.args
+      if (!args) return
+      context.ui.dialog.clear(); void command(args)
+    }
+    const runDoctor = () => { context.ui.dialog.clear(); void command('doctor') }
     context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => visible && resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel running command or copy result', enabled: () => !!job()?.pending || !!copy(),
         run: () => job()?.pending ? cancel(job()?.sessionID) : copyResult() },
+      { bind: 'r', title: 'Retry failed command', enabled: () => !job()?.pending && !!job()?.error, run: retryFailed },
+      { bind: 'd', title: 'Run /obs doctor', enabled: () => !job()?.pending && !!job()?.error, run: runDoctor },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
       { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
@@ -420,16 +430,22 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'end', title: 'End of result', run: () => scroll?.scrollTo(scroll.scrollHeight) },
     ] }))
     return <box flexDirection="column" gap={1} padding={1}>
-      <Text tone={job()?.pending ? 'info' : 'neutral'}>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed())) + elapsed()}</Text>
+      <Text tone={job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral'}>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed())) + elapsed()}</Text>
       <scrollbox ref={scroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}} onSizeChange={() => setWidth(Math.max(8,(scroll?.width ?? 26)-2))}>
         <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
-        <Show when={props.retry?.()} fallback={<TerminalText palette={palette()} fragments={resultFragments(bodyText(),job()?.snapshot,job()?.data)}/>}>
+        <Show when={props.retry?.()} fallback={
+          <Show when={job()?.error && !job()?.pending} fallback={<TerminalText palette={palette()} fragments={resultFragments(bodyText(),job()?.snapshot,job()?.data)}/>}>
+            <Text tone="danger">{bodyText()}</Text>
+          </Show>
+        }>
           {text => <Text>{text()}</Text>}
         </Show>
         <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
       <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
         <Show when={job()?.pending}><Action label="c Cancel" run={() => { void cancel(job()?.sessionID) }} /></Show>
+        <Show when={!job()?.pending && job()?.error}><Action label="r Retry" run={retryFailed} /></Show>
+        <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" run={runDoctor} /></Show>
         <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
         <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
         <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
@@ -543,6 +559,7 @@ export function setup(context: Plugin.Context): () => void {
         return
       }
       const review = fixReview(input, result)
+      const cleanup = !review ? cleanupReview(input, result) : undefined
       if (review) {
         const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
         if (!current()) throw new Error('The active session changed. Preview the fix again.')
@@ -561,12 +578,26 @@ export function setup(context: Plugin.Context): () => void {
         } else {
           result = { text: 'Cancelled. No fix was applied.' }
         }
+      } else if (cleanup) {
+        const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
+        if (!current()) throw new Error('The active session changed. Review cleanup again.')
+        const accepted = await confirmAction(base, 'cleanup', cleanup.question, controller.signal, () => {
+          if (current()) showResult(runID)
+        })
+        check()
+        if (accepted) {
+          if (!current()) throw new Error('The active session changed. Review cleanup again.')
+          result = await peer.run(cleanup.remove, options)
+        } else {
+          result = { text: 'Cancelled. Detached copy was not removed.' }
+        }
       } else if (result.confirmation) {
+        const kind = result.confirmation.kind ?? 'model'
         let confirmed = false
         try {
           check()
           update(draft => { draft.jobs[runID]!.text = displayResult(result.text) })
-          const accepted = await confirmAction(base, 'model', result.confirmation, controller.signal, () => {
+          const accepted = await confirmAction(base, kind, result.confirmation, controller.signal, () => {
             if (!disposed && context.client === client && presentation === 'dialog') showResult(runID)
           })
           check()
@@ -579,7 +610,7 @@ export function setup(context: Plugin.Context): () => void {
           }
         }
         result = confirmed ? await peer.run({ ...input, confirmationID: result.confirmation.id }, options)
-          : { text: `${result.text}\nCancelled: no model call was made.` }
+          : { text: kind === 'install' ? 'Cancelled. Dashboard extra was not installed.' : kind === 'cleanup' ? 'Cancelled. Detached copy was not removed.' : `${result.text}\nCancelled: no model call was made.` }
       }
       check()
       target = result.sessionID ?? target
@@ -591,14 +622,14 @@ export function setup(context: Plugin.Context): () => void {
       if (presentation === 'pane' && !keepCurrent) selectPaneTarget(base, target)
       update(draft => {
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, dialog: !retry && presentation === 'dialog', sessionID: base, ...(needsSource ? { targetID: target } : {}), tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
+        draft.jobs[runID] = { args, dialog: !retry && presentation === 'dialog', ...(result.error ? { error: true } : {}), sessionID: base, ...(needsSource ? { targetID: target } : {}), tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
         if (result.tab && !keepCurrent && (draft.selected[base] ?? base) === target) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
       if (parsed.sub === 'label' && result.path && selected(base) === target && !keepCurrent) await refresh(target)
       if (presentation === 'pane' && result.text && !result.snapshot) notice(result.text)
       if (presentation === 'dialog' && !retry && openResult !== runID && active() === base
-        && !result.text.startsWith('Cancelled') && !result.text.includes('\nCancelled:')) {
+        && !result.error && !result.text.startsWith('Cancelled') && !result.text.includes('\nCancelled:')) {
         notice('Obs result ready. Press l or run /obs last.')
       }
       if (result.url && context.options.openBrowser === true) void openURL(result.url)
@@ -610,6 +641,7 @@ export function setup(context: Plugin.Context): () => void {
         const message = controller.signal.aborted ? 'Obs command cancelled.' : errorText(error)
         update(draft => {
           draft.jobs[runID]!.text = message; draft.jobs[runID]!.pending = false
+          if (!controller.signal.aborted) draft.jobs[runID]!.error = true
           if (presentation === 'pane' && generations.get(target) === generation) draft.errors[target] = message
         })
       }
@@ -640,7 +672,7 @@ export function setup(context: Plugin.Context): () => void {
 
   function lastResult(base: string) {
     return Object.entries(state.jobs).reverse().find(([, job]) =>
-      job.dialog && job.sessionID === base && !job.pending && canReopen(job.args, job.data))?.[0]
+      job.dialog && job.sessionID === base && !job.pending && canReopen(job.args, job.data, job.error))?.[0]
   }
   async function command(raw = '', followSelection = false): Promise<void> {
     let args = raw.trim().replace(/^\/obs(?:\s+|$)/, '')
