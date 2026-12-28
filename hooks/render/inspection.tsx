@@ -16,7 +16,7 @@ type Approval = { action: 'Ask AI' | 'Apply fix'; args: string; generation: numb
 type Detail = ({ kind: 'step'; step: number; patternSteps?: number[] } | { kind: 'ai' | 'fix'; step?: never; patternSteps?: never }) & {
   text?: string; approval?: Approval; instruction?: string; pending?: string
 }
-type Selection = { source: string; issue: number; detail?: Detail; page?: number; errorsOnly?: boolean }
+type Selection = { session: string; source: string; issue: number; detail?: Detail; page?: number; errorsOnly?: boolean }
 export type Inspection = { current?: Selection; mode?: 'issues' | 'review' | 'detail' }
 
 export function clearInspection(inspection: Inspection): void {
@@ -38,12 +38,31 @@ export function cancelInspection($: EngineInterface, inspection: Inspection): vo
   const entry = inspection.current
   if (!entry?.detail?.approval) return
   inspection.mode = undefined
-  inspection.current = { source: entry.source, issue: entry.issue }
+  inspection.current = { session: entry.session, source: entry.source, issue: entry.issue }
   $.ui.toast(CANCELLED)
   $.ui.invalidate('ui.render')
   revealTop($)
 }
+
+export async function backInspection($: EngineInterface, inspection: Inspection): Promise<void> {
+  const entry = inspection.current
+  if (!entry?.detail || entry.detail.approval) return
+  const { detail, issue } = entry
+  inspection.mode = undefined
+  inspection.current = { ...entry, detail: undefined }
+  if (detail.step !== undefined) {
+    if (issue >= 0) await writePaneTab($, 3)
+    else if (detail.patternSteps) await writePaneTab($, 4)
+  }
+  $.ui.invalidate('ui.render')
+  revealTop($)
+}
 type Props = { els: Els; snap: Snapshot; options: PluginOptions; inspection: Inspection; pinned: boolean }
+
+function sessionKey(snap: Snapshot): string {
+  const { path, session_id, capture_session_id } = snap.transcript
+  return JSON.stringify([path, session_id, capture_session_id])
+}
 
 function source(snap: Snapshot): string {
   const { path, session_id, capture_session_id, sha256 } = snap.transcript
@@ -51,7 +70,7 @@ function source(snap: Snapshot): string {
 }
 
 function currentSelection({ snap, inspection }: Pick<Props, 'snap' | 'inspection'>): Selection | undefined {
-  return inspection.current?.source === source(snap) ? inspection.current : undefined
+  return inspection.current?.session === sessionKey(snap) ? inspection.current : undefined
 }
 
 export function revealTop($: EngineInterface): void {
@@ -60,7 +79,7 @@ export function revealTop($: EngineInterface): void {
 }
 
 async function showIssue($: EngineInterface, props: Props, issue: number): Promise<void> {
-  props.inspection.current = { source: source(props.snap), issue }
+  props.inspection.current = { session: sessionKey(props.snap), source: source(props.snap), issue }
   await writePaneTab($, 3)
   $.ui.invalidate('ui.render')
   revealTop($)
@@ -74,7 +93,8 @@ async function runDetail($: EngineInterface, props: Props, entry: Selection, arg
   const active = () => inspection.current === entry && generation === publicationGeneration()
   try {
     const latest = (await readSavedPane($))?.snap ?? await readLatest($)
-    if (!latest || latest.empty || source(latest) !== entry.source) throw new Error('Session updated. Choose the step or issue again.')
+    if (!latest || latest.empty || sessionKey(latest) !== entry.session) throw new Error('Session changed. Choose the step or issue again.')
+    if (detail.kind === 'fix' && source(latest) !== entry.source) throw new Error('Session updated. Preview the fix again from the latest snapshot.')
     if (detail.kind === 'fix' && (props.pinned || snap.transcript.session_id !== await $.session.id())) {
       throw new Error('Auto-fix requires the current session.')
     }
@@ -101,7 +121,7 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
   const { inspection, snap, pinned } = props
   const issue = snap.issues[index]
   const generation = publicationGeneration()
-  const entry = { ...currentSelection(props), source: source(snap), issue: index, detail }
+  const entry = { ...currentSelection(props), session: sessionKey(snap), source: source(snap), issue: index, detail }
   const target = pinned ? ' ' + sessionOptions(snap.transcript.path, snap.transcript.capture_session_id) : ''
   let args: string | undefined
   if (detail.step !== undefined) {
@@ -161,13 +181,11 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const prev = step === undefined ? undefined : citations ? citations[position - 1] : step > 0 ? step - 1 : undefined
   const last = props.snap.timeline.at(-1)?.step
   const next = step === undefined ? undefined : citations ? citations[position + 1] : last !== undefined && step < last ? step + 1 : undefined
+  const selected = currentSelection(props)
+  const stale = !!selected && selected.source !== source(props.snap)
   const back = async () => {
     if (issue) return showIssue($, props, index)
-    const selected = currentSelection(props)
-    props.inspection.current = selected && { ...selected, detail: undefined }
-    if (detail.patternSteps) await writePaneTab($, 4)
-    $.ui.invalidate('ui.render')
-    revealTop($)
+    await backInspection($, props.inspection)
   }
   const approval = detail.approval
   if (approval) {
@@ -183,6 +201,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
     }
     return <Box flexDirection="column" gap={1}>
       {detail.kind === 'fix' ? fixPreview(props.els, detail.text ?? '') : <Text wrap="wrap">{detail.text}</Text>}
+      {stale ? <Text color="warning" wrap="wrap">Session updated while reviewing. Cancel (n) to inspect the latest snapshot.</Text> : null}
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Button key="cancel" label="Cancel" hotkey="n" plain autoFocus onPress={() => cancelInspection($, props.inspection)} />
         <Button key="accept" label={approval.action} hotkey="y" plain onPress={accept} />
@@ -205,6 +224,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
       {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index, detail.patternSteps)} /> : null}
       {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index, detail.patternSteps)} /> : null}
     </Box>
+    {stale ? <Text color="warning" wrap="wrap">Session updated while reading · press b or Esc to return</Text> : null}
     {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
       detail.text ? <Text wrap="wrap">{detail.text}</Text> :
       <Text color="permission" wrap="wrap">⏳ {detail.pending ?? (detail.kind === 'step' ? `Loading step ${step}…` : detail.kind === 'ai' ? 'Asking AI…' : 'Preparing preview…')}</Text>}
@@ -215,10 +235,10 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
   const { els, snap } = props
   const { Box, Button, Text } = els
   const selected = currentSelection(props)
-  const index = selected?.issue ?? 0
-  const issue = snap.issues[index]
   const count = snap.issues.length
-  if (selected?.detail && selected.detail.step === undefined) return detailBody($, props, index, selected.detail)
+  if (selected?.detail && selected.detail.step === undefined) return detailBody($, props, selected.issue, selected.detail)
+  const index = selected && selected.issue >= 0 && selected.issue < count ? selected.issue : 0
+  const issue = snap.issues[index]
   const first = issue?.steps[0]
   return <Box flexDirection="column" gap={1}>
     {issue ? <Box flexDirection="column">
@@ -258,11 +278,12 @@ export function timelineBody($: EngineInterface, props: Props & { columns: numbe
   if (selected?.detail?.step !== undefined) return detailBody($, props, selected.issue, selected.detail)
   if (!snap.timeline.length) return <Text dimColor>No recent steps.</Text>
   const errorsOnly = !!selected?.errorsOnly
-  const page = selected?.page ?? 0
   const all = timelineEntries(snap, errorsOnly, columns, pageSize)
+  const maxPage = Math.max(0, Math.ceil(all.length / pageSize) - 1)
+  const page = Math.min(selected?.page ?? 0, maxPage)
   const rows = all.slice(page * pageSize, (page + 1) * pageSize)
   const change = (next: number, filtered = errorsOnly) => {
-    props.inspection.current = { source: source(snap), issue: -1, page: next, errorsOnly: filtered }
+    props.inspection.current = { session: sessionKey(snap), source: source(snap), issue: -1, page: next, errorsOnly: filtered }
     $.ui.invalidate('ui.render')
     revealTop($)
   }
@@ -273,9 +294,9 @@ export function timelineBody($: EngineInterface, props: Props & { columns: numbe
     <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
       <Button key="timeline-filter" hotkey="e" label={errorsOnly ? 'Show all' : 'Errors only'} plain onPress={() => change(0, !errorsOnly)} />
       {(page + 1) * pageSize < all.length
-        ? <Button key="earlier" hotkey="n" label="Older" plain onPress={() => change(page + 1)} />
-        : !errorsOnly && oldest > 0 ? <Button key="earlier" hotkey="n" label={`Step ${oldest - 1}`} plain onPress={() => showStep($, props, oldest - 1)} /> : null}
-      {page ? <Button key="newer" hotkey="b" label="Newer" plain onPress={() => change(page - 1)} /> : null}
+        ? <Button key="earlier" hotkey="o" label="Older" plain onPress={() => change(page + 1)} />
+        : !errorsOnly && oldest > 0 ? <Button key="earlier" hotkey="o" label={`Step ${oldest - 1}`} plain onPress={() => showStep($, props, oldest - 1)} /> : null}
+      {page ? <Button key="newer" hotkey="n" label="Newer" plain onPress={() => change(page - 1)} /> : null}
       {latest ? <Button key="latest" hotkey="l" label={`Step ${latest.step}`} plain onPress={() => showStep($, props, latest.step)} /> : null}
     </Box>
     {errorsOnly ? <Text weight="semibold">{rows.length ? 'Errors only' : 'No recorded errors in these steps.'}</Text> : null}

@@ -14,7 +14,7 @@ import { commandFailure, dispatch } from './commands/index'
 import { dismissPane, paneOpening } from './commands/pane'
 import { cardColumns, renderCard, showsButtons } from './render/card'
 import { dismissReview, renderConfirmation } from './render/confirmation'
-import { cancelInspection, clearInspection, type Inspection } from './render/inspection'
+import { backInspection, cancelInspection, clearInspection, type Inspection } from './render/inspection'
 import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
@@ -190,6 +190,7 @@ export const register: Register = (on, options) => {
     if (!action) return next(e)
     if (action === 'pane:scrollUp' || action === 'pane:scrollDown') return next({ ...e, action })
     if (action === 'cancel') cancelInspection($, inspection)
+    else if (action === 'back') void backInspection($, inspection).catch(() => $.ui.toast('Could not return. Press b to try again.'))
     else void selectTab($, action, { options, inspection }).catch(() => $.ui.toast('Could not switch tabs. Press 1–7 to try again.'))
     return {}
   })

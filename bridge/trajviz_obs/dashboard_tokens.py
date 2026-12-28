@@ -6,6 +6,7 @@ import inspect
 import json
 from functools import cache, wraps
 from html import escape
+from uuid import uuid4
 
 import gradio as gr
 
@@ -138,11 +139,12 @@ _TOKEN_DETAIL_JS = """() => {
     let serial = 0;
     let pending;
     window.obsSelectTokenStep = (index, revision) => {
-        if (!Number.isSafeInteger(index) || !revision || panel()?.dataset.obsChartRevision !== revision) return;
+        const target = panel();
+        if (!Number.isSafeInteger(index) || !revision || target?.dataset.obsChartRevision !== revision) return;
         const button = document.querySelector('#obs-select-token-step button, button#obs-select-token-step');
         const intent = {index, revision, token: ++serial};
         if (!button || !window.tvSetGradioText?.('#obs-token-step-input', JSON.stringify(intent))) return;
-        pending = intent;
+        pending = {...intent, node: target, reset: target.dataset.obsChartReset || ''};
         queueMicrotask(() => button.click());
     };
     const apply = () => {
@@ -152,7 +154,8 @@ _TOKEN_DETAIL_JS = """() => {
         let result;
         try { result = JSON.parse(data); } catch { return; }
         const target = panel();
-        if (result.revision !== pending.revision || result.token !== pending.token || result.index !== pending.index
+        if (target !== pending.node || (target?.dataset.obsChartReset || '') !== pending.reset
+            || result.revision !== pending.revision || result.token !== pending.token || result.index !== pending.index
             || target?.dataset.obsChartRevision !== result.revision || typeof result.html !== 'string') return;
         target.innerHTML = result.html;
         pending = null;
@@ -161,6 +164,13 @@ _TOKEN_DETAIL_JS = """() => {
         attributes: true, attributeFilter: ['data-obs-token-response']});
     return [];
 }"""
+
+
+def reset_token_panel(steps, revision: str) -> str:
+    """Return a fresh default token-explanation placeholder stamped with *revision*."""
+    panel = _token_presenters()[0]
+    return (f'<div data-obs-chart-revision="{escape(revision, quote=True)}" '
+            f'data-obs-chart-reset="{uuid4().hex}">{panel(steps)}</div>')
 
 
 def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:

@@ -63,8 +63,9 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (isDashboardPortCommand(parsed)) return { text: (await dashboardPort(backend.options.dashboardPort, positional[1])).text }
   if (sub === 'report') return rejected('Use /obs dashboard, or /obs dashboard --html PATH for an offline copy.')
   if (sub === 'watch' || sub === 'statusline') {
-    const value = positional[0] === undefined ? undefined : positional[0] === 'on'
-    return { text: sub === 'watch' ? watchLabel(actions.watch(value)) : statusLineLabel(actions.statusline(value)) }
+    const current = sub === 'watch' ? actions.watch() : actions.statusline()
+    const next = positional[0] === undefined ? !current : positional[0] === 'on'
+    return { text: sub === 'watch' ? watchLabel(actions.watch(next)) : statusLineLabel(actions.statusline(next)) }
   }
   if (sub === 'cancel') return { text: 'No other obs command is running.' }
   if (sub === 'pane' && positional[0] === 'close') { actions.closePane(); return { text: 'Obs pane closed.' } }

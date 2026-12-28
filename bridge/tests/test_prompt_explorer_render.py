@@ -81,8 +81,11 @@ def test_verified_changes_include_added_removed_modified_and_moved_components():
     after = record("after", [component("a", "new", position=1), component("new", "added")],
                    baseline_record_id="before", baseline_selection_id="before", comparison_status="compared",
                    changes={"added": ["new"], "removed": ["gone"], "modified": ["a"], "moved": ["a"], "unchanged": []})
-    doc = Document(render_explorer(dataset(before, after), "after", component_token("a")))
+    rendered = render_explorer(dataset(before, after), "after", component_token("a"))
+    doc = Document(rendered)
     assert all(value in doc.text for value in ["1 added", "1 changed", "1 removed", "1 moved", "Before", "After", "-old", "+new"])
+    assert 'data-tv-i18n-zh="变化前"' in rendered and 'data-tv-i18n-zh="变化后"' in rendered
+    assert "干预前" not in rendered and "干预后" not in rendered
     assert "Changes from baseline" in doc.text
     removed = Document(render_explorer(dataset(before, after), "after", component_token("gone")))
     assert "-removed" in removed.text and "Not present in this snapshot" in removed.text

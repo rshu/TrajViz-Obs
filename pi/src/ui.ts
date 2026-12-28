@@ -16,6 +16,7 @@ export type PaneState = {
   /** Zero based, in TABS order. */
   tab: number
   busy?: boolean
+  refreshing?: boolean
   setup?: string
   error?: string
   watch: boolean
@@ -241,7 +242,7 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true)
     if (top) {
       out.add('! ' + issueLabel(top, 0, live), 'warning')
       if (top.suggestion || top.why) out.add('Next: ' + (top.suggestion || top.why))
-      out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i AI fixes' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
+      out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
     } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : 'No observed issues.', 'muted')
     out.lines.push('')
   }
@@ -324,7 +325,7 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
     const step = issue.steps[citation]
     const fix = live && autoFixId(issue) ? ' · a Preview fix' : ''
     out.add('j/k Browse ' + (selected + 1) + '/' + snap.issues.length + fix +
-      (step === undefined ? '' : ' · [/] Step ' + step + ' · e Inspect') + ' · i AI fixes', 'accent')
+      (step === undefined ? '' : ' · [/] Step ' + step + ' · e Inspect') + ' · i Ask AI', 'accent')
 
     out.heading('! ' + issueLabel(issue, selected, live))
     out.add(`Steps: ${issue.steps.join(', ') || '—'}`, 'accent')
@@ -481,7 +482,7 @@ export class ObsPane implements Component {
     if (matchesKey(data, 'c') && this.state().dashboardUrl && !isKeyRepeat(data)) return this.actions.copyUrl?.()
     if (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab'))) { this.select((this.tab() + TABS.length - 1) % TABS.length); return }
     if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) { this.select((this.tab() + 1) % TABS.length); return }
-    if (matchesKey(data, 'r')) { if (!this.state().busy) this.actions.refresh(); return }
+    if (matchesKey(data, 'r')) { if (!this.state().busy && !this.state().refreshing) this.actions.refresh(); return }
     if (matchesKey(data, 'l')) { if (!this.state().busy && !isKeyRepeat(data)) this.actions.last?.(); return }
     if (matchesKey(data, 'd')) { this.actions.dashboard(); return }
     if (matchesKey(data, 'w')) { this.actions.toggleWatch(); return }
@@ -541,7 +542,7 @@ export class ObsPane implements Component {
     if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'accent')
     if (this.jump !== undefined) header.clip('Step ' + this.jump + '_ · Enter inspect · Esc cancel', 'accent')
     if (state.notice) header.clip(state.notice.message, state.notice.tone)
-    if (state.setup || state.busy) header.add('⏳ ' + (state.setup || 'Analyzing session…'), 'accent')
+    if (state.setup || state.busy || state.refreshing) header.add('⏳ ' + (state.setup || (state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')), 'accent')
     if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl} · c Copy URL`, 'accent')
     const body = new Lines(width, this.theme)
     if (state.error) {
@@ -582,7 +583,9 @@ export class ObsPane implements Component {
     const page = body.lines.slice(this.offset, this.offset + this.bodyRows)
     const stamp = snap && !snap.empty ? fmtTime(new Date(snap.generated_at)) : ''
     const last = this.actions.last ? 'l Last result · ' : ''
-    const footer = last + (this.maxOffset ? `↑/↓ scroll · ${this.offset + 1}–${Math.min(body.lines.length, this.offset + this.bodyRows)}/${body.lines.length}` : stamp ? `Updated ${stamp}` : 'Esc prompt')
+    const range = this.maxOffset ? `↑/↓ ${this.offset + 1}–${Math.min(body.lines.length, this.offset + this.bodyRows)}/${body.lines.length}` : ''
+    const updated = stamp ? `Updated ${stamp}` : ''
+    const footer = last + ([range, updated].filter(Boolean).join(' · ') || 'Esc prompt')
     return [...header.lines, ...page, color(this.theme, 'muted', truncateToWidth(footer, width, '…'))].map(line => truncateToWidth(line, width, '…'))
   }
 }

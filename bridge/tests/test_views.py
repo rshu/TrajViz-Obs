@@ -131,6 +131,17 @@ def test_unknown_view_is_bridge_error(fixture_run):
     with pytest.raises(BridgeError) as e:
         coerce_options("stepz", {}, fixture_run)
     assert e.value.code == "unknown_view" and "steps" in e.value.extra["views"]
+    assert "Did you mean 'steps'?" in e.value.message and "/obs view" in e.value.message
+    assert e.value.extra["suggestion"] == "steps"
+    with pytest.raises(BridgeError) as far:
+        coerce_options("zzzzzz", {}, fixture_run)
+    assert "Did you mean" not in far.value.message and "/obs view" in far.value.message
+
+
+def test_bad_step_reports_explicit_zero_based_range(run_cli, fixture_session):
+    code, result = run_cli(["step", "--transcript", str(fixture_session), "--step", "999"])
+    assert code == 1 and result["error"]["code"] == "bad_step"
+    assert "Valid range: 0–23 (24 steps)." in result["error"]["message"]
 
 
 @pytest.mark.parametrize("view_id", list(tv.VIEW_CATALOG))

@@ -330,7 +330,7 @@ export function paneShortcut(event: UiKeyInput, mode: Inspection['mode']) {
   if (event.ctrl || event.meta) return
   if (event.key === 'tab') return mode === 'review' ? undefined : event.shift ? 'previous' : 'next'
   if (event.shift) return
-  if (event.key === 'escape') return mode === 'review' ? 'cancel' : undefined
+  if (event.key === 'escape') return mode === 'review' ? 'cancel' : mode === 'detail' ? 'back' : undefined
   if (mode === 'issues') return
   if (event.key === 'j') return 'pane:scrollDown'
   if (event.key === 'k') return 'pane:scrollUp'
@@ -409,7 +409,9 @@ export function renderPane(
   const { phase } = extras
   const mode = snap && !isEmpty(snap) ? inspectionMode(snap, extras.inspection, tab) : undefined
   if (e.surface === 'terminal') extras.inspection.mode = mode
-  const escape = e.surface === 'terminal' && e.props.isFocused && mode !== 'review' ? 'Esc to return to prompt' : ''
+  const escape = e.surface === 'terminal' && e.props.isFocused && mode !== 'review'
+    ? mode === 'detail' ? 'Esc back' : 'Esc to return to prompt'
+    : ''
   const close = <Button key="close" label="Close" hotkey="x" plain onPress={() => { clearInspection(extras.inspection); return closeFromPane($, extras.options) }} />
   if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1}>
     <Text color="permission" weight="semibold" wrap="wrap">⏳ {phase}</Text>

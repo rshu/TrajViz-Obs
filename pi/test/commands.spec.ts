@@ -179,7 +179,10 @@ describe('Pi obs commands', () => {
     expect((await h.run('help')).text).toContain('all 37 views')
     expect((await h.run('watch off')).text).toBe('Watch: Off')
     expect((await h.run('statusline off')).text).toBe('Status line: Off')
+    expect((await h.run('watch')).text).toBe('Watch: On')
     expect((await h.run('watch')).text).toBe('Watch: Off')
+    expect((await h.run('statusline')).text).toBe('Status line: On')
+    expect((await h.run('statusline')).text).toBe('Status line: Off')
     expect((await h.run('cancel')).text).toContain('No other')
   })
 

@@ -108,4 +108,8 @@ def test_series_glyphs(): assert render_series([0, 1, None, 8], width=4) == "▁
 
 def test_series_width_and_flat():
     assert len(render_series(list(range(1000)))) <= 60 and render_series(list(range(1000)))[-1] == "█"
-    assert render_series([None, None]) == "——" and render_series([]) == "" and render_series([3, 3]) == "▁▁"
+    assert render_series([None, None]) == "——" and render_series([]) == ""
+    assert render_series([3, 3]) == "██" and render_series([0, 0]) == "▁▁"
+    assert render_series([180_000, 182_000, 185_000]) == "███"
+    assert render_series([20_000, 25_000], capacity=200_000) == "▂▂"
+    assert render_series([-5, 0, 5]) == "▁▅█"

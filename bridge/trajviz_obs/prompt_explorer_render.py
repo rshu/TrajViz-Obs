@@ -8,6 +8,8 @@ import html
 import json
 from collections import OrderedDict
 
+from agent_trajviz.i18n import paired_text
+
 MAX_CONTENT_CHARACTERS = 24_000
 MAX_DIFF_LINES = 240
 MAX_VISIBLE_COMPONENTS = 180
@@ -501,8 +503,8 @@ def render_explorer(dataset: dict, selected_request: str | None = None, selected
     changed = comparable and identity in [*changes.get("added", []), *changes.get("modified", []), *changes.get("removed", [])]
     if changed:
         parts.append('<details open><summary>Changes from baseline</summary>' + _diff(old.get("content", _MISSING) if old else _MISSING, current.get("content", _MISSING) if current else _MISSING) + '</details>')
-        parts.append('<details><summary>Before and after content</summary><div class="pe-content-pair"><section><h4>Before</h4>'
-                     + _pre(old.get("content", _MISSING) if old else _MISSING) + '</section><section><h4>After</h4>'
+        parts.append(f'<details><summary>Before and after content</summary><div class="pe-content-pair"><section><h4>{paired_text("Before", "变化前")}</h4>'
+                     + _pre(old.get("content", _MISSING) if old else _MISSING) + f'</section><section><h4>{paired_text("After", "变化后")}</h4>'
                      + _pre(current.get("content", _MISSING) if current else _MISSING) + '</section></div></details>')
     else:
         if comparable:

@@ -206,6 +206,9 @@ _CSS = """
 .obs-dashboard .filter-chip { flex-shrink: 0; }
 .obs-dashboard .obs-workflow-body { display: grid; align-items: start; gap: 16px;
   grid-template-columns: 140px minmax(0, 1fr) minmax(280px, .9fr); }
+.obs-dashboard .obs-workflow-body:has(.toc-hidden) {
+  grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr); }
+.obs-dashboard .obs-workflow-body:has(.toc-hidden) > .column:first-child { display: none; }
 .obs-dashboard .wf-toc-sidebar { width: 100%; top: 56px; }
 .obs-dashboard .wf-toc-sidebar .toc-entry { gap: 3px; padding-right: 4px; }
 .obs-dashboard .wf-toc-sidebar .toc-num { min-width: 22px; }
@@ -222,6 +225,8 @@ _CSS = """
   .obs-dashboard .obs-workflow-body { grid-template-columns: 128px minmax(0, 1fr); }
   .obs-dashboard .obs-workflow-body > .column:first-child { grid-row: 1 / span 2; }
   .obs-dashboard .obs-workflow-body > .detail-panel { grid-column: 2; position: relative; top: auto; }
+  .obs-dashboard .obs-workflow-body:has(.toc-hidden) { grid-template-columns: minmax(0, 1fr); }
+  .obs-dashboard .obs-workflow-body:has(.toc-hidden) > .detail-panel { grid-column: 1; }
   .obs-dashboard .obs-workflow-body .wf-scroll { max-height: 50vh; }
 }
 @media (max-width: 768px) {
@@ -258,6 +263,8 @@ _CSS = """
 .obs-main-tabs.obs-content-medium .obs-workflow-body { grid-template-columns: 128px minmax(0, 1fr); }
 .obs-main-tabs.obs-content-medium .obs-workflow-body > .column:first-child { grid-row: 1 / span 2; }
 .obs-main-tabs.obs-content-medium .obs-workflow-body > .detail-panel { grid-column: 2; position: relative; top: auto; }
+.obs-main-tabs.obs-content-medium .obs-workflow-body:has(.toc-hidden) { grid-template-columns: minmax(0, 1fr); }
+.obs-main-tabs.obs-content-medium .obs-workflow-body:has(.toc-hidden) > .detail-panel { grid-column: 1; }
 .obs-main-tabs.obs-content-medium .obs-workflow-body .wf-scroll { max-height: 50vh; }
 .obs-main-tabs.obs-content-medium .obs-workflow-filters {
   grid-template-areas: "toc view filters" ". search filters";
@@ -313,7 +320,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
   const guideSelector = '#obs-summary-chart-guide .section-guide-tip';
   // Never mark component names, source paths, values or prompt content.
   const promptHeadings = '#obs-prompt-explorer :is(.pe-empty > h2, .pe-empty > p, .pe-heading > h2, '
-    + '.pe-heading > h3, .pe-components-heading > h3, .pe-detail dt, .pe-detail summary, .pe-content-pair h4)';
+    + '.pe-heading > h3, .pe-components-heading > h3, .pe-detail dt, .pe-detail summary)';
   const reopenGuide = tip => tip.classList.remove('obs-guide-dismissed');
   let shownToken = null;
   const tokenSelection = new MutationObserver(() => {
@@ -582,6 +589,7 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     mount_prompt_diff_summary(app)
     mount_workflow_navigation(app)
     mount_workflow_details(app)
+    _guard_workflow_shortcuts(app)
     mount_paired_experiments(app, ab_study)
     # Python 3.14's wraps can lose postponed annotations. Gradio needs the
     # native request hint on the final wrapper to register this browser's run.
@@ -816,6 +824,25 @@ def _repair_workflow_jump(app: gr.Blocks) -> None:
         raise BridgeError("dashboard_incompatible", "TrajViz's Workflow jump controls changed.")
     for previous, updated in replacements.items():
         callback.js = callback.js.replace(previous, updated)
+
+
+def _guard_workflow_shortcuts(app: gr.Blocks) -> None:
+    """Only intercept plain j/k keys when the Workflow tab is active and visible."""
+    import gradio as gr
+
+    before = ("if (e.key !== 'j' && e.key !== 'k') return;\n"
+              "                                var cards = Array.from(document.querySelectorAll('.wf-card'));\n"
+              "                                if (!cards.length) return;")
+    after = ("if (e.metaKey || e.ctrlKey || e.altKey) return;\n"
+             "                                if (e.key !== 'j' && e.key !== 'k') return;\n"
+             "                                if (window.tvActiveMainTab && window.tvActiveMainTab() !== 'Workflow') return;\n"
+             "                                var cards = Array.from(document.querySelectorAll('.wf-card'));\n"
+             "                                if (!cards.length || !cards[0].offsetParent) return;")
+    matches = [block for block in app.blocks.values()
+               if isinstance(block, gr.HTML) and isinstance(block.js_on_load, str) and before in block.js_on_load]
+    if len(matches) != 1 or matches[0].js_on_load.count(before) != 1:
+        raise BridgeError("dashboard_incompatible", "TrajViz's Workflow keyboard shortcut script changed.")
+    matches[0].js_on_load = matches[0].js_on_load.replace(before, after, 1)
 
 
 def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.Blocks:

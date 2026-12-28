@@ -874,3 +874,21 @@ test('shutdown during native initialization cannot create a controller after the
   expect(h.widgets).toEqual([])
   expect(h.manager.getEntries()).toEqual([])
 })
+
+test('manual r refresh shows visible loading state and confirms completion', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  await h.controller.command('', h.context)
+  const pane = h.overlays[0]!.component!
+  const gate = deferred<Snapshot>()
+  h.backend.snapshot = async () => gate.promise
+  pane.handleInput!('r')
+  expect(h.controller.state.refreshing).toBe(true)
+  expect(frame(pane)).toContain('⏳ Refreshing session…')
+  gate.resolve(structuredClone(SNAPSHOT))
+  await tick()
+  expect(h.controller.state.refreshing).toBe(false)
+  expect(frame(pane)).not.toContain('⏳ Refreshing session…')
+  expect(frame(pane)).toMatch(/Updated \d\d:\d\d:\d\d/)
+  expect(h.notifications).toContain('✓ Session refreshed.')
+})

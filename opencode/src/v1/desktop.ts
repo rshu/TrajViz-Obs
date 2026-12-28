@@ -22,7 +22,7 @@ const help = [
   'TrajViz Obs · OpenCode 1 Desktop',
   'Start here:',
   '- /obs for session health, metrics and top issues',
-  '- /obs overview for the same summary',
+  '- /obs overview for session health, metrics and top issues',
   '- /obs patterns for the finding count and first cited steps',
   '- /obs issue_export to list issue IDs and save issues.json',
   '- /obs dashboard to open the local dashboard',

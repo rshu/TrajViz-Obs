@@ -62,15 +62,17 @@ export async function runModel(backend: Backend, ctx: ExtensionContext, input: s
   if (selection?.fresh) extras.push('--new')
   if (feature === 'analyze' && selection?.question) extras.push(...valueArgv('question', selection.question))
   if (feature === 'fixes' && flags.limit !== undefined) extras.push('--limit', String(flags.limit))
+  let preflight: Plan | { empty: true; reason: string } | undefined
   if (feature === 'label') {
     extras.push('--max-steps', String(flags['max-steps'] ?? backend.options.labelMaxSteps ?? 50))
     for (const key of ['taxonomy', 'max-content-chars', 'max-tokens', 'temperature', 'delay', 'user-phase', 'user-action']) if (flags[key] !== undefined) extras.push(...valueArgv(key, String(flags[key])))
     if (flags['assistant-only']) extras.push('--assistant-only')
     if (flags.out ?? flags.o) extras.push(...valueArgv('out', String(flags.out ?? flags.o)))
     // Validate user-selected output against the actual input before freezing it.
-    await backend.runtime.run(['llm-prompt', ...source.argv, ...extras, ...planning], signal)
+    preflight = await backend.runtime.run<Plan | { empty: true; reason: string }>(['llm-prompt', ...source.argv, ...extras, ...planning], signal)
   }
   let argv = [...source.argv, ...extras]
+  let bundled = false
   if (selector) {
     const inspected = await inspectSource(source.transcript)
     const frozen = path.join(source.artifacts, 'inputs', `${randomUUID()}.zip`)
@@ -80,9 +82,12 @@ export async function runModel(backend: Backend, ctx: ExtensionContext, input: s
       const bundle = await backend.runtime.run<{ path: string }>(['bundle', '--transcript', source.transcript, '--artifacts', source.artifacts,
         ...(source.captureSessionID ? valueArgv('session-id', source.captureSessionID) : []), '--out', frozen], signal, 600_000)
       argv = argv.map(value => value === source.transcript ? bundle.path : value)
+      bundled = true
     }
   }
-  const prepared = await backend.runtime.run<Plan | { empty: true; reason: string }>(['llm-prompt', ...argv, ...planning], signal)
+  const prepared = !bundled && preflight
+    ? preflight
+    : await backend.runtime.run<Plan | { empty: true; reason: string }>(['llm-prompt', ...argv, ...planning], signal)
   if ('empty' in prepared) return { text: prepared.reason, outcome: 'empty' }
   const configured = explicit ?? (feature === 'label' ? backend.options.labelModel : backend.options.analysisModel)
   let model = ctx.model

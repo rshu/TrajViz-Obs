@@ -66,6 +66,10 @@ export function statusLine(snap: Snapshot, usage: SessionUsage | null, width = 8
   const status = liveStatus(current, width)
   if (!color || status.tone === 'normal' || width < 24) return status.text
   const marker = status.tone === 'error' ? '🔴 ' : '🟠 '
+  // Replace the leading monochrome alert glyph (× or !) with the color dot so alerts do not double-icon.
+  const inner = liveStatus(current, width - 1).text
+  const body = inner.replace(/^[×!] /, '')
+  if (body !== inner) return marker + body
   return marker + liveStatus(current, width - marker.length).text
 }
 

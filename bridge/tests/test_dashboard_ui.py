@@ -12,7 +12,13 @@ import plotly.graph_objects as go
 import pytest
 from agent_trajviz import dashboard
 
-from trajviz_obs.dashboard_ui import _JS, _repair_workflow_jump, decorate_dashboard, presentation
+from trajviz_obs.dashboard_ui import (
+    _JS,
+    _guard_workflow_shortcuts,
+    _repair_workflow_jump,
+    decorate_dashboard,
+    presentation,
+)
 
 
 @pytest.mark.parametrize("kind", ["insight", "converge"])
@@ -244,6 +250,9 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert ".obs-summary-status:not(:has(.summary-banner)) { display: none; }" in css
     assert ".obs-main-tabs.obs-content-narrow .obs-metric-toggle:focus-visible {" in css
     assert ".obs-guide :is(summary, a):focus-visible {" in css
+    assert ".obs-workflow-body:has(.toc-hidden) {" in css
+    assert ".obs-workflow-body:has(.toc-hidden) > .column:first-child { display: none; }" in css
+    assert ".pe-content-pair h4" not in _JS
     token_row = next(child for child in summary.children if isinstance(child, gr.Row)
                      and any(plot.elem_id == "token-chart" for plot in child.children))
     guide = next(child for child in summary.children if child.elem_id == "obs-summary-chart-guide")
@@ -530,3 +539,51 @@ assert.equal(search.value, '');
 assert.deepEqual(calls, ['reset', target]);
 """
     subprocess.run([node, "-e", harness, json.dumps(jump)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_workflow_jk_shortcuts_ignore_modifiers_and_inactive_tabs():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    app = dashboard.insight_app()
+    _guard_workflow_shortcuts(app)
+    block = next(b for b in app.blocks.values()
+                 if isinstance(b, gr.HTML) and "addEventListener('keydown'" in (b.js_on_load or ""))
+    js = block.js_on_load
+    start = js.index("document.addEventListener('keydown'")
+    end = js.index("});", js.index("selectCard(cards[nextIdx]);", start)) + 3
+    snippet = js[start:end]
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+let handler;
+let activeTab = 'Overview';
+const selected = [];
+const card0 = {classList: {contains: () => false}, offsetParent: {}, scrollIntoView() {}};
+const card1 = {classList: {contains: () => false}, offsetParent: {}, scrollIntoView() {}};
+const window = {tvActiveMainTab: () => activeTab};
+const document = {
+  addEventListener(type, cb) { if (type === 'keydown') handler = cb; },
+  querySelectorAll: () => [card0, card1],
+};
+vm.runInNewContext(JSON.parse(process.argv[1]), {
+  window, document, selectCard: card => selected.push(card),
+});
+// Inactive tab must ignore j/k.
+handler({key: 'j', target: {tagName: 'DIV'}});
+assert.equal(selected.length, 0);
+// Modified chords (e.g. Cmd+K / Ctrl+K) must be ignored even on Workflow.
+activeTab = 'Workflow';
+handler({key: 'k', metaKey: true, target: {tagName: 'DIV'}});
+handler({key: 'k', ctrlKey: true, target: {tagName: 'DIV'}});
+assert.equal(selected.length, 0);
+// Hidden cards must be ignored.
+card0.offsetParent = null;
+handler({key: 'j', target: {tagName: 'DIV'}});
+assert.equal(selected.length, 0);
+// Plain j on visible Workflow tab navigates.
+card0.offsetParent = {};
+handler({key: 'j', target: {tagName: 'DIV'}});
+assert.deepEqual(selected, [card0]);
+"""
+    subprocess.run([node, "-e", harness, json.dumps(snippet)], check=True, capture_output=True, text=True, timeout=10)

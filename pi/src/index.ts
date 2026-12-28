@@ -160,25 +160,30 @@ export class Controller {
     this.refreshTimer = setTimeout(() => { this.refreshTimer = undefined; void this.refresh() }, 200)
     this.refreshTimer.unref()
   }
-  async refresh(): Promise<RefreshOutcome> {
+  async refresh(manual = false): Promise<RefreshOutcome> {
     if (this.closed) return 'cancelled'
     this.refreshAbort?.abort()
     const controller = new AbortController(); this.refreshAbort = controller
+    this.state.refreshing = true; this.draw()
     try {
       const snapshot = await this.backend.runtime.withSetupProgress(text => {
         if (!controller.signal.aborted) { this.state.setup = text; this.draw() }
       }, () => this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID))
       if (this.closed || controller.signal.aborted) return 'cancelled'
-      this.state.snapshot = snapshot; this.state.error = undefined; this.draw()
+      this.state.snapshot = snapshot; this.state.error = undefined; this.state.refreshing = false; this.draw()
+      if (manual) this.notify(this.ctx, '✓ Session refreshed.')
       return 'success'
     } catch (error) {
       if (this.closed || controller.signal.aborted) return 'cancelled'
-      this.state.error = error instanceof Error ? error.message : String(error); this.draw()
+      this.state.error = error instanceof Error ? error.message : String(error); this.state.refreshing = false; this.draw()
       return 'error'
     } finally {
       if (this.refreshAbort === controller) {
         this.refreshAbort = undefined
-        if (!this.active && this.state.setup) { this.state.setup = undefined; this.draw() }
+        const changed = Boolean(this.state.refreshing || (!this.active && this.state.setup))
+        this.state.refreshing = false
+        if (!this.active) this.state.setup = undefined
+        if (changed) this.draw()
       }
     }
   }
@@ -187,7 +192,8 @@ export class Controller {
     this.refreshAbort?.abort()
   }
   private setWatch(value?: boolean): boolean {
-    if (value !== undefined) this.state.watch = value
+    if (value === undefined) return this.state.watch
+    this.state.watch = value
     if (!this.state.watch) this.cancelRefresh()
     this.draw()
     return this.state.watch
@@ -232,7 +238,7 @@ export class Controller {
         progress(text)
       }, () => this.backend.revisions.run(() => runCommand(this.backend, ctx, input, active.signal, {
         watch: value => this.setWatch(value),
-        statusline: value => { if (value !== undefined) this.status = value; this.draw(); return this.status },
+        statusline: value => { if (value === undefined) return this.status; this.status = value; this.draw(); return this.status },
         closePane: () => { this.dismissPane(); this.hideWidget() }, progress,
         last: () => this.lastResult(ctx),
         confirm: ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function'
@@ -462,7 +468,7 @@ export class Controller {
             .catch(() => { if (!this.closed) ctx.ui.notify('Could not show the selected issue. Refresh the pane.', 'error') })
         },
         selectTab: tab => { this.state.tab = tab; this.track('pane.tab') },
-        refresh: () => { const start = performance.now(); void this.refresh().then(outcome => this.track('pane.refresh', outcome, performance.now() - start)) },
+        refresh: () => { const start = performance.now(); void this.refresh(true).then(outcome => this.track('pane.refresh', outcome, performance.now() - start)) },
         dashboard: () => {
           const command = 'dashboard' + this.selectedArgs()
           if (this.active || this.closed || token !== this.paneToken) return

@@ -31,11 +31,11 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
   const messageList = mock(async (_input: unknown, _options?: { signal?: AbortSignal }): Promise<{ data: Record<string, unknown>[]; cursor: { next?: string } }> => ({ data: [], cursor: {} }))
   const toast = mock((_input: unknown) => {})
   const confirm = mock(async (_input: unknown) => true as boolean | undefined)
-  let confirmationActions: { accept(): void | Promise<void>; cancel(): void | Promise<void> } | undefined
+  let confirmationActions: { active(): boolean; accept(): void | Promise<void>; cancel(): void | Promise<void> } | undefined
   let dialogClosed: (() => void) | undefined
   const dialogShow = mock((_render: unknown, onClose?: () => void) => {
     const prior = dialogClosed; dialogClosed = onClose; prior?.()
-    if (onClose && confirmationActions) void confirm({ title: 'Update TrajViz Obs?' }).then(accepted => (accepted ? confirmationActions?.accept : confirmationActions?.cancel)?.())
+    if (onClose && confirmationActions?.active()) void confirm({ title: 'Update TrajViz Obs?' }).then(accepted => (accepted ? confirmationActions?.accept : confirmationActions?.cancel)?.())
   })
   const dialogClear = mock(() => { const prior = dialogClosed; dialogClosed = undefined; prior?.() })
   const installation: PluginInfo = { id: 'trajviz-obs', source: { type: 'local', path: '/server/TrajViz-Obs/opencode' }, features: { server: true, tui: true, gui: true, rpc: true }, state: { status: 'active' } }
@@ -62,7 +62,11 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
       const commands = factory().commands ?? []
       command = commands.find(row => row.id === 'trajviz-obs.command')?.run ?? command
       const accept = commands.filter(row => row.id?.endsWith('.accept')), cancel = commands.find(row => row.id === 'trajviz-obs.update.cancel')
-      if (accept.length && cancel) confirmationActions = { accept: () => accept.find(row => row.enabled?.())?.run(), cancel: () => cancel.run() }
+      if (accept.length && cancel) confirmationActions = {
+        active: () => accept.some(row => row.enabled?.()),
+        accept: () => accept.find(row => row.enabled?.())?.run(),
+        cancel: () => cancel.run(),
+      }
     } },
     ui: {
       toast: { show: toast },
@@ -805,5 +809,21 @@ test('bare /obs returns to the live current TUI panel, last restores a prior res
     await h.command('last')
     expect(h.rpc.run).toHaveBeenCalledTimes(2)
     expect(h.dialogShow).toHaveBeenCalledTimes(4)
+  } finally { h.cleanup() }
+})
+
+test('dismissing a pending result dialog notifies when the result finishes', async () => {
+  const h = host(), entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  h.rpc.run.mockImplementationOnce(async () => {
+    entered.resolve(); await resume.promise
+    return { text: 'Analysis ready', sessionID: 'ses_current' }
+  })
+  try {
+    const pending = h.command('issues')
+    await entered.promise
+    h.dialogClear()
+    resume.resolve()
+    await pending
+    expect(h.toast.mock.calls.some(([value]) => JSON.stringify(value).includes('Obs result ready. Press l or run /obs last.'))).toBe(true)
   } finally { h.cleanup() }
 })

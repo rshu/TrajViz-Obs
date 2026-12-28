@@ -142,7 +142,7 @@ On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to in
 
 **4 · Patterns** and `/obs patterns` highlight repeated behavior and unusual jumps in time, tokens or cost. Each finding shows the evidence, the steps to inspect and what to check next. For raw step rankings, use `/obs view hotspots`.
 
-In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **b/n** for timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
+In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **o/n** for older and newer timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
 
 For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). For **DevEco Code**, see [native commands](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 

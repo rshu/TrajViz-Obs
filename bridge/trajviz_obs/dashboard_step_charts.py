@@ -74,6 +74,7 @@ def mount_step_chart_scope(app: gr.Blocks) -> gr.State:
     slots = inspect.getclosurevars(inspect.unwrap(original_load)).nonlocals["slots"]
     token = slots["token_chart"]
     duration = slots["duration_chart"]
+    token_step_html = slots["token_step_html"]
     state_steps = slots["state_steps"]
     state_run = slots["state_run"]
     state_dark = loader.inputs[1]
@@ -105,19 +106,23 @@ def mount_step_chart_scope(app: gr.Blocks) -> gr.State:
 
     @safe_callback("Chart agent filter")
     def chart_scope(run, steps, dark, revision, selected, request: gr.Request | None = None):
+        from .dashboard_tokens import reset_token_panel
+
         session_hash = getattr(request, "session_hash", None)
         if run is None or not is_latest_run(session_hash, run) or not isinstance(selected, str):
-            return gr.skip(), gr.skip()
+            return gr.skip(), gr.skip(), gr.skip()
         source, _, scope_value = selected.partition(":")
         if source != revision or scope_value not in {value for _, value in _scope_choices(steps)}:
-            return gr.skip(), gr.skip()
+            return gr.skip(), gr.skip(), gr.skip()
         shown = project_dashboard_session(session_from_run(run)).shown
         figures = tuple(step_chart(shown.view(view_id), dark=dark, scope=scope_value) for view_id in _VIEWS)
         _stamp_token_chart(figures[0], revision)
-        return figures if is_latest_run(session_hash, run) else (gr.skip(), gr.skip())
+        if not is_latest_run(session_hash, run):
+            return gr.skip(), gr.skip(), gr.skip()
+        return (*figures, reset_token_panel(steps, revision))
 
     with app:
         # A queued input can contain an option from before the latest load.
-        scope.input(chart_scope, [state_run, state_steps, state_dark, state_revision, scope], [token, duration],
+        scope.input(chart_scope, [state_run, state_steps, state_dark, state_revision, scope], [token, duration, token_step_html],
                     api_name="obs_step_chart_scope", api_visibility="private", trigger_mode="always_last", preprocess=False)
     return state_revision

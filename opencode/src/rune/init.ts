@@ -221,7 +221,7 @@ export = plugin.defineWindow(ctx => {
     v.initialized = true; v.job = job; v.controller = controller; v.error = undefined
     if (!refreshing) layout.OpenPanel('main', { sessionId: s.id })
     job.progress(pane ? 'Analyzing session…' : 'Running /obs ' + sub + '…')
-    const input: RunInput = { sessionID: s.id, args, runID: job.runID }
+    const input: RunInput = { sessionID: s.id, args, runID: job.runID, surface: 'desktop' }
     if (s.providerId && s.modelId) input.model = { providerID: s.providerId, id: s.modelId, ...(s.variant ? { variant: s.variant } : {}) }
     if (refreshing) input.paneSnapshot = true
     const version = snapshotVersion(s, v)

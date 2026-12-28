@@ -460,4 +460,22 @@ describe('Pi diagnostics interactions', () => {
     expect(plain(pane.render(80))).toContain('Window source:')
     expect(state.tab).toBe(0)
   })
+
+  test('refreshing state, Ask AI label, and Updated timestamp stay visible even when scrolled', () => {
+    const { pane, state, calls } = harness({ tab: 2, refreshing: true }, 12)
+    const rendered = plain(pane.render(80))
+    expect(rendered).toContain('⏳ Refreshing session…')
+    expect(rendered).toContain('i Ask AI')
+    expect(rendered).not.toContain('i AI fixes')
+    expect(rendered).toMatch(/↑\/↓ 1–\d+\/\d+ · Updated \d\d:\d\d:\d\d/)
+    // Overlapping r presses are ignored while refreshing.
+    pane.handleInput('r')
+    expect(calls).toEqual([])
+    state.refreshing = false
+    pane.handleInput('r')
+    expect(calls).toEqual(['refresh'])
+    const overview = plain(harness({ tab: 0 }, 24).pane.render(80))
+    expect(overview).toContain('i Ask AI')
+    expect(overview).not.toContain('i AI fixes')
+  })
 })

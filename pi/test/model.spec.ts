@@ -94,6 +94,16 @@ test('missing, placeholder and invalid provider usage never imply zero spend', a
   expect(result.text).not.toContain('$0')
 })
 
+test('live labeling invokes llm-prompt once while imported labeling validates before bundling', async () => {
+  const live = await fixture(1)
+  await runModel(live.backend, live.ctx, 'label --max-steps 1', signal(), () => {})
+  expect(live.calls.filter(args => args[0] === 'llm-prompt')).toHaveLength(1)
+
+  const imported = await fixture(1)
+  await runModel(imported.backend, imported.ctx, `label --session "${imported.transcript}" --max-steps 1`, signal(), () => {})
+  expect(imported.calls.map(args => args[0])).toEqual(['llm-prompt', 'bundle', 'llm-prompt', 'llm-apply'])
+})
+
 test('completed native calls still show measured usage when the bridge cannot apply the result', async () => {
   const f = await fixture()
   f.backend.runtime.run = async <T>(args: readonly string[]) => {

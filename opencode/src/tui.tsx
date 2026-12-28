@@ -254,8 +254,12 @@ export function setup(context: Plugin.Context): () => void {
   const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>
   const Text = (props: { children: string; muted?: boolean; tone?: Tone }) => <TerminalText palette={palette()} muted={props.muted} tone={props.tone}>{props.children}</TerminalText>
 
+  let openResult: string | undefined
   function showResult(runID: string, back?: PageRequest, retry?: () => string): void {
-    context.ui.dialog.show(() => <Result runID={runID} back={back} retry={retry} />)
+    openResult = runID
+    context.ui.dialog.show(() => <Result runID={runID} back={back} retry={retry} />, () => {
+      if (openResult === runID) openResult = undefined
+    })
     context.ui.dialog.set({ size: 'large', centered: true })
   }
 
@@ -593,6 +597,10 @@ export function setup(context: Plugin.Context): () => void {
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
       if (parsed.sub === 'label' && result.path && selected(base) === target && !keepCurrent) await refresh(target)
       if (presentation === 'pane' && result.text && !result.snapshot) notice(result.text)
+      if (presentation === 'dialog' && !retry && openResult !== runID && active() === base
+        && !result.text.startsWith('Cancelled') && !result.text.includes('\nCancelled:')) {
+        notice('Obs result ready. Press l or run /obs last.')
+      }
       if (result.url && context.options.openBrowser === true) void openURL(result.url)
     } catch (error) {
       if (!dispatched && feature) {
@@ -860,7 +868,7 @@ export function setup(context: Plugin.Context): () => void {
     }
     const footer = () => {
       const columns = width()
-      const scrollKeys = [0, 2].includes(state.tab) && nav.current() ? '↑↓ · j/k issues' : '↑↓ j/k scroll'
+      const scrollKeys = state.tab === 2 && nav.current() ? '↑↓ · j/k issues' : '↑↓ j/k scroll'
       const hint = !props.panel.focused ? `${context.keymap.shortcuts('pane.focus.right')[0] || '/obs pane'} to focus`
         : columns < 44 ? 'Focused · Esc prompt · Tab'
         : `Focused · Esc prompt · ${columns >= 54 ? 'Tab/Shift+Tab' : 'Tab'} · ${scrollKeys}`
@@ -888,7 +896,7 @@ export function setup(context: Plugin.Context): () => void {
           e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Preview fix', t: 'Full timeline' }).map(([bind, title]) => ({
           bind, title, enabled: () => state.tab === 6 ? bind === 'e' || bind === 't'
             : state.tab === 3 ? (bind === 'e' && nav.citations().length > 0) || (['left', 'right'].includes(bind) && nav.citations().length > 1)
-            : bind !== 't' && [0, 2].includes(state.tab) && !!nav.current() && (bind !== 'a' || !!nav.current()?.actions.preview),
+            : bind !== 't' && (['left', 'right'].includes(bind) ? state.tab === 2 : [0, 2].includes(state.tab)) && !!nav.current() && (bind !== 'a' || !!nav.current()?.actions.preview),
           run: () => { nav.handle(bind) },
         })),
         { bind: 'down', title: 'Scroll pane down', run: () => scroll?.scrollBy(1) },

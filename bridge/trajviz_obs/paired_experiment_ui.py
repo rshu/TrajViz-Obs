@@ -64,10 +64,10 @@ _STYLE = """
 }
 #obs-paired-experiments .ab-body pre > code { color: inherit; }
 #obs-paired-experiments .ab-diff .ab-add {
-  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  background: color-mix(in srgb, var(--ov-success, #059669) 16%, transparent);
 }
 #obs-paired-experiments .ab-diff .ab-remove {
-  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  background: color-mix(in srgb, var(--ov-bad, #dc2626) 16%, transparent);
 }
 @media (max-width: 600px) {
   #obs-paired-experiments .ab-columns { grid-template-columns: 1fr; gap: .5rem; }
@@ -295,7 +295,8 @@ def _prompt_diff(before: str | None, after: str | None) -> str:
             clipped = True
             break
         length += len(line)
-        kind = "ab-add" if line.startswith("+") else "ab-remove" if line.startswith("-") else ""
+        kind = ("ab-add" if line.startswith("+") and not line.startswith("+++")
+                else "ab-remove" if line.startswith("-") and not line.startswith("---") else "")
         rendered = f'<span class="{kind}">{escape(line)}</span>'
         if not line.endswith("\n"):
             rendered += "\n\\ No newline at end of file\n"
