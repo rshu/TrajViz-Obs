@@ -217,6 +217,7 @@ export function renderPane(snap: Snapshot, tab: number, opts: Options): UiNode[]
       }, [text(line, { color: ink[section.stepTone?.[index] ?? 'info'], weight: 'medium' })])
     })
     if (section.citations?.length) lines.push(row(section.citations.map(step => button(opts, 'Step ' + step, 'step ' + step))))
+    if (section.actions?.length) lines.push(row(section.actions.map(action => button(opts, action.label, action.command))))
     nodes.push(ui.col({ w: 'full', gap: 6 }, [heading(section.title), ...lines]))
   }
   return nodes

@@ -173,6 +173,29 @@ def reset_token_panel(steps, revision: str) -> str:
             f'data-obs-chart-reset="{uuid4().hex}">{panel(steps)}</div>')
 
 
+def _token_step_choices(steps, revision: str) -> list[tuple[str, str]]:
+    """Build keyboard-selectable step options matching steps with token breakdown."""
+    if not isinstance(steps, list) or not steps or not revision:
+        return []
+    candidates = [
+        (i, step) for i, step in enumerate(steps)
+        if isinstance(step, dict) and (dashboard_field_observed(step, "tokens.total") or step.get("role") == "assistant")
+    ]
+    if not candidates:
+        candidates = [(i, step) for i, step in enumerate(steps) if isinstance(step, dict)]
+    choices: list[tuple[str, str]] = []
+    for index, step in candidates:
+        role = str(step.get("role") or "step")
+        tokens = step.get("tokens") if isinstance(step.get("tokens"), dict) else {}
+        total = tokens.get("total")
+        if dashboard_field_observed(step, "tokens.total") and isinstance(total, (int, float)):
+            label = f"Step {index} · {role} · {int(total):,} tok"
+        else:
+            label = f"Step {index} · {role}"
+        choices.append((label, f"{revision}:{index}"))
+    return choices
+
+
 def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
     """Render the clicked bar's explanation from dashboard state on demand."""
     from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
@@ -219,12 +242,40 @@ def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
         response = json.dumps({"revision": revision, "index": index, "token": token, "html": markup})
         return f'<span data-obs-token-response="{escape(response, quote=True)}"></span>'
 
+    @safe_callback("Token step picker")
+    def pick_token_step(steps, run, revision, selected, request: gr.Request | None = None):
+        session = getattr(request, "session_hash", None)
+        if not steps or run is None or not is_latest_run(session, run) or not isinstance(selected, str):
+            return gr.skip()
+        source, _, raw_index = selected.partition(":")
+        if not revision or source != revision or not raw_index.isdigit():
+            return gr.skip()
+        index = int(raw_index)
+        if not 0 <= index < len(steps):
+            return gr.skip()
+        previous, users = contexts(steps)[index]
+        detail = render(steps[index], index, previous, users)
+        if not is_latest_run(session, run):
+            return gr.skip()
+        return (f'<div data-obs-chart-revision="{escape(revision, quote=True)}">'
+                f"<div class='tv-token-step-detail' data-step='{index}'>{detail}</div>{method}</div>")
+
+    section = target.parent
+    with app, section, gr.Row(visible=False, elem_classes=["obs-token-picker-row"]) as picker_row:
+        picker = gr.Dropdown(label="Inspect step tokens", choices=[], value=None, interactive=True,
+                             elem_id="obs-token-step-picker")
+    section.children.remove(picker_row)
+    section.children.insert(section.children.index(target) + 1, picker_row)
+
     with app:
         step = gr.Textbox(elem_id="obs-token-step-input", elem_classes=["obs-token-control"])
         button = gr.Button("Show token explanation", elem_id="obs-select-token-step", elem_classes=["obs-token-control"])
         delivery = gr.HTML(elem_id="obs-token-step-delivery", elem_classes=["obs-token-control"])
         button.click(select_token_step, [slots["state_steps"], slots["state_run"], chart_revision, step], delivery,
                      api_name="obs_token_step_detail", api_visibility="private", trigger_mode="always_last", show_progress="hidden")
+        picker.input(pick_token_step, [slots["state_steps"], slots["state_run"], chart_revision, picker], [target],
+                     api_name="obs_token_step_picker", api_visibility="private", trigger_mode="always_last",
+                     show_progress="hidden", preprocess=False)
         app.load(fn=None, js=_TOKEN_DETAIL_JS)
 
     @wraps(original_load)
@@ -233,7 +284,10 @@ def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
         revision = outputs[chart_revision]
         outputs[target] = f'<div data-obs-chart-revision="{revision}">{outputs[target]}</div>'
         outputs[delivery] = ""
+        choices = _token_step_choices(outputs[slots["state_steps"]], revision)
+        outputs[picker] = gr.update(choices=choices, value=None)
+        outputs[picker_row] = gr.update(visible=bool(choices))
         return outputs
 
     loader.fn = load_with_token_panel
-    loader.outputs = [*loader.outputs, delivery]
+    loader.outputs = [*loader.outputs, delivery, picker, picker_row]

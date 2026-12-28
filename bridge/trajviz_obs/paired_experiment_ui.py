@@ -364,8 +364,9 @@ def mount_paired_experiments(app, study: dict | None = None) -> None:
     first = pairs[0] if pairs else None
     initial_revision = uuid4().hex
     initial_choices = [_pair_choice(pair, initial_revision) for pair in pairs]
-    with app, tab, gr.Column(elem_id="obs-paired-experiments") as panel:
-        gr.HTML(_STYLE + "<h3>" + p("Paired A/B experiments", "配对 A/B 实验") + "</h3>")
+    with app, tab, gr.Accordion("Paired A/B experiments", open=bool(study), elem_id="obs-paired-experiments",
+                                elem_classes=["per-message-acc"]) as panel:
+        gr.HTML(_STYLE)
         state = gr.State(study)
         revision = gr.State(initial_revision)
         with gr.Row():

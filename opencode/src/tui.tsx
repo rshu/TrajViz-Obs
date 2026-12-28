@@ -13,7 +13,7 @@ import { usageFeature } from './usage-features.js'
 import { CANCELLED, statusIcon, statusLineLabel } from './shared/display.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
@@ -818,13 +818,25 @@ export function setup(context: Plugin.Context): () => void {
         <Match when={props.snapshot && props.section.title==='Agents'}>
           <For each={props.snapshot?.agents??[]} fallback={<Text>No agent activity recorded.</Text>}>{agent=><box flexDirection="column" flexShrink={0}>
             <Text tone="agent">{`${agent.label}${agent.type?` (${agent.type})`:''}`}</Text>
-            <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}><Text tone="info">{`Spawned at step #${agent.spawned_by_step}`}</Text></Show>
+            <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}>
+              <text fg={palette().tone('info')} onMouseDown={() => props.nav.run('step ' + agent.spawned_by_step)}>{`[Spawned at step #${agent.spawned_by_step}]`}</text>
+            </Show>
             <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
             <Text tone={agentFailureTone(agent)}>{[statusIcon(agentFailureTone(agent)), failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)].filter(Boolean).join(' ')}</Text>
             <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
           </box>}</For>
         </Match>
       </Switch>
+      <Show when={props.section.actions?.length}>
+        <box flexDirection="row" columnGap={1} flexWrap="wrap" flexShrink={0}>
+          <For each={props.section.actions}>{action => {
+            const key = action.command === 'view data_quality' ? 'q' : action.command === 'view hotspots' ? 'h' : ''
+            return <text fg={palette().tone('info')} onMouseDown={() => props.nav.run(action.command)}>
+              {`[${key ? key + ' ' : ''}${action.label}]`}
+            </text>
+          }}</For>
+        </box>
+      </Show>
     </box>
   }
 
@@ -938,6 +950,19 @@ export function setup(context: Plugin.Context): () => void {
         { bind: 'home', title: 'Start of pane', run: () => scroll?.scrollTo(0) },
         { bind: 'end', title: 'End of pane', run: () => scroll?.scrollTo(scroll.scrollHeight) },
         { bind: 's', title: 'Toggle full session title', enabled: longTitle, run: toggleTitle },
+        { bind: 'q', title: 'Inspect data quality', enabled: () => {
+          const snap = known()
+          if (!snap) return false
+          return state.tab === 0 ? Boolean(qualitySummary(snap)) : state.tab === 3
+        }, run: () => nav.run('view data_quality') },
+        { bind: 'h', title: 'Inspect step hotspots', enabled: () => state.tab === 3 && known()?.availability?.hotspots?.status !== 'unavailable',
+          run: () => nav.run('view hotspots') },
+        { bind: 'g', title: 'Inspect spawned step', enabled: () => state.tab === 4 && (known()?.agents.some(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0) ?? false),
+          run: () => {
+            const step = known()?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)?.spawned_by_step
+            if (step !== undefined) nav.run('step ' + step)
+          } },
+        { bind: 'v', title: 'Inspect agent swimlane', enabled: () => state.tab === 4 && !!known(), run: () => nav.run('view agent_swimlane') },
         { bind: 'r', title: 'Refresh', run: manualRefresh },
         { bind: 'l', title: 'Reopen last result', run: () => command('last') },
         { bind: 'c', title: 'Cancel loading', enabled: () => !!pending(), run: () => cancel(props.panel.sessionID) },
@@ -967,7 +992,7 @@ export function setup(context: Plugin.Context): () => void {
         <Show when={longTitle() && expandedTitle()}><Text>{sessionTitle()}</Text></Show>
         <Show when={saved()}><Action label="0 Back to live session" run={() => { void command() }} /></Show>
         <Show when={state.errors[id()] && !pending()}><Text tone="danger">{`× ${state.errors[id()]} Press r to retry.`}</Text></Show>
-        <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()}/></Show>
+        <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/></Show>
         <For each={snapshot() ? sections(snapshot(), state.tab, width(), 'terminal', nav.errorsOnly()) : []}>{section =>
           <DiagnosticSection section={section} snapshot={known()} width={width()} compact={compact()} nav={nav} />
         }</For>

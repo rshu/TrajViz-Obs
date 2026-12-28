@@ -257,7 +257,18 @@ export = plugin.defineWindow(ctx => {
           ...(item.error ? { description: 'Command failed' } : page ? { description: page.label } : {}),
         }),
         ui.col({ key: 'result-' + sub + '-' + item.args, w: 'full', scrollY: true, shrink: true, gap: 8 }, [
-          ...resultBody(sub, text, { error: item.error }),
+          ...resultBody(sub, text, {
+            error: item.error,
+            data: item.data,
+            args: item.args,
+            currentSessionID: showingOrigin?.id,
+            onSelectSession: cmd => {
+              const active = routed()
+              if (!active || !showingOrigin || keyFor(active) !== keyFor(showingOrigin) || state(active).job) return
+              dialog.Close()
+              start(cmd)
+            },
+          }),
           ...(item.text.length > 64000 ? [note('Display clipped. Copy result for the complete text.')] : []),
         ]),
         ...(showingLoading ? [row([ui.loader({ size: 14 }), note('Loading page…', 'text-interactive')])] : []),

@@ -256,11 +256,19 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
   const fillColor = fill != null && fill > 80 ? 'warning' : contextHealth && statusColor(contextHealth.status)
   const success = tools.success_rate == null || tools.unknown ? '' : `${signal(toolColor)}${fmtPct(tools.success_rate)}`
   const failed = tools.failed ? `${fmtInt(tools.failed)} failed` : ''
+  const shortFailed = tools.failed ? `${fmtInt(tools.failed)} fail` : ''
   const window = capacity ? ' / ' + fmtCompact(capacity) : ''
   const compactions = counts.compactions ? ` · ${fmtInt(counts.compactions)} comp` : ''
   const details: Record<string, string[]> = {
     Steps: [' · ' + quantity(counts.prompts, 'prompt'), ` (${fmtCompact(counts.prompts)}p)`],
-    Tools: [success && failed ? ` · ${success}, ${failed}` : '', success && failed ? ` ${success}, ${failed}` : '', failed ? ' · ' + failed : success ? ' · ' + success : ''],
+    Tools: [
+      success && failed ? ` · ${success}, ${failed}` : '',
+      success && failed ? ` ${success}, ${failed}` : '',
+      success && shortFailed ? ` ${success}, ${shortFailed}` : '',
+      tools.success_rate != null && !tools.unknown && shortFailed ? ` ${fmtPct(tools.success_rate)}, ${shortFailed}` : '',
+      failed ? ' · ' + failed : success ? ' · ' + success : '',
+      success ? ' ' + success : '',
+    ],
     Context: [window + compactions, window],
     Elapsed: timing.p95_step_s == null ? [] : [' · p95 ' + fmtSecs(timing.p95_step_s)],
     'Cache read': width < 72 ? [' read'] : [],

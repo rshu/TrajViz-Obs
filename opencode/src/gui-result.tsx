@@ -2,7 +2,7 @@ import { For, type JSX } from 'solid-js'
 import { resultFragments } from './presentation.js'
 import { parseArgs } from './shared/args.js'
 import { tableBlocks } from './shared/terminal-tables.js'
-import { safeText } from './tui-model.js'
+import { safeText, sessionPickerItems } from './tui-model.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 export const resultStyles = `
@@ -25,6 +25,10 @@ export const resultStyles = `
 .obs-ui .obs-result-table :is(th,td){min-width:7ch;max-width:42ch;padding:6px 10px;text-align:start;vertical-align:top;white-space:pre-wrap}
 .obs-ui .obs-result-table th{font-weight:600;color:var(--text-strong);background:color-mix(in srgb,currentColor 8%,transparent)}
 .obs-ui .obs-result-table tbody tr:nth-child(even){background:color-mix(in srgb,currentColor 4%,transparent)}
+.obs-ui .obs-session-list{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.obs-ui button.obs-session-pick{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:8px 10px;text-align:start;border-radius:7px}
+.obs-ui .obs-session-pick-title{font-weight:600;color:var(--text-strong)}
+.obs-ui .obs-session-pick-meta{font-size:12px;opacity:.78}
 `
 
 // Only create known elements with text children. Model HTML, links and images
@@ -72,11 +76,35 @@ function prose(text: string): JSX.Element {
 const tables = new Set(['view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'compare', 'scorecard', 'labels'])
 const replies = new Set(['analyze', 'fixes', 'brief'])
 
-export function DesktopResult(props: { text: string; args: string; snapshot?: Snapshot | EmptySnapshot; data?: unknown }) {
+export function DesktopResult(props: {
+  text: string
+  args: string
+  snapshot?: Snapshot | EmptySnapshot
+  data?: unknown
+  currentSessionID?: string
+  onOpenSession?(args: string): void
+}) {
   const content = () => {
     const { sub } = parseArgs(props.args)
     const model = replies.has(sub)
     const text = safeText(props.text || 'Loading…')
+    if (sub === 'sessions' && props.onOpenSession) {
+      const picks = sessionPickerItems(props.data, props.args, props.currentSessionID)
+      if (picks.length) {
+        const open = props.onOpenSession
+        return <div class="obs-session-list" role="list" aria-label="Sessions">
+          <p class="obs-small obs-muted">Select a session to open in the live pane:</p>
+          <For each={picks}>{item =>
+            <button type="button" class="obs-button obs-session-pick" onClick={() => open(item.command)}>
+              <span class={`obs-session-pick-title${item.current ? ' obs-tone-info' : ''}`}>
+                {item.current ? '● ' : ''}{item.title}{item.current ? ' · current' : ''}
+              </span>
+              {item.meta ? <span class="obs-session-pick-meta">{item.meta}</span> : null}
+            </button>
+          }</For>
+        </div>
+      }
+    }
     const blocks = model || tables.has(sub) ? tableBlocks(text) : []
     // Bound DOM work even for pathological replies containing thousands of
     // empty cells. Fall back to the complete literal result, never drop rows.

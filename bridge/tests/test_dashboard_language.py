@@ -126,3 +126,25 @@ document.title = 'passed';
         capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
     )
     assert "<title>passed</title>" in result.stdout
+
+
+def test_localize_report_injects_sticky_bilingual_toc_for_multi_section_reports():
+    single = localize_report(
+        "<!doctype html><html lang='en'><body><article class='tv-report'>"
+        "<header><h1>Run</h1></header>"
+        "<section class='tv-section' id='summary'><h2>Summary</h2></section>"
+        "</article></body></html>"
+    )
+    assert "obs-report-toc" not in single.split("</style>", 1)[1]
+    multi = localize_report(
+        "<!doctype html><html lang='en'><body><article class='tv-report'>"
+        "<header><h1>Run</h1></header>"
+        "<section class='tv-section' id='summary'><h2>Summary</h2></section>"
+        "<section class='tv-section' id='patterns'><h2>Patterns</h2></section>"
+        "</article></body></html>"
+    )
+    body = multi.split("</style>", 1)[1]
+    assert "<nav class='obs-report-toc'" in body
+    assert "<a href='#summary' data-tv-i18n='Summary'>Summary</a>" in body
+    assert "<a href='#patterns' data-tv-i18n='Patterns'>Patterns</a>" in body
+    assert "@media print {.obs-report-toc {display:none !important;}}" in multi

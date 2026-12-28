@@ -181,3 +181,18 @@ test('session limits accept decimal integers from 1 to 500 only', async () => {
     await expect(runCommand(backend, '', input)).rejects.toThrow('Usage: sessions')
   }
 })
+
+test('invalid flags throw a concise error naming the bad flag without dumping HELP', async () => {
+  const { backend, calls } = fixture()
+  try {
+    await runCommand(backend, 'ses_current', 'dashboard --bogus')
+    throw new Error('Expected rejection')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    expect(message).toContain('--bogus')
+    expect(message).toContain('--port')
+    expect(message).toContain('Run help for usage.')
+    expect(message).not.toContain('Agent tool commands')
+  }
+  expect(calls).toEqual([])
+})

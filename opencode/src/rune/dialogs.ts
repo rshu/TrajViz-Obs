@@ -1,6 +1,6 @@
 import ui from '@opencode/ui'
 import { tableBlocks, displayWidth } from '../shared/terminal-tables.js'
-import { safeText } from '../tui-model.js'
+import { safeText, sessionPickerItems } from '../tui-model.js'
 
 const plain = (text: string, color?: ui.Color) =>
   ui.text(text, { size: 13, mono: true, wrap: true, selectable: true, w: 'full', ...(color ? { color } : {}) })
@@ -21,9 +21,36 @@ export function diffNodes(text: string): UiNode[] {
   })
 }
 
+export type ResultBodyOptions = {
+  error?: boolean
+  data?: unknown
+  args?: string
+  currentSessionID?: string
+  onSelectSession?(command: string): void
+}
+
 /** Native tables have single-line cells. Use wrapping rows for long commands and evidence. */
-export function resultBody(sub: string, text: string, opts: { error?: boolean } = {}): UiNode[] {
+export function resultBody(sub: string, text: string, opts: ResultBodyOptions = {}): UiNode[] {
   if (opts.error) return [ui.text(text, { size: 13, color: 'status-danger-strong', wrap: true, selectable: true, w: 'full' })]
+  if (sub === 'sessions' && opts.onSelectSession) {
+    const picks = sessionPickerItems(opts.data, opts.args ?? '', opts.currentSessionID)
+    if (picks.length) {
+      const onSelect = opts.onSelectSession
+      return [
+        ui.text('Select a session to open in the live pane:', { size: 12, color: 'text-weak', w: 'full' }),
+        ...picks.map(item => ui.col({
+          w: 'full', gap: 2, pad: 9, radius: 7, fill: 'surface-1', hover: 'surface-hover', focusable: true,
+          help: item.current ? 'Return to live current session' : `Open ${item.title} in pane`,
+          onPress: () => onSelect(item.command),
+        }, [
+          ui.text((item.current ? '● ' : '') + item.title + (item.current ? ' · current' : ''), {
+            size: 13, weight: 'semibold', color: item.current ? 'text-interactive' : 'text-strong', wrap: true, w: 'full',
+          }),
+          ...(item.meta ? [ui.text(item.meta, { size: 12, color: 'text-weak', wrap: true, w: 'full' })] : []),
+        ])),
+      ]
+    }
+  }
   if (sub === 'analyze' || sub === 'fixes' || sub === 'brief') return [ui.markdown({ source: text, selectable: true })]
   if (sub === 'auto_fix' && hasDiff(text)) return diffNodes(text)
   if (!/^\s*\|\s*:?-{3,}/m.test(text)) return [plain(text)]

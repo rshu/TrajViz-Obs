@@ -128,8 +128,10 @@ export class Controller {
     clearTimeout(this.noticeTimer)
     this.state.notice = { message, tone: tone === 'info' ? 'accent' : tone }
     this.paneRender?.()
-    this.noticeTimer = setTimeout(() => { this.state.notice = undefined; this.paneRender?.() }, 2600)
-    this.noticeTimer.unref()
+    if (tone !== 'error') {
+      this.noticeTimer = setTimeout(() => { this.state.notice = undefined; this.paneRender?.() }, 2600)
+      this.noticeTimer.unref()
+    }
   }
   private draw(): void {
     if (this.closed || this.ctx.mode !== 'tui') return
@@ -170,7 +172,7 @@ export class Controller {
         if (!controller.signal.aborted) { this.state.setup = text; this.draw() }
       }, () => this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID))
       if (this.closed || controller.signal.aborted) return 'cancelled'
-      this.state.snapshot = snapshot; this.state.error = undefined; this.state.refreshing = false; this.draw()
+      this.state.snapshot = snapshot; this.state.error = undefined; this.state.commandError = undefined; this.state.refreshing = false; this.draw()
       if (manual) this.notify(this.ctx, '✓ Session refreshed.')
       return 'success'
     } catch (error) {
@@ -225,7 +227,7 @@ export class Controller {
     const session = ctx.sessionManager.getSessionId()
     this.cancelRefresh()
     const active = new AbortController(); this.active = active
-    this.state.busy = true; this.state.setup = undefined; this.state.error = undefined; this.draw()
+    this.state.busy = true; this.state.setup = undefined; this.state.error = undefined; this.state.commandError = undefined; this.draw()
     const progress = (text: string) => {
       this.progressText = text
       if (ctx.mode === 'rpc' && ctx.hasUI) ctx.ui.notify(text, 'info')
@@ -281,7 +283,8 @@ export class Controller {
     } catch (error) {
       const outcome = active.signal.aborted ? 'cancelled' : 'error'
       const text = active.signal.aborted ? 'Obs command cancelled.' : error instanceof Error ? error.message : String(error)
-      this.state.error = outcome === 'error' ? text : undefined
+      if (parsed.sub === 'pane' || parsed.sub === 'overview') this.state.error = outcome === 'error' ? text : undefined
+      else this.state.commandError = outcome === 'error' ? text : undefined
       if (feature) this.track(feature, outcome, performance.now() - started)
       return { text, outcome }
     } finally {
@@ -460,6 +463,13 @@ export class Controller {
         step: step => {
           void this.inspect(ctx, 'evidence', 0, step)
             .catch(() => { if (!this.closed) ctx.ui.notify('Could not open this step.', 'error') })
+        },
+        view: id => {
+          if (this.closed || this.active || token !== this.paneToken || !/^[a-z0-9_]+$/i.test(id)) return
+          const pending = this.execute(`view ${id}${this.selectedArgs()}`, ctx, true)
+          this.openProgress(ctx)
+          void pending.then(result => this.present(result, ctx, true))
+            .catch(() => { if (!this.closed) ctx.ui.notify('Could not open this view.', 'error') })
         },
         inspect: (action, issue, step) => {
           const snap = this.state.snapshot

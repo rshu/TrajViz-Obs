@@ -109,7 +109,8 @@ function describe(p: Patterns): Section[] {
   ]
 }
 
-export type PatternSection = { title: string; lines: string[]; citations?: number[] }
+export type PatternAction = { label: string; command: string }
+export type PatternSection = { title: string; lines: string[]; citations?: number[]; actions?: PatternAction[] }
 
 function patternCoverage(snap: Snapshot): (string | undefined)[] {
   const availability = snap.availability ?? {}
@@ -142,17 +143,25 @@ export function patternSections(snap: Snapshot): PatternSection[] {
   if (!sections.length && !unavailable) lines.push(limited
     ? 'No recurring problems or unusual spikes in the recorded data.'
     : 'No recurring problems or unusual spikes found.')
-  if (limited) lines.push('Missing evidence · /obs view data_quality')
+  const actions: PatternAction[] = []
+  if (limited) {
+    lines.push('Missing evidence · /obs view data_quality')
+    actions.push({ label: 'Data quality', command: 'view data_quality' })
+  }
   // Native step prices are only in the snapshot, outside the engine's hotspots view.
   const prices = snap.patterns.hotspots
   if (!Array.isArray(prices)) {
     const costs = costRanking(prices.costliest?.filter(r => (number(r.usd) ?? -1) >= 0))
     if (costs) lines.push(costs)
   }
-  if (snap.availability?.hotspots?.status !== 'unavailable') lines.push('Step rankings · /obs view hotspots')
+  if (snap.availability?.hotspots?.status !== 'unavailable') {
+    lines.push('Step rankings · /obs view hotspots')
+    actions.push({ label: 'Hotspots', command: 'view hotspots' })
+  }
   if (lines.length) sections.push({
     title: unavailable ? 'Patterns unavailable' : limited ? 'Partial data' : sections.length ? 'Explore' : 'Patterns',
     lines,
+    ...(actions.length ? { actions } : {}),
   })
   return sections
 }
@@ -164,10 +173,11 @@ function legacySections(snap: Snapshot): PatternSection[] {
   const missing = all.filter(s => snap.availability?.[s.key]?.status === 'unavailable')
   if (!visible.length) return [{ title: 'Patterns', lines: [missing.length
     ? 'Patterns unavailable: required evidence was not recorded. /obs view data_quality'
-    : 'No patterns found.'] }]
-  const sections = visible.map(({ title, lines }) => ({ title, lines }))
+    : 'No patterns found.'], ...(missing.length ? { actions: [{ label: 'Data quality', command: 'view data_quality' }] } : {}) }]
+  const sections: PatternSection[] = visible.map(({ title, lines }) => ({ title, lines }))
   if (missing.length) sections.push({
     title: 'Unavailable', lines: [missing.map(s => s.title).join(', '), '/obs view data_quality'],
+    actions: [{ label: 'Data quality', command: 'view data_quality' }],
   })
   return sections
 }

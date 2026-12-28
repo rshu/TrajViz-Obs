@@ -196,3 +196,22 @@ def test_untrusted_long_names_and_paths_cannot_expand_metadata_without_bound():
     assert oversized not in rendered
     assert 'Compact labels and metadata can be shortened' in rendered
     assert selected['component_inventory'][0]['json_pointer'] == '/' + oversized
+
+
+def test_forensic_metadata_is_collapsed_and_clipped_components_can_be_loaded_lazily(monkeypatch):
+    import trajviz_obs.deveco_prompt_inspector as inspector
+    from trajviz_obs.deveco_prompt_inspector import resolve_component_content
+
+    monkeypatch.setattr(inspector, 'MAX_VALUE_CHARACTERS', 40)
+    selected = inspected({'instructions': 'OLD_FULL_' * 20}, {'instructions': 'NEW_FULL_' * 20})
+    inventory = render_inventory(selected)
+    assert '<details class="dpi-forensic"><summary>' in inventory
+    assert 'class="dpi-load-component"' in inventory and 'data-obs-dpi-load="' in inventory
+    changes = render_changes(selected)
+    assert '<details class="dpi-forensic"><summary>' in changes
+    assert 'delta_before' in changes
+    inv_text, inv_capped = resolve_component_content(selected, {'kind': 'inventory', 'pointer': '/instructions'})
+    assert inv_text == 'NEW_FULL_' * 20 and inv_capped is False
+    before_text, before_capped = resolve_component_content(selected, {'kind': 'delta_before', 'row': 0})
+    assert before_text == 'OLD_FULL_' * 20 and before_capped is False
+    assert resolve_component_content(selected, {'kind': 'inventory', 'pointer': '/missing'}) is None

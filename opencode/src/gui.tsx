@@ -347,7 +347,14 @@ export function setup(ctx: GuiContext): () => void {
       <Show when={job()?.pending}><div class="obs-tone-info obs-small" role="status">⏳ Working…{elapsed()}</div></Show>
       <div class="obs-scroll" ref={scroll} tabIndex={0} aria-label="Command result. Press c to copy, b or n to change page.">
         <Show when={overview()} fallback={
-          <DesktopResult text={text() || 'Loading…'} args={job()?.args ?? ''} data={job()?.data} snapshot={job()?.snapshot} />
+          <DesktopResult text={text() || 'Loading…'} args={job()?.args ?? ''} data={job()?.data} snapshot={job()?.snapshot}
+            currentSessionID={job()?.origin.id}
+            onOpenSession={cmd => {
+              const current = job(), session = active()
+              if (!current || !session || current.origin.key !== session.key || current.pending || controller.view(origin(session)).running) return
+              props.close()
+              void command(cmd, session)
+            }} />
         }>{snapshot => <>
           <Show when={issues()}><button type="button" class="obs-button obs-section" onClick={toggleIssues}>← Back to overview</button></Show>
           <DesktopDiagnostics snapshot={snapshot()} tab={issues() ? 2 : 0} openIssues={toggleIssues} />

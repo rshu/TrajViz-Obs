@@ -10,6 +10,7 @@ import functools
 import inspect
 import json
 import re
+from typing import get_type_hints
 
 from .compat import attribution_defaults, attribution_identity_message, attribution_message
 
@@ -135,13 +136,39 @@ def adapt_attribution_workspace(app) -> None:
 
     workspaces = [component for component in app.blocks.values()
                   if isinstance(component, gr.Tab) and component.label in {"AWE", "Attribution workspace"}]
+    notes = []
     for component in workspaces:
         component.label = "Attribution workspace"
-        if not any("obs-attribution-worker-note" in (child.elem_classes or []) for child in component.children):
+        existing = next((child for child in component.children
+                         if "obs-attribution-worker-note" in (child.elem_classes or [])), None)
+        if existing is None:
             with app:
-                note = gr.Markdown(_WORKER_NOTE, elem_classes=["obs-attribution-worker-note"])
+                note = gr.Markdown(_WORKER_NOTE, elem_classes=["obs-attribution-worker-note"], visible=False)
             app.children.remove(note)
             component.children.insert(1, note)
+            notes.append(note)
+        else:
+            notes.append(existing)
+    if notes:
+        loader = next((entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load"), None)
+        if loader is not None and not getattr(loader.fn, "_obs_attribution_worker_note", False):
+            original_load = loader.fn
+            slots = inspect.getclosurevars(inspect.unwrap(original_load)).nonlocals.get("slots")
+            if isinstance(slots, dict) and "state_run" in slots:
+                @functools.wraps(original_load)
+                def load_with_worker_note(*args, **kwargs):
+                    outputs = original_load(*args, **kwargs)
+                    if isinstance(outputs, dict):
+                        run = outputs.get(slots["state_run"])
+                        is_opencode = bool(run is not None and getattr(run, "format", None) == "opencode")
+                        for note in notes:
+                            outputs[note] = gr.update(visible=is_opencode)
+                    return outputs
+
+                load_with_worker_note.__annotations__ = get_type_hints(inspect.unwrap(original_load))
+                load_with_worker_note._obs_attribution_worker_note = True
+                loader.fn = load_with_worker_note
+                loader.outputs = [*loader.outputs, *(n for n in notes if n not in loader.outputs)]
     for entry in app.fns.values():
         original = entry.fn
         if (getattr(original, "__module__", "") == "agent_trajviz.i18n.ui"

@@ -13,7 +13,11 @@ import { issueColor, issueTitle, type Els } from './widgets'
 import { confirmKeys, fixPreview } from './confirmation'
 
 type Approval = { action: 'Ask AI' | 'Apply fix'; args: string; generation: number }
-type Detail = ({ kind: 'step'; step: number; patternSteps?: number[] } | { kind: 'ai' | 'fix'; step?: never; patternSteps?: never }) & {
+type Detail = (
+  | { kind: 'step'; step: number; patternSteps?: number[]; returnTab?: number }
+  | { kind: 'view'; viewId: string; title: string; returnTab: number; step?: never; patternSteps?: never }
+  | { kind: 'ai' | 'fix'; step?: never; patternSteps?: never; returnTab?: never }
+) & {
   text?: string; approval?: Approval; instruction?: string; pending?: string
 }
 type Selection = { session: string; source: string; issue: number; detail?: Detail; page?: number; errorsOnly?: boolean }
@@ -27,7 +31,8 @@ export function clearInspection(inspection: Inspection): void {
 /** Only the visible detail may claim keys from its parent pane. */
 export function inspectionMode(snap: Snapshot, inspection: Inspection, tab: number): Inspection['mode'] {
   const detail = currentSelection({ snap, inspection })?.detail
-  if (tab === 3 && detail?.kind !== 'step') {
+  if (detail?.kind === 'view' && detail.returnTab === tab) return 'detail'
+  if (tab === 3 && detail?.kind !== 'step' && detail?.kind !== 'view') {
     if (detail) return detail.approval ? 'review' : 'detail'
     if (snap.issues.length > 1) return 'issues'
   }
@@ -52,6 +57,7 @@ export async function backInspection($: EngineInterface, inspection: Inspection)
   inspection.current = { ...entry, detail: undefined }
   if (detail.step !== undefined) {
     if (issue >= 0) await writePaneTab($, 3)
+    else if (detail.returnTab !== undefined) await writePaneTab($, detail.returnTab)
     else if (detail.patternSteps) await writePaneTab($, 4)
   }
   $.ui.invalidate('ui.render')
@@ -127,6 +133,9 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
   if (detail.step !== undefined) {
     if (!Number.isSafeInteger(detail.step) || detail.step < 0) return
     args = `step ${detail.step}${target}`
+  } else if (detail.kind === 'view') {
+    if (!/^[a-z0-9_]+$/i.test(detail.viewId)) return
+    args = `view ${detail.viewId}${target}`
   } else if (detail.kind === 'ai') {
     if (!issue) return
     const title = clip(displayText(issue.title).replace(/\s+/g, ' '), 240)
@@ -143,14 +152,30 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
   }
   inspection.current = entry
   if (detail.step !== undefined) await writePaneTab($, 7)
-  else if (detail.kind === 'fix') await writePaneTab($, 3)
+  else if (detail.kind === 'fix' || detail.kind === 'ai') await writePaneTab($, 3)
   $.ui.invalidate('ui.render')
   revealTop($)
   if (args) void runDetail($, props, entry, args, generation)
 }
 
-export function showStep($: EngineInterface, props: Props, step: number, issue = -1, patternSteps?: number[]): Promise<void> {
-  return inspect($, props, issue, { kind: 'step', step, patternSteps })
+export function showStep($: EngineInterface, props: Props, step: number, issue = -1, patternSteps?: number[], returnTab?: number): Promise<void> {
+  return inspect($, props, issue, { kind: 'step', step, patternSteps, returnTab })
+}
+
+export function askIssue($: EngineInterface, props: Props, index: number): Promise<void> {
+  return inspect($, props, index, { kind: 'ai' })
+}
+
+export function showView($: EngineInterface, props: Props, viewId: string, title: string, returnTab: number): Promise<void> {
+  return inspect($, props, -1, { kind: 'view', viewId, title, returnTab })
+}
+
+export function activeViewDetail($: EngineInterface, props: Props, tab: number): RenderElement | null {
+  const selected = currentSelection(props)
+  if (selected?.detail?.kind === 'view' && selected.detail.returnTab === tab) {
+    return detailBody($, props, selected.issue, selected.detail)
+  }
+  return null
 }
 
 export function issueLink($: EngineInterface, props: Props, index: number): RenderElement {
@@ -213,7 +238,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const copy = detail.instruction ?? detail.text
   return <Box flexDirection="column">
     <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-      <Button key="back" label={issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd() : detail.patternSteps ? 'Patterns' : 'Recent'} hotkey="b" plain onPress={back} />
+      <Button key="back" label={issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd() : detail.kind === 'view' ? 'Back' : detail.returnTab === 5 ? 'Agents' : detail.patternSteps ? 'Patterns' : 'Recent'} hotkey="b" plain onPress={back} />
       {copy ? <Button key={detail.instruction ? 'copy-instruction' : 'copy-result'} label={detail.instruction ? 'Copy instruction' : 'Copy result'} hotkey="c" plain onPress={async press => {
         if (!props.pinned && props.snap.transcript.session_id !== await $.session.id()) return
         if (currentSelection(props)?.detail !== detail) return
@@ -227,7 +252,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
     {stale ? <Text color="warning" wrap="wrap">Session updated while reading · press b or Esc to return</Text> : null}
     {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
       detail.text ? <Text wrap="wrap">{detail.text}</Text> :
-      <Text color="permission" wrap="wrap">⏳ {detail.pending ?? (detail.kind === 'step' ? `Loading step ${step}…` : detail.kind === 'ai' ? 'Asking AI…' : 'Preparing preview…')}</Text>}
+      <Text color="permission" wrap="wrap">⏳ {detail.pending ?? (detail.kind === 'step' ? `Loading step ${step}…` : detail.kind === 'view' ? `Loading ${detail.title}…` : detail.kind === 'ai' ? 'Asking AI…' : 'Preparing preview…')}</Text>}
   </Box>
 }
 

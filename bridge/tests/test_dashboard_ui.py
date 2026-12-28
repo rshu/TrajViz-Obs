@@ -778,3 +778,244 @@ assert.equal(container.querySelector('.obs-analyze-confirm'), null);
 assert.equal(btn.dataset.obsAnalyzeConfirmed, undefined);
 """
     subprocess.run([node, "-e", harness, json.dumps(_ANALYZE_CONFIRM_JS)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_all_seven_overview_chart_guides_are_keyboard_accessible_buttons():
+    app = decorate_dashboard(dashboard.insight_app(), "insight")
+    tabs = next(child for child in app.children if isinstance(child, gr.Tabs))
+    overview = next(child for child in tabs.children if child.label == "Overview")
+    layout = next(child for child in overview.children if "overview-content-layout" in child.elem_classes)
+    content = next(child for child in layout.children if "overview-section-content" in child.elem_classes)
+    guides = [
+        child
+        for section in content.children
+        for child in getattr(section, "children", [])
+        if isinstance(child, gr.HTML) and "section-guide-tip" in str(child.value)
+    ]
+    assert len(guides) == 7
+    for guide in guides:
+        assert "<button type='button' class='section-guide-trigger' aria-describedby='" in guide.value
+        assert "tabindex='0'><span class='section-guide-trigger'>" not in guide.value
+        assert "obs-section-chart-guide" in (guide.elem_classes or [])
+
+
+def test_persistent_session_chip_and_global_alert_rail_populate_on_load(fixture_session, tmp_path):
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+
+    app = build_preloaded_insight(str(fixture_session))
+    chip = next(block for block in app.blocks.values() if block.elem_id == "obs-session-chip")
+    rail = next(block for block in app.blocks.values() if block.elem_id == "obs-alert-rail")
+    tabs = next(child for child in app.children if isinstance(child, gr.Tabs))
+    assert app.children.index(rail) < app.children.index(tabs)
+    loader = next(fn for fn in app.fns.values() if getattr(fn.fn, "__name__", "") == "_do_load")
+    assert chip in loader.outputs and rail in loader.outputs
+    loaded = loader.fn(str(fixture_session), False, "")
+    assert fixture_session.name in loaded[chip]
+    assert "data-obs-session-title=" in loaded[chip]
+    assert "Claude Code" in loaded[chip]
+    assert loaded[rail] == ""
+    # Clearing the load resets chip cleanly.
+    cleared = loader.fn(None, False, "")
+    assert cleared[chip] == ""
+    # Invalid trajectory populates global alert rail with role="alert".
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not valid json", encoding="utf-8")
+    failed = loader.fn(str(broken), False, "")
+    assert failed[chip] == ""
+    assert "obs-alert-banner" in failed[rail] and "role='alert'" in failed[rail]
+    # Zero-CLS source-controls CSS rule is present.
+    css = presentation("insight", dashboard.insight_presentation())["css"]
+    assert ':not([data-obs-source-settled]) .obs-source-controls [data-testid="accordion-content"]' in css
+    assert ".obs-alert-rail:not(:has(.obs-alert-item)) { display: none; }" in css
+
+
+def test_header_shell_script_wires_export_settings_title_and_label_alert():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    from trajviz_obs.dashboard_ui import _HEADER_SHELL_JS
+
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+let nativeExportClicks = 0;
+let sidebarToggleClicks = 0;
+let settingsTabClicks = 0;
+let settingsFocused = false;
+const makeClassList = (initial = []) => {
+  const s = new Set(initial);
+  return {
+    add: (...a) => a.forEach(x => s.add(x)),
+    remove: (...a) => a.forEach(x => s.delete(x)),
+    contains: x => s.has(x),
+  };
+};
+const headerChildren = [];
+const byId = {};
+const themeToggle = {id: 'tv-theme-toggle'};
+const langSelector = {id: 'tv-language-selector'};
+headerChildren.push(themeToggle, langSelector);
+const header = {
+  id: 'tv-app-header',
+  get firstChild() { return headerChildren[0]; },
+  insertBefore(el, before) {
+    const idx = before ? headerChildren.indexOf(before) : -1;
+    if (idx >= 0) headerChildren.splice(idx, 0, el);
+    else headerChildren.push(el);
+    if (el.id) byId[el.id] = el;
+  },
+};
+byId['tv-app-header'] = header;
+byId['tv-language-selector'] = langSelector;
+const nativeExportBtn = {
+  disabled: true,
+  getAttribute: () => null,
+  click() { nativeExportClicks++; },
+};
+const settingsTab = {
+  id: 'analysis-settings-tab-button',
+  textContent: 'Settings',
+  click() { settingsTabClicks++; },
+  focus() { settingsFocused = true; },
+};
+const sidebar = {
+  id: 'analysis-sidebar',
+  classList: makeClassList([]),
+  style: {},
+  querySelector: sel => sel === '.toggle-button' ? {click() { sidebarToggleClicks++; sidebar.classList.add('open'); }} : null,
+  querySelectorAll: () => [settingsTab],
+};
+byId['analysis-sidebar'] = sidebar;
+byId['analysis-settings-tab-button'] = settingsTab;
+const railChildren = [];
+const railContainer = {
+  querySelector: sel => sel === '.obs-alert-label' ? railChildren.find(c => c.className.includes('obs-alert-label')) || null : null,
+  append(el) { railChildren.push(el); },
+};
+const rail = {id: 'obs-alert-rail', querySelector: sel => sel === '.html-container' ? railContainer : null};
+byId['obs-alert-rail'] = rail;
+const sessionPill = {dataset: {obsSessionTitle: 'demo.jsonl · TrajViz Obs'}};
+let labelAlertText = 'Invalid labels JSON';
+const makeEl = tag => ({
+  tagName: tag.toUpperCase(), id: '', type: '', className: '', textContent: '', title: '', disabled: false,
+  dataset: {}, style: {}, attrs: {}, listeners: {},
+  setAttribute(k, v) { this.attrs[k] = v; },
+  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
+  remove() { const i = railChildren.indexOf(this); if (i >= 0) railChildren.splice(i, 1); },
+});
+const observers = [];
+class Observer {
+  constructor(cb) { this.cb = cb; observers.push(this); }
+  observe() {}
+}
+const document = {
+  title: 'TrajViz Obs',
+  documentElement: {lang: 'zh-CN'},
+  body: {},
+  getElementById: id => byId[id] || null,
+  querySelector: sel => {
+    if (sel.includes('.obs-native-export-html')) return nativeExportBtn;
+    if (sel.includes('#obs-session-chip')) return sessionPill;
+    if (sel.includes('.label-status-badge')) return labelAlertText ? {textContent: labelAlertText} : null;
+    if (sel === '.gradio-container') return {};
+    return null;
+  },
+  createElement: tag => makeEl(tag),
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window: {}, performance: {now: () => 0},
+  MutationObserver: Observer, requestAnimationFrame: fn => fn(),
+});
+// Theme toggle remains firstChild; Export and Settings sit before language selector.
+assert.equal(header.firstChild, themeToggle);
+assert.equal(byId['obs-header-export'].disabled, true);
+assert.equal(byId['obs-header-export'].textContent, '导出 HTML');
+assert.equal(byId['obs-header-settings'].textContent, '⚙ 设置');
+assert.equal(document.title, 'demo.jsonl · TrajViz Obs');
+assert.equal(railChildren.length, 1);
+assert.equal(railChildren[0].textContent, 'Invalid labels JSON');
+// Clicking disabled export does nothing; enabling it forwards the click.
+byId['obs-header-export'].listeners.click[0]();
+assert.equal(nativeExportClicks, 0);
+nativeExportBtn.disabled = false;
+observers[0].cb();
+assert.equal(byId['obs-header-export'].disabled, false);
+byId['obs-header-export'].listeners.click[0]();
+assert.equal(nativeExportClicks, 1);
+// Clicking Settings opens closed sidebar and selects Settings tab.
+byId['obs-header-settings'].listeners.click[0]();
+assert.equal(sidebarToggleClicks, 1);
+assert.equal(settingsTabClicks, 1);
+assert.equal(settingsFocused, true);
+// Clearing label alert removes mirrored item; switching lang updates buttons.
+labelAlertText = '';
+document.documentElement.lang = 'en';
+observers[1].cb();
+assert.equal(railChildren.length, 0);
+assert.equal(byId['obs-header-export'].textContent, 'Export HTML');
+assert.equal(byId['obs-header-settings'].textContent, '⚙ Settings');
+"""
+    subprocess.run([node, "-e", harness, json.dumps(_HEADER_SHELL_JS)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_item12_tab_consolidation_worker_note_token_picker_patterns_counts_and_css(fixture_session):
+    from agent_trajviz.views import View
+
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+    from trajviz_obs.dashboard_step_charts import _scope_choices, step_chart
+
+    # Captured components tab is hidden when capture is off; Paired A/B is collapsed when no study is loaded.
+    app = build_preloaded_insight(str(fixture_session))
+    captured_tab = next(b for b in app.blocks.values() if getattr(b, "elem_id", None) == "obs-prompt-tab")
+    assert captured_tab.visible is False
+    paired = next(b for b in app.blocks.values() if getattr(b, "elem_id", None) == "obs-paired-experiments")
+    assert isinstance(paired, gr.Accordion) and paired.open is False
+    # Attribution worker note starts hidden and stays hidden for Claude Code traces, but shows for OpenCode traces.
+    note = next(b for b in app.blocks.values() if "obs-attribution-worker-note" in (b.elem_classes or []))
+    assert note.visible is False
+    loader = next(fn for fn in app.fns.values() if getattr(fn.fn, "__name__", "") == "_do_load")
+    loaded = loader.fn(str(fixture_session), False, "")
+    assert loaded[note] == gr.update(visible=False)
+    # Token step picker sits right after token-step-explain and populates revision-scoped choices.
+    picker = next(b for b in app.blocks.values() if getattr(b, "elem_id", None) == "obs-token-step-picker")
+    picker_cb = next(fn for fn in app.fns.values() if fn.api_name == "obs_token_step_picker")
+    assert not picker_cb.preprocess
+    picker_choices = loaded[picker]["choices"]
+    assert picker_choices
+    steps_state, run_state, rev_state, _ = picker_cb.inputs
+    detail_html = picker_cb.fn(loaded[steps_state], loaded[run_state], loaded[rev_state], picker_choices[0][1])
+    assert "tv-token-step-detail" in detail_html and f'data-obs-chart-revision="{loaded[rev_state]}"' in detail_html
+    assert picker_cb.fn(loaded[steps_state], loaded[run_state], loaded[rev_state], "stale:0") == gr.skip()
+    # Patterns accordions store counts and format localized labels with item counts.
+    patterns_tab = next(b for b in app.blocks.values() if isinstance(b, gr.Tab) and b.label == "Patterns")
+    accordions = [c for c in patterns_tab.children if isinstance(c, gr.Accordion)]
+    updater = next(fn for fn in app.fns.values() if getattr(fn.fn, "__name__", "") == "update_accordion_labels")
+    counts_state = updater.inputs[0]
+    zh_updates = updater.fn(loaded[counts_state], "zh-CN")
+    en_updates = updater.fn(loaded[counts_state], "en")
+    assert all("(" in u["label"] and ")" in u["label"] for u in zh_updates)
+    assert zh_updates[0]["label"].startswith("工具序列模式 (")
+    assert en_updates[0]["label"].startswith("Tool Sequence Patterns (")
+    assert len(accordions) == 3
+    # Agent chart filter appears whenever agents > 1 and filters single agent even under MAX_AGENT_PANELS.
+    two_agent_steps = [
+        {"index": 0, "role": "assistant", "agent": "main", "is_sub_agent": False},
+        {"index": 1, "role": "assistant", "agent": "worker-1", "is_sub_agent": True},
+    ]
+    assert len(_scope_choices(two_agent_steps)) == 3
+    view = View("token_usage", "Chart", "chart", "", {
+        "agents": [{"id": "main", "label": "Main"}, {"id": "worker-1", "label": "Worker"}],
+        "steps": [
+            {"agent": "main", "step": 0, "position": 0, "fresh_input": 10, "cache_read": 0, "cache_write": 0,
+             "output": 5, "reasoning": 0, "total": 15, "usable_total": 15, "invalid": []},
+            {"agent": "worker-1", "step": 1, "position": 1, "fresh_input": 20, "cache_read": 0, "cache_write": 0,
+             "output": 5, "reasoning": 0, "total": 25, "usable_total": 25, "invalid": []},
+        ],
+        "has_breakdown": True,
+    })
+    filtered = step_chart(view, scope="agent:worker-1")
+    assert list(filtered.data[0].x) == [1]
+    # Workflow Expanded CSS & sticky column 1 CSS exist in presentation.
+    css = presentation("insight", dashboard.insight_presentation())["css"]
+    assert '.obs-workflow-body:has([data-wf-expanded="true"]) > .detail-panel { display: none; }' in css
+    assert ".obs-markdown table :is(th, td):first-child { position: sticky; left: 0;" in css

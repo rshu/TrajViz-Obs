@@ -99,6 +99,14 @@ PLUGIN_TRANSLATIONS = {
     "Size unknown": "大小未知",
     "Partial size": "部分大小",
     "Capture incomplete": "捕获不完整",
+    "Export HTML": "导出 HTML",
+    "Settings": "设置",
+    "⚙ Settings": "⚙ 设置",
+    "Paired A/B experiments": "配对 A/B 实验",
+    "Inspect step tokens": "选择步骤查看 Token 明细",
+    "Tool Sequence Patterns": "工具序列模式",
+    "Failure Patterns": "失败模式",
+    "Anti-Pattern Summary": "反模式摘要",
 }
 
 
@@ -178,7 +186,8 @@ def _plugin_captions(page):
 
     for block in page.blocks.values():
         workflow = "obs-workflow-view" in (block.elem_classes or [])
-        if isinstance(block, (gr.Tab, gr.Accordion)) or workflow or block.elem_id == "obs-step-chart-scope":
+        if (isinstance(block, (gr.Tab, gr.Accordion)) or workflow
+                or block.elem_id in {"obs-step-chart-scope", "obs-token-step-picker"}):
             key = "label"
         elif (block.elem_id or "").startswith(("obs-prompt-", "obs-ab-")):
             key = "value" if isinstance(block, (gr.Button, gr.Markdown)) else "label"
@@ -278,9 +287,9 @@ def dashboard_guide(kind: str) -> str:
 <p><strong>{pair("3 · Comparison", "3 · 对比")}</strong>{pair(
     "Compare runs. Open Patterns for suggested next steps and links to the evidence.",
     "对比不同运行的结果。打开“模式”查看改进建议，点击步骤编号查看证据。")}</p>
-</div><p class="obs-model-note">{pair(
-    "Use /obs analyze or /obs fixes for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
-    "使用 /obs analyze 或 /obs fixes 调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""
+</div><p class="obs-model-note">{pair("Use", "使用")} <code class="obs-cli-cmd">/obs analyze</code> {pair("or", "或")} <code class="obs-cli-cmd">/obs fixes</code> {pair(
+    "for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
+    "调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""
     return f"""<section class="obs-guide" aria-label="Comparison guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
     data-tv-i18n-en="Comparison guide" data-tv-i18n-zh="轨迹对比指南">
 <div class="obs-guide-header"><h1>{pair("Compare trajectories", "轨迹对比")}</h1><p>{pair("Choose a comparison mode below.", "请选择对比方式。")}</p></div>
@@ -304,6 +313,16 @@ _REPORT_SELECTOR = """
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}
 #tv-language-selector [aria-pressed=true] {color:var(--ov-accent,#1d4ed8);background:var(--ov-link-hover-bg,#eef2ff);font-weight:700;}
+.obs-report-toc {position:sticky;top:0;z-index:20;display:flex;flex-wrap:nowrap;gap:6px;align-items:center;
+  overflow-x:auto;max-width:100%;box-sizing:border-box;padding:8px 10px;margin:0 0 14px;
+  background:var(--ov-bg,#ffffff);border-bottom:1px solid var(--ov-border,#dce3ef);scrollbar-width:thin;}
+.obs-report-toc a {flex:0 0 auto;white-space:nowrap;font-size:12px;font-weight:550;text-decoration:none;
+  color:var(--ov-text,#0f172a);padding:4px 9px;border-radius:999px;border:1px solid var(--ov-border,#dce3ef);
+  background:var(--ov-card,#f8fafc);}
+.obs-report-toc a:hover {border-color:var(--ov-accent,#1d4ed8);color:var(--ov-accent,#1d4ed8);}
+.obs-report-toc a:focus-visible {outline:2px solid var(--ov-accent,#2563eb);outline-offset:2px;}
+.tv-report .tv-section[id] {scroll-margin-top:64px;}
+@media print {.obs-report-toc {display:none !important;}}
 </style>
 <div id="tv-language-selector" role="group" aria-label="Language / 语言">
   <button type="button" lang="en" aria-label="English">EN</button> |
@@ -356,12 +375,26 @@ _REPORT_LANGUAGE = r"""
 
 def localize_report(markup: str) -> str:
     """Give the self-contained report the dashboard translator without Gradio or a server."""
+    from html import escape
+
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.i18n.ui import presentation
 
     translator = translation_head(presentation({})["head"])
     markup = markup.replace("<html lang='en'", "<html lang='zh-CN'", 1)
     markup = markup.replace("<header>", "<header>" + _REPORT_SELECTOR, 1)
+    sections = re.findall(r"<section class='tv-section' id='([^']+)'><h2>([^<]+)</h2>", markup)
+    if len(sections) >= 2:
+        links = "".join(
+            f"<a href='#{escape(section_id, quote=True)}' data-tv-i18n='{escape(title, quote=True)}'>{escape(title)}</a>"
+            for section_id, title in sections
+        )
+        toc = (
+            "<nav class='obs-report-toc' aria-label='Report sections' data-tv-i18n='' "
+            "data-tv-i18n-attr='aria-label' data-tv-i18n-en='Report sections' data-tv-i18n-zh='报告目录'>"
+            f"{links}</nav>"
+        )
+        markup = markup.replace("</header>", "</header>" + toc, 1)
     markup = markup.replace("&middot; generated ", "&middot; " + paired_text("generated", "生成时间") + " ", 1)
     note = "Overview, charts, and Patterns (not a live Gradio session)"
     markup = markup.replace("&middot; " + note, "&middot; " + paired_text(note, "静态报告，含概览、图表和模式"), 1)

@@ -1300,3 +1300,44 @@ test('watch refresh during a fix review warns and rejects applying the stale pre
   expect(h.bridgeCalls.some(call => call.includes('--apply'))).toBe(false)
   await ui.unmount()
 })
+
+test('overview e/i shortcuts, embedded views, narrow tabs, and 56-col tool success work cleanly', async ($, on) => {
+  const heavy = {
+    ...ACTIONABLE,
+    tools: { ...ACTIONABLE.tools, calls: 1200, failed: 12, success_rate: 99, unknown: 0 },
+    patterns: {
+      ...ACTIONABLE.patterns,
+      insights: [{ title: 'Retry loop', evidence: '3 retries', action: 'Check input', steps: [1] }],
+    },
+    availability: { ...ACTIONABLE.availability, hotspots: { status: 'observed' as const }, token_usage: { status: 'partial' as const, fields: {} } },
+  }
+  const h = host(on, [heavy])
+  h.responses.view = { view: { id: 'hotspots', title: 'Hotspots', kind: 'table', description: '' }, path: '/tmp/hotspots.json', bytes: 100, rows_total: 1, inline: { table: 'View output payload' } }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  // Narrow (<56 cols) tabs use single-letter initials instead of duplicating "2: 2".
+  const narrow = await $.ui.mount(pane('terminal', 48))
+  expect((await narrow.find({ key: 'tab:2' }))?.props.label).toBe('T')
+  await narrow.unmount()
+  // 56-col dock retains Tool success percentage even with 1.2k calls and 12 failures.
+  const ui = await $.ui.mount({ ...pane('terminal', 56), props: { ...pane('terminal', 56).props, scroll: { offset: 0, bodyRows: 24 } } })
+  expect(await ui.find({ type: 'Text', text: /99%/ })).toBeDefined()
+  // Pressing i from Overview switches to Tab 3 and renders the AI confirmation.
+  expect((await ui.find({ key: 'overview-step' }))?.props.hotkey).toBe('e')
+  expect((await ui.find({ key: 'overview-ai' }))?.props.hotkey).toBe('i')
+  await ui.press({ key: 'overview-ai' })
+  await h.clock.settle()
+  expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ key: 'accept' })).toBeDefined()
+  await ui.press({ key: 'cancel' })
+  // Patterns Hotspots action opens in-place view detail and returns cleanly on Back.
+  await ui.press({ key: 'tab:4' })
+  const hotspotsBtn = await ui.find({ key: 'pattern-action:1:hotspots' })
+  expect(hotspotsBtn?.props.hotkey).toBe('h')
+  await ui.press({ key: 'pattern-action:1:hotspots' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /View output payload/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'pattern-action:1:hotspots' })).toBeDefined()
+  await ui.unmount()
+})

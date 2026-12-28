@@ -22,16 +22,18 @@ def step_chart(view, *, dark: bool = False, scope: str = _ALL_AGENTS):
     from agent_trajviz.figures import figure
 
     data = view.data
-    if not isinstance(data, dict) or len(data.get("agents", ())) <= MAX_AGENT_PANELS:
+    if not isinstance(data, dict):
         return figure(view, dark=dark)
-    rows = data["steps"]
     if scope.startswith(_AGENT):
         agent = scope.removeprefix(_AGENT)
-        rows = [row for row in rows if row["agent"] == agent]
+        rows = [row for row in data["steps"] if row["agent"] == agent]
+        return figure(replace(view, data={**data, "agents": [], "steps": rows}), dark=dark)
+    if len(data.get("agents", ())) <= MAX_AGENT_PANELS:
+        return figure(view, dark=dark)
     # TrajViz uses one subplot per agent when agent metadata is present. A
     # single panel keeps the same disjoint token totals, global step indices,
     # durations and click-to-Workflow data without building hundreds of axes.
-    return figure(replace(view, data={**data, "agents": [], "steps": rows}), dark=dark)
+    return figure(replace(view, data={**data, "agents": [], "steps": data["steps"]}), dark=dark)
 
 
 def overview_figure(session, view_id, *, dark: bool = False, **options):
@@ -51,7 +53,7 @@ def _scope_choices(steps):
     from agent_trajviz.insight.timeline_agents import bind_timeline_agents
 
     _, labels, identity = bind_timeline_agents(steps)
-    if len(labels) <= MAX_AGENT_PANELS:
+    if len(labels) <= min(1, MAX_AGENT_PANELS):
         return []
     first_steps = {}
     for row in steps:

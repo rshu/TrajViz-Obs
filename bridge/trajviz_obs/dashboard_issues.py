@@ -103,13 +103,18 @@ def _comparison_card(report):
     ) if cells else ""
     actions = []
     if report["reason"] in {"waiting", "different_prompt", "incomplete"}:
-        actions.append(paired_text("Review and resend the exact prompt with /obs auto_fix --retry.",
-                                   "运行 /obs auto_fix --retry 查看原提示词，核对后原样发送。"))
+        actions.append(
+            f"{paired_text('Review and resend the exact prompt with', '核对并原样发送原提示词：')} "
+            "<code class='obs-cli-cmd'>/obs auto_fix --retry</code>."
+        )
     if report["reason"] != "wrong_directory":
-        actions.append(paired_text(
-            "In the fork, run /obs auto_fix --finish to review the fix or /obs auto_fix cleanup to check removal.",
-            "在分支会话中运行 /obs auto_fix --finish 查看修复建议，或运行 /obs auto_fix cleanup 检查如何移除副本。",
-        ))
+        actions.append(
+            f"{paired_text('In the fork, run', '在分支会话中运行')} "
+            "<code class='obs-cli-cmd'>/obs auto_fix --finish</code> "
+            f"{paired_text('to review the fix or', '查看修复建议，或运行')} "
+            "<code class='obs-cli-cmd'>/obs auto_fix cleanup</code> "
+            f"{paired_text('to check removal.', '检查如何移除副本。')}"
+        )
     return (
         f"<section class='obs-fix-comparison' style='border:1px solid var(--ov-border,#cbd5e1);"
         f"border-left:4px solid {color};border-radius:8px;padding:12px 16px;margin:0 0 14px;overflow-wrap:anywhere'>"

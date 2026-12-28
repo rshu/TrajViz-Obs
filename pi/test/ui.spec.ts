@@ -478,4 +478,45 @@ describe('Pi diagnostics interactions', () => {
     expect(overview).toContain('i Ask AI')
     expect(overview).not.toContain('i AI fixes')
   })
+
+  test('error icons, Other issues index, embedded views, step jump on Agents, and commandError work cleanly', () => {
+    const views: string[] = []
+    const steps: number[] = []
+    const inspected: string[] = []
+    const snap = snapshot()
+    snap.issues = [
+      { kind: 'error', category: 'tool_errors', title: 'Fatal Bash failure', steps: [4, 7], detail: 'exit 1', why: 'Failed command', evidence: 'bash exit 1' },
+      { kind: 'warning', category: 'redundant_reread', title: 'Repeated Read', steps: [9], detail: 're-read', why: 'Duplicate read', evidence: 'Read a.ts' },
+    ]
+    snap.agents = [
+      { id: 'main', label: 'Main', type: null, description: null, steps: 10, tokens: 1000, tool_calls: 5, errors: 0, duration_s: 12, cache_pct: 50, gen_tps: 20 },
+      { id: 'child', label: 'Worker', type: 'subagent', description: null, steps: 4, tokens: 500, tool_calls: 2, errors: 1, duration_s: 5, cache_pct: 40, gen_tps: 15, spawned_by_step: 6 },
+    ]
+    const h = harness({ tab: 2, snapshot: snap, commandError: 'View failed' }, 30)
+    h.actions.view = id => views.push(id)
+    h.actions.step = n => steps.push(n)
+    h.actions.inspect = (kind, _issue, step) => inspected.push(`${kind}:${step}`)
+    const issuesText = plain(h.pane.render(80))
+    expect(issuesText).toContain('× Command failed: View failed')
+    expect(issuesText).toContain('× ')
+    expect(issuesText).toContain('Other issues')
+    expect(issuesText).toContain('Repeated Read')
+    // Move citation to index 1 on Issues tab, switch to Overview, press e -> inspects step 4 (index 0).
+    h.pane.handleInput(']')
+    h.pane.handleInput('1')
+    h.pane.handleInput('e')
+    expect(inspected).toEqual(['evidence:4'])
+    // Patterns tab h triggers view hotspots; Agents tab s triggers agent_swimlane and g opens step jump.
+    h.pane.handleInput('4')
+    h.pane.handleInput('h')
+    expect(views).toEqual(['hotspots'])
+    h.pane.handleInput('5')
+    expect(plain(h.pane.render(80))).toContain('Spawned at step #6 · g Go to step')
+    h.pane.handleInput('s')
+    expect(views).toEqual(['hotspots', 'agent_swimlane'])
+    h.pane.handleInput('g')
+    h.pane.handleInput('6')
+    h.pane.handleInput('\r')
+    expect(steps).toEqual([6])
+  })
 })

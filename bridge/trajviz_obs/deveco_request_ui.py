@@ -69,8 +69,10 @@ def _provenance(detail: dict) -> str:
         note += " " + p("The body remains available while native ownership is unresolved. A later refresh can link it after the required spans are exported.",
                          "原生归属尚未确定时，仍可查看请求体。所需 span 导出后，可在后续刷新时完成关联。")
     return ("<div class='pc-quality obs-deveco-request-provenance'><p><strong>" + heading + "</strong></p><p>" + note
-            + "</p><dl style='display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:6px 14px;overflow-wrap:anywhere'>"
-            + "".join("<dt>" + label + "</dt><dd style='margin:0'>" + value + "</dd>" for label, value in rows) + "</dl></div>")
+            + "</p><details class='dpi-forensic'><summary>" + p("Request provenance & SHA-256", "请求溯源与 SHA-256")
+            + "</summary><dl style='display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:6px 14px;overflow-wrap:anywhere'>"
+            + "".join("<dt>" + label + "</dt><dd style='margin:0'>" + value + "</dd>" for label, value in rows)
+            + "</dl></details></div>")
 
 
 def _presenters(core):

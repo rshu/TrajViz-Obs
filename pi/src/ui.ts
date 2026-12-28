@@ -19,6 +19,7 @@ export type PaneState = {
   refreshing?: boolean
   setup?: string
   error?: string
+  commandError?: string
   watch: boolean
   /** Saved/imported selections refresh manually without changing the watch preference. */
   watchPaused?: boolean
@@ -39,6 +40,7 @@ export type PaneActions = {
   last?(): void
   selectTab?(tab: number): void
   step?(step: number): void
+  view?(id: string): void
   inspect?(action: 'evidence' | 'ask' | 'fix', issue: Snapshot['issues'][number], step?: number): void
 }
 
@@ -178,19 +180,26 @@ export function fixPreviewLines(message: string, width: number, theme: Theme): s
 
 function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
   const { current_pct, peak_pct } = snap.context
-  const pairs = [
-    ['Steps', compact(snap.counts.assistant_steps)], ['Tools', compact(snap.tools.calls)],
-    ['Tokens', compact(snap.tokens.total)], ['Elapsed', duration(snap.timing.wall_clock_s)],
-    ['Agents', compact(snap.counts.agents)],
-    !number(current_pct) && number(peak_pct) ? ['Peak ctx', pct(peak_pct)] : ['Context', pct(current_pct)],
+  const ctxPct = number(current_pct) ? current_pct : number(peak_pct) ? peak_pct : null
+  const ctxTone: ThemeColor = ctxPct !== null && ctxPct > 85 ? 'error' : ctxPct !== null && ctxPct > 70 ? 'warning' : 'text'
+  const toolTone: ThemeColor = snap.tools.failed
+    ? (snap.tools.success_rate !== null && snap.tools.success_rate < 70 ? 'error' : 'warning')
+    : 'text'
+  const pairs: [string, string, ThemeColor][] = [
+    ['Steps', compact(snap.counts.assistant_steps), 'text'], ['Tools', compact(snap.tools.calls), toolTone],
+    ['Tokens', compact(snap.tokens.total), 'text'], ['Elapsed', duration(snap.timing.wall_clock_s), 'text'],
+    ['Agents', compact(snap.counts.agents), 'text'],
+    !number(current_pct) && number(peak_pct) ? ['Peak ctx', pct(peak_pct), ctxTone] : ['Context', pct(current_pct), ctxTone],
   ]
-  if (number(snap.engine_usage?.cost?.usd)) pairs.push(['Cost', costText(snap.engine_usage.cost)])
+  if (number(snap.engine_usage?.cost?.usd)) pairs.push(['Cost', costText(snap.engine_usage.cost), 'text'])
   const cell = out.width >= 76 ? 4 : out.width >= 40 ? 3 : out.width >= 25 ? 2 : 1
   const cellWidth = Math.max(1, Math.floor((out.width - (cell - 1) * 2) / cell))
   for (let i = 0; i < pairs.length; i += cell) {
-    const row = pairs.slice(i, i + cell).map(([label, value]) => {
+    const row = pairs.slice(i, i + cell).map(([label, value, shade]) => {
       const plain = truncateToWidth(`${label} ${value}`, cellWidth, '…')
-      return color(out.theme, 'text', plain) + ' '.repeat(Math.max(0, cellWidth - visibleWidth(plain)))
+      const pad = ' '.repeat(Math.max(0, cellWidth - visibleWidth(plain)))
+      if (shade === 'text' || !plain.startsWith(label + ' ')) return color(out.theme, shade, plain) + pad
+      return color(out.theme, 'muted', label) + ' ' + color(out.theme, shade, plain.slice(label.length + 1)) + pad
     }).join('  ')
     out.lines.push(row.trimEnd())
   }
@@ -200,9 +209,9 @@ function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
   if (compactMode) out.clip(detail, 'muted'); else out.add(detail, 'muted')
 }
 
-function quality(snap: Snapshot, out: Lines): void {
+function quality(snap: Snapshot, out: Lines, canView = false): void {
   const note = qualitySummary(snap)
-  if (note) out.add(note, 'warning')
+  if (note) out.add(note + (canView ? ' · v Details' : ''), 'warning')
 }
 
 function trends(snap: Snapshot, out: Lines): void {
@@ -228,7 +237,7 @@ function trends(snap: Snapshot, out: Lines): void {
   }
 }
 
-function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true): void {
+function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true, canView = false): void {
   if (snap.auto_fix_comparison) {
     const { status } = snap.auto_fix_comparison
     const summary = comparisonSummary(snap.auto_fix_comparison)
@@ -240,7 +249,8 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true)
   if (!compactMode) {
     out.heading('Top issues')
     if (top) {
-      out.add('! ' + issueLabel(top, 0, live), 'warning')
+      const isErr = top.kind === 'error'
+      out.add((isErr ? '× ' : '! ') + issueLabel(top, 0, live), isErr ? 'error' : 'warning')
       if (top.suggestion || top.why) out.add('Next: ' + (top.suggestion || top.why))
       out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
     } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : 'No observed issues.', 'muted')
@@ -262,9 +272,9 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true)
       out.clip(`${statusIcon(shade)} ${label}: ${shade === 'muted' ? '—' : row.label}`, shade)
     }
   }
-  quality(snap, out)
+  quality(snap, out, !compactMode && canView)
   if (compactMode) {
-    if (top) out.clip('! ' + top.title, 'warning')
+    if (top) out.clip((top.kind === 'error' ? '× ' : '! ') + top.title, top.kind === 'error' ? 'error' : 'warning')
     out.clip(quantity(snap.counts.issues ?? snap.issues.length, 'issue') + ' · /obs pane', 'muted')
   }
   if (!compactMode) {
@@ -317,7 +327,7 @@ function tools(snap: Snapshot, out: Lines): void {
   if (!snap.skills.length) out.add(unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.', 'muted')
 }
 
-function issues(snap: Snapshot, out: Lines, selected: number, citation: number, live: boolean): void {
+function issues(snap: Snapshot, out: Lines, selected: number, citation: number, live: boolean, canStep = false): void {
   out.heading('Issues')
   if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? 'Unavailable: required evidence was not recorded.' : 'No observed issues.', 'muted')
   const issue = snap.issues[selected]
@@ -327,24 +337,34 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
     out.add('j/k Browse ' + (selected + 1) + '/' + snap.issues.length + fix +
       (step === undefined ? '' : ' · [/] Step ' + step + ' · e Inspect') + ' · i Ask AI', 'accent')
 
-    out.heading('! ' + issueLabel(issue, selected, live))
+    const isErr = issue.kind === 'error'
+    out.add((isErr ? '× ' : '! ') + issueLabel(issue, selected, live), isErr ? 'error' : 'warning')
     out.add(`Steps: ${issue.steps.join(', ') || '—'}`, 'accent')
     if (issue.evidence) out.add(issue.evidence, 'muted')
     if (issue.detail) out.add(issue.detail)
     if (issue.suggestion) out.add('Suggestion: ' + issue.suggestion, 'success')
     else if (issue.why) out.add(`Suggestion: ${issue.why}`, 'success')
   }
+  if (snap.issues.length > 1) {
+    out.heading('Other issues')
+    for (let i = 0; i < snap.issues.length; i++) {
+      if (i === selected) continue
+      const row = snap.issues[i]!
+      out.clip(`${row.kind === 'error' ? '×' : '!'} ${issueLabel(row, i, live)}`, row.kind === 'error' ? 'error' : 'muted')
+    }
+  }
   const omitted = (snap.counts.issues ?? snap.issues.length) - snap.issues.length
   if (omitted > 0) out.add(`${quantity(omitted, 'more issue')} · open Dashboard for the complete list.`, 'muted')
   out.heading('Bottlenecks')
   if (!snap.bottlenecks.length) out.add(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.', 'muted')
+  else if (canStep) out.add('g Go to step', 'accent')
   for (const row of snap.bottlenecks) {
     out.add(`#${row.step} · ${duration(row.duration_s)} · ${row.title}`, 'warning')
     out.add(`${row.cause} · ${row.detail}`, 'muted')
   }
 }
 
-function patterns(snap: Snapshot, out: Lines, canInspect: boolean): void {
+function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView = false): void {
   for (const section of patternSections(snap)) {
     out.heading(section.title)
     for (const line of section.lines) out.add(line)
@@ -353,10 +373,14 @@ function patterns(snap: Snapshot, out: Lines, canInspect: boolean): void {
       out.add(`${steps.length === 1 ? 'Step' : 'Steps'} ${steps.join(', ')}${canInspect ? ' · g Go to step' : ''}`, 'accent')
       canInspect = false
     }
+    if (canView && section.actions?.length) {
+      const cues = section.actions.map(a => a.command === 'view hotspots' ? 'h Hotspots' : a.command === 'view data_quality' ? 'v Data quality' : a.label)
+      out.add(cues.join(' · '), 'accent')
+    }
   }
 }
 
-function agents(snap: Snapshot, out: Lines): void {
+function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false): void {
   out.heading('Agents')
   if (!snap.agents.length) out.add('No agent activity recorded.', 'muted')
   for (const agent of snap.agents) {
@@ -365,7 +389,7 @@ function agents(snap: Snapshot, out: Lines): void {
     const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     const shade = failed ? 'error' : agent.unknown_outcomes || failed === null ? 'muted' : 'success'
     out.add(statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
-    if (number(agent.spawned_by_step)) out.add(`Spawned at step #${agent.spawned_by_step}`, 'accent')
+    if (number(agent.spawned_by_step)) out.add(`Spawned at step #${agent.spawned_by_step}${canInspect ? ' · g Go to step' : ''}`, 'accent')
     if (agent.description) out.add(agent.description, 'muted')
   }
   if (snap.swimlane.lanes.length) {
@@ -377,7 +401,7 @@ function agents(snap: Snapshot, out: Lines): void {
       const bars = Array.from({ length: width }, (_, i) => lane.segments.some(segment => segment.start < (i + 1) / width * count && segment.end >= i / width * count) ? process.env.TERM === 'dumb' ? '#' : '━' : '·').join('')
       out.clip(bars, 'accent')
     }
-    out.add('Recorded step activity; open Dashboard for the full workflow.', 'muted')
+    out.add(canView ? 's Agent swimlane · open Dashboard for the full workflow.' : 'Recorded step activity; open Dashboard for the full workflow.', canView ? 'accent' : 'muted')
   }
 }
 
@@ -468,10 +492,26 @@ export class ObsPane implements Component {
       this.actions.changed()
       return
     }
-    if ((this.tab() === 3 || this.tab() === 6) && matchesKey(data, 'g') && this.actions.step) {
+    if ((this.tab() === 2 || this.tab() === 3 || this.tab() === 4 || this.tab() === 6) && matchesKey(data, 'g') && this.actions.step) {
       this.jump = ''
       this.actions.changed()
       return
+    }
+    const stateNow = this.state()
+    if (!stateNow.busy && this.actions.view && stateNow.snapshot && !stateNow.snapshot.empty) {
+      const currentTab = this.tab()
+      if (matchesKey(data, 'v') && (currentTab === 0 && Boolean(qualitySummary(stateNow.snapshot)) || currentTab === 3)) {
+        this.actions.view('data_quality')
+        return
+      }
+      if (matchesKey(data, 'h') && currentTab === 3 && stateNow.snapshot.availability?.hotspots?.status !== 'unavailable') {
+        this.actions.view('hotspots')
+        return
+      }
+      if (matchesKey(data, 's') && currentTab === 4) {
+        this.actions.view('agent_swimlane')
+        return
+      }
     }
     for (const [i, key] of TAB_KEYS.entries()) if (matchesKey(data, key)) { this.select(i); return }
     if (matchesKey(data, Key.escape) && this.actions.blur) return this.actions.blur()
@@ -503,7 +543,7 @@ export class ObsPane implements Component {
         return
       }
       if (!state.busy) {
-        const step = active.steps[this.citation]
+        const step = this.tab() === 0 ? active.steps[0] : active.steps[this.citation]
         if (matchesKey(data, 'e') && step !== undefined) return this.actions.inspect?.('evidence', active, step)
         if (matchesKey(data, 'i')) return this.actions.inspect?.('ask', active, step)
         if (matchesKey(data, 'a') && !state.watchPaused && autoFixId(active)) return this.actions.inspect?.('fix', active)
@@ -541,13 +581,18 @@ export class ObsPane implements Component {
     }
     if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'accent')
     if (this.jump !== undefined) header.clip('Step ' + this.jump + '_ · Enter inspect · Esc cancel', 'accent')
-    if (state.notice) header.clip(state.notice.message, state.notice.tone)
+    if (state.notice) {
+      if (state.notice.tone === 'error') header.add(state.notice.message, 'error')
+      else header.clip(state.notice.message, state.notice.tone)
+    }
     if (state.setup || state.busy || state.refreshing) header.add('⏳ ' + (state.setup || (state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')), 'accent')
     if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl} · c Copy URL`, 'accent')
     const body = new Lines(width, this.theme)
     if (state.error) {
       body.add(`× Unable to refresh: ${state.error}`, 'error')
       body.add(state.snapshot ? 'Showing the last snapshot. Press r to retry.' : 'Press r to retry, or x to close.', 'muted')
+    } else if (state.commandError) {
+      body.add(`× Command failed: ${state.commandError}`, 'error')
     }
     const snap = state.snapshot
     if (!snap || snap.empty) {
@@ -555,15 +600,15 @@ export class ObsPane implements Component {
       else if (!state.busy && !state.error) body.add(snap?.empty ? snap.reason : 'No snapshot yet. Press r, or start a turn.', 'muted')
     }
     else {
-      if (tab === 0) overview(snap, body, false, !state.watchPaused)
+      if (tab === 0) overview(snap, body, false, !state.watchPaused, !!this.actions.view)
       else if (tab === 1) tools(snap, body)
       else if (tab === 2) {
         if (!snap.issues[this.issueIndex]) this.issueIndex = 0
         if (snap.issues[this.issueIndex]?.steps[this.citation] === undefined) this.citation = 0
-        issues(snap, body, this.issueIndex, this.citation, !state.watchPaused)
+        issues(snap, body, this.issueIndex, this.citation, !state.watchPaused, !!this.actions.step)
       }
-      else if (tab === 3) patterns(snap, body, !!this.actions.step)
-      else if (tab === 4) agents(snap, body)
+      else if (tab === 3) patterns(snap, body, !!this.actions.step, !!this.actions.view)
+      else if (tab === 4) agents(snap, body, !!this.actions.step, !!this.actions.view)
       else if (tab === 5) context(snap, body)
       else timeline(snap, body, this.errorsOnly)
       if (snap.trajviz.warnings.length) {

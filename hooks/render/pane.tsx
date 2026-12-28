@@ -14,7 +14,20 @@ import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtTime,
 import { isEmpty } from '../lib/snapshot'
 import { toggleWatch, writePaneTab } from '../lib/state'
 import { reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from '../lib/telemetry'
-import { clearInspection, inspectionMode, issueLink, issuesBody, previewShortcut, revealTop, showStep, timelineBody, type Inspection } from './inspection'
+import {
+  activeViewDetail,
+  askIssue,
+  clearInspection,
+  inspectionMode,
+  issueLink,
+  issuesBody,
+  previewShortcut,
+  revealTop,
+  showStep,
+  showView,
+  timelineBody,
+  type Inspection,
+} from './inspection'
 import { patternSections } from '../../shared/patterns'
 import {
   ContextBlock,
@@ -154,7 +167,7 @@ type Body = PaneExtras & { els: Els; e: PaneEvent; snap: Snapshot; columns: numb
  * session identity, four paired metric rows, and the recent trends. */
 function overviewBody($: EngineInterface, b: Body): RenderElement {
   const { els, e, snap, columns, usage, colorless, pinned } = b
-  const { Box, Text } = els
+  const { Box, Button, Text } = els
   const short = e.props.scroll.bodyRows < 21
   const tiny = e.props.scroll.bodyRows < 12
   const shown = tiny ? 1 : short ? 2 : OVERVIEW_ISSUES
@@ -177,6 +190,8 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
   const findings = first ? <Box key="top-issues" flexDirection="column">
     <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
       <Text weight="semibold">{`${quantity(issues, 'issue')} · ${focusFirst ? 'Ctrl+X Tab, then' : 'press'} 3 for evidence`}</Text>
+      {!focusFirst && first.steps[0] !== undefined ? <Button key="overview-step" hotkey="e" label={`Step ${first.steps[0]}`} plain onPress={() => showStep($, b, first.steps[0]!, 0)} /> : null}
+      {!focusFirst ? <Button key="overview-ai" hotkey="i" label="Ask AI" plain onPress={() => askIssue($, b, 0)} /> : null}
       {!focusFirst ? previewShortcut($, b, shown) : null}
     </Box>
     {issueLink($, b, 0)}
@@ -192,7 +207,10 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
           {identity ? <Box flexGrow={1} width={Math.max(12, columns - (quality ? quality.length + 2 : 0))}>
             <Text weight="semibold" wrap="truncate-end">{title ? `Live · ${title}` : 'Live session'}</Text>
           </Box> : null}
-          {quality ? <Text color="warning" wrap="wrap">{quality}</Text> : null}
+          {quality ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
+            <Text color="warning" wrap="wrap">{quality}</Text>
+            <Button key="data-quality" hotkey="q" label="Data quality" plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} />
+          </Box> : null}
         </Box> : null}
         {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: short })}
         {!tiny && health.length ? HealthChips({ els, health, compact: short }) : null}
@@ -242,6 +260,15 @@ function patternsBody($: EngineInterface, b: Body): RenderElement {
             {s.citations.map((step, i) => <Button key={`pattern:${rank}:${step}`} label={`Step ${step}`} plain
               {...(s === first && i === 0 ? { hotkey: 'e' } : {})} onPress={() => showStep($, b, step, -1, s.citations)} />)}
           </Box> : null}
+          {s.actions?.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+            {s.actions.map(action => {
+              const viewId = action.command.startsWith('view ') ? action.command.slice(5).trim() : ''
+              if (!viewId) return null
+              const hotkey = viewId === 'hotspots' ? 'h' : viewId === 'data_quality' ? 'q' : undefined
+              return <Button key={`pattern-action:${rank}:${viewId}`} label={action.label} plain
+                {...(hotkey ? { hotkey } : {})} onPress={() => showView($, b, viewId, action.label, 4)} />
+            })}
+          </Box> : null}
         </Box>
       ))}
     </Box>
@@ -249,16 +276,28 @@ function patternsBody($: EngineInterface, b: Body): RenderElement {
 }
 
 /** Tab 5: the agents table and the swimlane. */
-function agentsBody({ els, e, snap, columns, colorless }: Body): RenderElement {
-  const { Box, Text } = els
+function agentsBody($: EngineInterface, b: Body): RenderElement {
+  const { els, e, snap, columns, colorless } = b
+  const { Box, Button, Text } = els
   const unknown = snap.agents.some(agent => agent.unknown_outcomes)
   const agents = unknown ? snap.agents.map(agent => ({ ...agent, observed_errors: agent.observed_errors ?? agent.errors })) : snap.agents
   const fields = unknown ? [...AGENT_COLUMNS.map(field => field === 'errors' ? 'observed_errors' : field), 'unknown_outcomes'] : AGENT_COLUMNS
+  const spawns = snap.agents
+    .filter((agent): agent is typeof agent & { spawned_by_step: number } =>
+      typeof agent.spawned_by_step === 'number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step >= 0)
   return (
     <Box flexDirection="column" gap={1}>
       {snap.tools.unknown ? <Text dimColor wrap="wrap">{`${fmtInt(snap.tools.unknown)} tool outcomes unknown; error counts show observed failures.`}</Text> : null}
       {MdTable({ els, rows: agents, columns: fields, limit: TABLE_ROWS, width: columns })}
-      <Text dimColor>Activity by step · /obs view agent_swimlane for details</Text>
+      {spawns.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        {spawns.map((agent, i) => <Button key={`spawn:${agent.id}:${agent.spawned_by_step}`} plain
+          {...(i === 0 ? { hotkey: 'g' } : {})} label={`${agent.label} · step #${agent.spawned_by_step}`}
+          onPress={() => showStep($, b, agent.spawned_by_step, -1, undefined, 5)} />)}
+      </Box> : null}
+      <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        <Text dimColor>Activity by step</Text>
+        <Button key="agent-swimlane" hotkey="v" label="Agent swimlane" plain onPress={() => showView($, b, 'agent_swimlane', 'Agent swimlane', 5)} />
+      </Box>
       {Swimlane({ els, surface: e.surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless })}
     </Box>
   )
@@ -291,6 +330,8 @@ function contextBody({ els, e, snap, columns, usage, colorless, pinned }: Body):
 }
 
 function tabBody($: EngineInterface, tab: number, b: Body): RenderElement {
+  const viewDetail = activeViewDetail($, b, tab)
+  if (viewDetail) return viewDetail
   switch (tab) {
     case 2:
       return toolsBody(b)
@@ -299,7 +340,7 @@ function tabBody($: EngineInterface, tab: number, b: Body): RenderElement {
     case 4:
       return patternsBody($, b)
     case 5:
-      return agentsBody(b)
+      return agentsBody($, b)
     case 6:
       return contextBody(b)
     case 7:
@@ -444,7 +485,8 @@ export function renderPane(
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
         {TABS.map((label, i) => {
           const n = i + 1
-          const title = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : String(n)
+          const initials = ['M', 'T', 'I', 'P', 'A', 'C', 'S']
+          const title = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : initials[i]!
           const style = n === tab ? { variant: 'primary' as const } : { dimColor: true }
           return <Button key={`tab:${n}`} label={n === tab ? `▸ ${title}` : title} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras)} />
         })}
