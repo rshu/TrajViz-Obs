@@ -9,7 +9,7 @@ import type { Snapshot } from '../src/types.js'
 type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string }
 type Widget = {
   kind: string; children?: Widget[]; text?: string; cols?: number; color?: string
-  title?: string; label?: string; open?: boolean; wrap?: boolean; selectable?: boolean
+  title?: string; label?: string; badge?: string; open?: boolean; wrap?: boolean; selectable?: boolean
   onToggle?(event: { open: boolean }): void
   onPress?(): void; onPointerDown?(event: { nx: number }): void; shapes?: Shape[]
 }
@@ -92,7 +92,10 @@ test('Health counts are readable without hover and opening reveals evidence, inc
 test('issue titles wrap at narrow widths and only the expanded finding exposes actions', () => {
   const snap = structuredClone(SNAPSHOT)
   const [first, second] = snap.issues
+  first!.steps = [0, 0, 3]
   const view = pane(2, snap, { width: 210 })
+  expect(view.disclosures[0]!.badge).toBe('2 steps')
+  expect(view.nodes.filter(n => n.text === 'Step 0')).toHaveLength(1)
   expect(view.disclosures.map(n => n.open)).toEqual([true, false, false])
   expect(view.disclosures[1]!.label).toContain(second!.title)
   expect(view.nodes.find(n => n.text?.includes(second!.title))).toMatchObject({ wrap: true })
@@ -117,6 +120,66 @@ test('parallel calls with the same title have independent actions across count c
   expect(refreshed.disclosures.map(d => d.open)).toEqual([false, false, true])
   refreshed.press('Preview fix')
   expect(refreshed.commands).toEqual(['auto_fix --issue 12'])
+  snap.issues.pop()
+  expect(current().disclosures.some(d => d.open)).toBe(false)
+})
+
+test.each([
+  ['tool_errors', 'Test failure (1×)', 'recovered_error', 'Test failure (1×)'],
+  ['system_error', 'System error: Read (4×)', 'system_error', 'Frequent system errors: Read (5×)'],
+])('Watch keeps %s details open as the diagnosis changes', (category, title, updatedCategory, updatedTitle) => {
+  const snap = structuredClone(SNAPSHOT)
+  const finding = { ...snap.issues[0]!, category, title }
+  snap.issues = [snap.issues[1]!, finding]
+  const details: PaneDetails = {}
+  const current = () => pane(2, snap, { details, setDetails: change => Object.assign(details, change) })
+  current().disclosures[1]!.onToggle!({ open: true })
+  Object.assign(finding, { category: updatedCategory, title: updatedTitle, suggestion: 'Updated diagnosis' })
+  const refreshed = current()
+  expect(refreshed.disclosures.map(d => d.open)).toEqual([false, true])
+  expect(refreshed.text).toContain('Updated diagnosis')
+})
+
+test('Watch keeps a growing search streak open and uses its new citations and approval ID', () => {
+  const snap = structuredClone(SNAPSHOT)
+  const streak = {
+    ...snap.issues[0]!, kind: 'antipattern', category: 'fruitless', title: 'Fruitless search streaks (1×)',
+    steps: [8, 9, 10], detail: '3 wasted steps — steps 8-10 (3)', evidence: 'Grep: src', issue_id: 2, auto_fix_id: 2,
+  }
+  snap.issues = [snap.issues[1]!, streak]
+  const details: PaneDetails = {}
+  const current = () => pane(2, snap, { details, setDetails: change => Object.assign(details, change) })
+  current().disclosures[1]!.onToggle!({ open: true })
+  const updated = { ...streak, steps: [...streak.steps, 11], detail: '4 wasted steps — steps 8-11 (4)',
+    issue_id: 1, auto_fix_id: 1 }
+  snap.issues = [updated, snap.issues[0]!]
+  const refreshed = current()
+  expect(refreshed.disclosures.map(d => d.open)).toEqual([true, false])
+  expect(refreshed.text).toContain(updated.detail)
+  expect(refreshed.text).not.toContain(streak.detail)
+  refreshed.press('Step 11')
+  refreshed.press('Preview fix')
+  expect(refreshed.commands).toEqual(['step 11', 'auto_fix --issue 1'])
+})
+
+test.each([
+  ['blind_retry', 'Blind retry of failed Read call', '2 of 2 identical attempts failed — src/a',
+    '3 of 3 identical attempts failed — src/a'],
+  ['redundant_reread', 'Re-read an unchanged file', 'src/a re-read 2× with no write or compaction in between (steps 8, 9)',
+    'src/a re-read 3× with no write or compaction in between (steps 8, 9, 11)'],
+])('Watch distinguishes parallel %s findings when their counts and order change', (category, title, before, after) => {
+  const snap = structuredClone(SNAPSHOT)
+  const finding = { ...snap.issues[0]!, kind: 'antipattern', category, title: title + ' (2×)',
+    steps: [8, 9], evidence: 'Read', detail: before }
+  snap.issues = [{ ...finding, detail: before.replace('src/a', 'src/b') }, finding]
+  const details: PaneDetails = {}
+  const current = () => pane(2, snap, { details, setDetails: change => Object.assign(details, change) })
+  current().disclosures[1]!.onToggle!({ open: true })
+  snap.issues = [{ ...finding, title: title + ' (3×)', steps: [8, 9, 11], detail: after }, snap.issues[0]!]
+  const refreshed = current()
+  expect(refreshed.disclosures.map(d => d.open)).toEqual([true, false])
+  expect(refreshed.text).toContain(after)
+  expect(refreshed.text).not.toContain('src/b')
 })
 
 test('the Rune overview fits docked and expanded widths, and gives the verdict and top issue priority', () => {

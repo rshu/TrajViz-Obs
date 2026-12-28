@@ -397,6 +397,11 @@ class _Projection:
                     detail = "; ".join(f"{names[key]} recorded for {fields[key]['observed']}/{fields[key]['total']} steps"
                                        for key in missing)
                 row.update(status="unavailable", label="N/A", detail=detail)
+            elif row["metric"] == "Tool Success":
+                row["detail"] = row["detail"].replace("— 1 failures out of", "— 1 failure out of")
+            elif row["metric"] == "Errors":
+                noun = "call" if row["detail"].startswith("1 failed tool ") else "calls"
+                row["detail"] = row["detail"].replace("failed tool call(s)", f"failed tool {noun}")
         return rows
 
     @cached_property

@@ -136,6 +136,18 @@ def test_all_missing_native_usage_and_outcomes_are_unknown_without_changing_cano
     assert run.to_dict(include_raw=True) == original and path.read_bytes() == before
 
 
+@pytest.mark.parametrize("failed, noun", [(1, "call"), (2, "calls")])
+def test_health_describes_failed_calls(native_run, failed, noun):
+    calls = [{"type": "tool", "id": str(i), "name": "read",
+              "state": {"status": "error" if i < failed else "completed", "input": {}}}
+             for i in range(6 * failed)]
+    _, run = native_run([message(content=calls)])
+    details = {row["metric"]: row["detail"] for row in project_analysis(run).verdicts}
+    assert f"{failed} failed tool {noun}" in details["Errors"]
+    assert "call(s)" not in details["Errors"]
+    assert details["Tool Success"].endswith(f"{failed} failure{'s' if failed > 1 else ''} out of {6 * failed} calls")
+
+
 def test_partial_tool_outcomes_show_observed_failures_without_guessing_success(native_run):
     calls = [{"type": "tool", "id": status, "name": "read", "state": {"status": status, "input": {}}}
              for status in ("completed", "error", "running")]

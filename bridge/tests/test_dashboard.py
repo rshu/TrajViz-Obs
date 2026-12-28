@@ -663,6 +663,17 @@ def test_dashboard_rejects_nonpositive_window(fixture_session, run_cli):
     assert code == 2 and out["error"]["code"] == "usage"
 
 
+def test_offline_summary_with_charts_only(fixture_session, tmp_path):
+    # Start fresh so the live UI imported during test collection cannot mask a dependency on Gradio.
+    output = tmp_path / "offline.html"
+    subprocess.run([
+        sys.executable, "-c",
+        "import sys; sys.modules['gradio'] = None; from trajviz_obs import cli; sys.exit(cli.main(sys.argv[1:]))",
+        "dashboard", "--transcript", str(fixture_session), "--html", str(output),
+    ], cwd=Path(__file__).resolve().parents[1], check=True, timeout=60)
+    assert "97% cache hit" in output.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("dark", [False, True])
 def test_dashboard_writes_offline_html_without_starting_a_server(fixture_session, tmp_path, monkeypatch, run_cli, dark):
     from trajviz_obs import dashboard_cmd

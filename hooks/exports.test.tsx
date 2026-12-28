@@ -134,6 +134,14 @@ const STEPS_VIEW = {
   inline: { table: STEPS_TABLE },
 }
 
+test('a single issue has a singular row count in both the heading and agent context', async ($, on) => {
+  host(on, { bridge: { view: json({ ...STEPS_VIEW, rows_total: 1, inline: { data: [{ step: 1 }] } }) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const out = await obs($, 'view steps --json')
+  expect(out.text!.split('\n')[0]).toBe('obs view steps · Steps · 1 row')
+  expect(out.context![0]).toContain('(table, 1 row)')
+})
+
 test('view passes paging flags, draws the inline table and names the file in context', async ($, on) => {
   const { ran } = host(on, { bridge: { view: json(STEPS_VIEW) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })

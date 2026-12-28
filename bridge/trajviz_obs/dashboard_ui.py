@@ -94,7 +94,8 @@ _CSS = """
 .obs-dashboard .obs-metric-toggle { display: none; }
 .obs-dashboard .obs-summary-status, .obs-dashboard .obs-summary-status > .block,
 .obs-dashboard .obs-summary-status .html-container { padding: 0 !important; }
-/* The label badge shares a parent with data loss warnings. Keep warnings first. */
+/* Keep data loss warnings first in reading order. Only defer the standalone label badge. */
+.obs-dashboard .overview-kpi-strip, .obs-dashboard .obs-findings,
 .obs-dashboard .obs-summary-status:has(.summary-banner, [role="alert"]) { order: -1; }
 .obs-dashboard [data-help]::after { left: 0; transform: none; max-width: 100%; }
 /* Let issue cards and their actions scroll with the page. */
@@ -113,6 +114,7 @@ _CSS = """
   border: solid var(--ov-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .obs-dashboard [open] > summary.overview-issue-head::after { transform: translateY(-2px) rotate(45deg); }
 .obs-dashboard summary.overview-issue-head .overview-issue-index { min-width: 0; }
+.obs-dashboard [open] > summary.overview-issue-head .overview-issue-label-ai { display: none; }
 .obs-dashboard summary.overview-issue-head .overview-issue-title { flex: 1; min-width: 0; line-height: 1.5; }
 .obs-dashboard .overview-issue-card :is(.overview-issue-why, .overview-issue-action) {
   font-size: 13px; margin: 0 0 8px; color: var(--ov-text); line-height: 1.55; }
@@ -1023,6 +1025,5 @@ def _focus_overview(page: gr.Blocks) -> None:
     for column in warnings:
         column.elem_classes = [*(column.elem_classes or []), "obs-summary-status"]
     for child in findings:
-        if isinstance(child, gr.HTML):
-            child.elem_classes = [*(child.elem_classes or []), "obs-findings"]
-    summary.children[:0] = [*cards, *findings, *warnings]
+        child.elem_classes = [*(child.elem_classes or []), "obs-findings"]
+    summary.children[:0] = [*warnings, *cards, *findings]

@@ -120,12 +120,12 @@ def _token_presenters():
     return panel, contexts, render, method
 
 
-def token_presenters(clone):
+def token_presenters():
     """Use the same evidence coverage for the summary and the selected step."""
-    from agent_trajviz.insight.presenters.overview import build_token_summary_html
+    from .dashboard_metrics import token_summary_html
 
     return {
-        "build_token_summary_html": clone(build_token_summary_html, {"field_observed": dashboard_field_observed}),
+        "build_token_summary_html": token_summary_html,
         "build_token_step_panel_html": _token_presenters()[0],
     }
 

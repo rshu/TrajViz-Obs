@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .native_quality import _clone_native_function
+from .native_quality import _clone_native_function, dashboard_field_observed
 
 METRIC_TRANSLATIONS = {
     "Partial coverage: {observed}/{total} recorded": "记录不完整：已记录 {observed}/{total} 项",
@@ -22,6 +22,14 @@ _TOKEN_LABELS = {
     "Cache read": "cache_read", "Cache write": "cache_write",
 }
 _DURATION_LABELS = {"Avg duration", "Med / P95", "Max duration"}
+
+
+def token_summary_html(session) -> str:
+    """Share the coverage check with charts-only HTML exports without importing Gradio."""
+    from agent_trajviz.insight.presenters.overview import build_token_summary_html
+
+    render = _clone_native_function(build_token_summary_html, {"field_observed": dashboard_field_observed})
+    return render(session)
 
 
 def metric_strip(markup: str) -> str:

@@ -433,15 +433,19 @@ def _dashboard_overview_presenter():
 
 
 def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
-    """Use the same Deep Dive and Patterns in the downloadable and live dashboard."""
+    """Keep the token summary, Deep Dive and Patterns consistent with the live dashboard."""
     from agent_trajviz.insight import report
 
     from .dashboard_language import localize_report, localized_warnings
+    from .dashboard_metrics import token_summary_html
     from .dashboard_patterns import PATTERNS_CSS, render_patterns
 
     def localized(session, **kwargs):
         def section(title, inner):
-            if title == "Patterns":
+            if title == "Summary":
+                # The native report omits the live token chart's coverage-aware summary.
+                inner += token_summary_html(session)
+            elif title == "Patterns":
                 inner = render_patterns(session.shown, workflow_links=False) + inner
             return report._section(title, inner)
 
@@ -486,7 +490,7 @@ def _dashboard_load_packer():
                 "build_execution_gantt_chart": timeline_builder(),
                 "view_figure": overview_figure,
             }),
-            **token_presenters(clone),
+            **token_presenters(),
         }),
     }
     units = tuple(replace(unit, pack=packers.get(unit.name, unit.pack)) for unit in load.LOAD_UNITS)

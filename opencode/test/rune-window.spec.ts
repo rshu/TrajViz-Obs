@@ -127,8 +127,9 @@ test('native disclosures follow the chosen finding across refreshes and stay loc
   h.command.run()
   await h.settle()
   const panel = h.items().find(n => n.key === 'obs-panel')
-  expect(panel.keys).toContain('alt+ArrowDown')
-  panel.onKey({ keyName: 'alt+ArrowDown' })
+  // Desktop reserves this shortcut for switching sessions.
+  expect(panel.keys).not.toContain('alt+ArrowDown')
+  disclosures()[0].onToggle({ open: true })
   expect(h.find(SNAPSHOT.health[0]!.detail)).toBeDefined()
   h.press('Issues')
   disclosures()[2].onToggle({ open: true })

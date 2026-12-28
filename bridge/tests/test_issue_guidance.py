@@ -66,6 +66,7 @@ def test_guidance_preserves_native_grouped_cards_and_ai_actions(fixture_run):
     assert live.count("<details open class='overview-issue-card'") == 1
     assert live.count("<details class='overview-issue-card'") == len(rows) - 1
     assert live.count("<summary class='overview-issue-head'>") == len(rows)
+    assert live.count("overview-issue-label-ai'>AI</span></summary>") == 1
     assert live.count("obs-issue-actions") == len(rows)
     for number in range(1, len(rows) + 1):
         assert live.count(f'data-issue-index="{number}"') == 1
@@ -106,6 +107,17 @@ def test_cache_hit_rate_uses_the_chart_denominator_only(fixture_run):
     assert loaded.metrics["tokens"] == tokens
 
 
+def test_saved_token_summary_omits_rate_for_partial_cache_coverage(fixture_run, tmp_path):
+    loaded = session.session_from_run(fixture_run)
+    step = next(step for step in loaded.steps if step.get("role") == "assistant")
+    step["_metrics_unavailable_fields"] = ["Cache Write"]
+    dest = tmp_path / "partial.html"
+    write_dashboard_report(write_report_file, loaded, dest=str(dest), dark=False, inline_plotly=False)
+    saved = dest.read_text()
+    assert "Largest step:" in saved
+    assert "% cache hit" not in saved
+
+
 def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp_path, monkeypatch):
     monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path / "gradio"))
     settings = SimpleNamespace(config=SimpleNamespace(ready=False, missing=("ANALYZE_API_KEY",)))
@@ -134,6 +146,9 @@ def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp
         write_dashboard_report(write_report_file, session.session_from_run(run), dest=str(dest),
                                dark=False, inline_plotly=False)
         saved = dest.read_text()
+        summary = next(loaded[block] for block in loaded if "token-summary-wrap" in (block.elem_classes or []))
+        assert "97% cache hit" in summary and "缓存命中 97%" in summary
+        assert saved.count(summary) == 1
         assert "data-issue-index=" not in saved
         assert "obs-metric-toggle" not in saved and "obs-issue-actions" not in saved
         assert ">Step numbers refer to the recorded trajectory.</span>" in saved

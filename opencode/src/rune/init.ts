@@ -355,9 +355,6 @@ export = plugin.defineWindow(ctx => {
           r: refreshNow, d: () => run('dashboard'), f: expand, x: () => layout.ClosePanel('main'),
           Escape: () => ctx.GetService('Composer').Focus(), Tab: () => pick(v.tab + 1), 'shift+Tab': () => pick(v.tab - 1),
         }
-        if (v.tab === 0 && v.snapshot && !v.snapshot.empty && v.snapshot.health.length) {
-          shortcuts['alt+ArrowDown'] = () => setDetails({ health: !v.details?.health })
-        }
         if (v.tab === 6) shortcuts.e = toggleErrors
         if (v.target) shortcuts['0'] = () => start('')
         else shortcuts.w = () => start('watch')

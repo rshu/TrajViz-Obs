@@ -43,6 +43,8 @@ def _guided_card(issue, number, *, workflow_links):
     if not (workflow_links and head and end and frame.startswith("<div ") and body.endswith("</div>")):
         return card
     opened = " open" if number == 1 else ""
+    if issue.judgment is not None:
+        title += "<span class='overview-issue-label overview-issue-label-ai'>AI</span>"
     evidence, guidance, controls = body.removesuffix("</div>").partition(details)
     return (
         frame.replace("<div ", f"<details{opened} ", 1)

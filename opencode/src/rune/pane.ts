@@ -49,6 +49,30 @@ function issueBody(issue: Issue, index: number, steps: number[], opts: Options, 
   return ui.col({ w: 'full', gap: 6 }, body)
 }
 
+// Rollups rewrite their counts and step ranges as Watch collects more evidence.
+// Keep the query or path for independent calls that began on the same step.
+function issueIdentity(issue: Issue, firstStep: number | undefined) {
+  const { kind, evidence } = issue
+  // Recovery changes the advice, not the failure that the user is inspecting.
+  const category = issue.category === 'recovered_error' ? 'tool_errors' : issue.category
+  let title = category === 'cascade' ? '' : issue.title.replace(/ \(\d+×\)$/, '')
+  if (category === 'system_error') title = title.replace(/^(?:Frequent system errors|System error): /, '')
+  let detail = issue.detail
+  switch (category) {
+    case 'fruitless': case 'oversized_output': case 'stalled_plan': case 'unvalidated_writes':
+    case 'compaction_grew': case 'compaction_premature': case 'edit_thrash': case 'cascade':
+      detail = ''
+      break
+    case 'blind_retry':
+      detail = detail.replace(/^\d+ of \d+ identical attempts failed — /, '')
+      break
+    case 'redundant_reread':
+      detail = detail.replace(/ re-read \d+× with no write or compaction in between \(steps [\d, ]+\)$/, '')
+      break
+  }
+  return JSON.stringify([kind, category, title, firstStep, evidence, detail])
+}
+
 function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
   const total = snap.counts.issues ?? snap.issues.length
   const nodes: UiNode[] = [heading((summary && total ? 'Top issue' : 'Issues') + (total ? ' · ' + total + (summary ? ' total' : '') : ''))]
@@ -58,12 +82,9 @@ function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
   const occurrences = new Map<string, number>()
   shown.forEach((issue, index) => {
     const tone = issue.kind === 'error' ? 'danger' : 'warning'
-    const steps = issueSteps(issue)
+    const steps = [...new Set(issueSteps(issue))]
     const title = safeText(issueLabel(issue, index, opts.live))
-    // Watch can rerank findings, renumber IDs and update occurrence counts.
-    // Parallel calls on one step can even share a title and evidence excerpt.
-    const identity = JSON.stringify([issue.kind, issue.category, issue.title.replace(/ \(\d+×\)$/, ''),
-      steps[0], issue.evidence, issue.detail])
+    const identity = issueIdentity(issue, steps[0])
     const occurrence = occurrences.get(identity) ?? 0
     occurrences.set(identity, occurrence + 1)
     const key = occurrence + ':' + identity
@@ -105,7 +126,7 @@ function health(snap: Snapshot, opts: Options) {
     ])
   }) : []
   const nodes = [ui.collapsible({
-    key: 'obs-health', w: 'full', title: 'Health', open, size: 'small', help: 'Toggle health details · Alt+↓',
+    key: 'obs-health', w: 'full', title: 'Health', open, size: 'small', help: 'Toggle health details',
     label: ['Health', ...counts.map(item => item.label)].join(' · '),
     onToggle: event => opts.setDetails({ health: event.open }),
   }, children)]

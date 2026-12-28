@@ -228,7 +228,7 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert status in summary.children and status not in app.children
     assert status.children == status_children
     assert "obs-summary-status" in status.elem_classes
-    assert summary.children.index(cards) < summary.children.index(actions) < summary.children.index(status)
+    assert summary.children.index(status) < summary.children.index(cards) < summary.children.index(actions)
     token_row = next(child for child in summary.children if isinstance(child, gr.Row)
                      and any(plot.elem_id == "token-chart" for plot in child.children))
     guide = next(child for child in summary.children if child.elem_id == "obs-summary-chart-guide")
