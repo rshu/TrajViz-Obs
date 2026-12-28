@@ -4,7 +4,6 @@ from functools import cache
 from html import escape
 
 from agent_trajviz.i18n import paired_text
-from agent_trajviz.insight import issue_export
 from agent_trajviz.insight.presenters import issues
 
 from .fix_comparison import REASONS, comparison, percent_delta
@@ -163,6 +162,9 @@ def guided_issues_renderer():
 
 def guided_issues_download():
     """Extend the browser's evidence-rich JSON while preserving its native fields and schema."""
+    # The live JSON exporter imports the assistant's HTTP client. Offline charts do not need it.
+    from agent_trajviz.insight import issue_export
+
     def pack(issue, number, steps):
         return issue_row(issue, number) | issue_export._pack_issue(issue, number, steps)
 

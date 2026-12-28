@@ -664,11 +664,12 @@ def test_dashboard_rejects_nonpositive_window(fixture_session, run_cli):
 
 
 def test_offline_summary_with_charts_only(fixture_session, tmp_path):
-    # Start fresh so the live UI imported during test collection cannot mask a dependency on Gradio.
+    # Start fresh so imports during test collection cannot mask dependencies on the UI or assistant.
     output = tmp_path / "offline.html"
     subprocess.run([
         sys.executable, "-c",
-        "import sys; sys.modules['gradio'] = None; from trajviz_obs import cli; sys.exit(cli.main(sys.argv[1:]))",
+        ("import sys; sys.modules['gradio'] = sys.modules['requests'] = None; "
+         "from trajviz_obs import cli; sys.exit(cli.main(sys.argv[1:]))"),
         "dashboard", "--transcript", str(fixture_session), "--html", str(output),
     ], cwd=Path(__file__).resolve().parents[1], check=True, timeout=60)
     assert "97% cache hit" in output.read_text(encoding="utf-8")
