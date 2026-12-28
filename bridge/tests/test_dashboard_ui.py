@@ -229,6 +229,12 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert status.children == status_children
     assert "obs-summary-status" in status.elem_classes
     assert summary.children.index(status) < summary.children.index(cards) < summary.children.index(actions)
+    # The secondary button theme must override both hover colors together.
+    assert "obs-findings" in actions.elem_classes
+    css = presentation("insight", dashboard.insight_presentation())["css"]
+    colors = css.split(".obs-findings button.secondary {", 1)[1].split("}", 1)[0]
+    assert "--button-secondary-background-fill-hover: var(--ov-link-hover-bg)" in colors
+    assert "--button-secondary-text-color-hover: var(--ov-accent)" in colors
     token_row = next(child for child in summary.children if isinstance(child, gr.Row)
                      and any(plot.elem_id == "token-chart" for plot in child.children))
     guide = next(child for child in summary.children if child.elem_id == "obs-summary-chart-guide")

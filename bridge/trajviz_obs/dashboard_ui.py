@@ -139,6 +139,15 @@ _CSS = """
 .obs-dashboard #overview-issues :is(summary, button):focus-visible, .obs-dashboard .obs-recap summary:focus-visible {
   outline: 2px solid var(--ov-accent); outline-offset: 2px; border-radius: 4px; }
 .obs-dashboard .obs-findings .html-container { padding: 0 !important; }
+/* Gradio's dark hover text otherwise lands on the native light button fill. */
+.obs-dashboard .obs-findings button.secondary {
+  --button-secondary-background-fill: var(--ov-card);
+  --button-secondary-background-fill-hover: var(--ov-link-hover-bg);
+  --button-secondary-text-color: var(--ov-text);
+  --button-secondary-text-color-hover: var(--ov-accent);
+}
+.obs-dashboard .obs-findings button.secondary:focus-visible {
+  outline: 2px solid var(--ov-accent); outline-offset: 2px; }
 .obs-dashboard .agent-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .obs-dashboard .agent-card { min-width: 0; max-width: none; overflow-wrap: anywhere; }
 .obs-dashboard .agent-card-header { flex-wrap: wrap; }
