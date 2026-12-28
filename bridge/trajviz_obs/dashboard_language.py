@@ -243,11 +243,14 @@ def dashboard_guide(kind: str) -> str:
     from agent_trajviz.i18n import paired_text as pair
 
     if kind == "insight":
-        return f"""<section class="obs-guide" aria-label="Dashboard guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
+        return f"""<section class="obs-guide obs-session-guide" aria-label="Dashboard guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
     data-tv-i18n-en="Dashboard guide" data-tv-i18n-zh="面板使用指南">
-<div class="obs-guide-header"><h1>TrajViz Obs</h1><p>{pair("Session health, evidence, and comparisons.", "会话概况、问题证据与轨迹对比")}</p>
-<a class="obs-guide-charts" href="#obs-summary-chart-guide">{pair("Chart guide", "图表说明")}</a></div>
-<details><summary>{pair("How to use this dashboard", "如何使用这个面板")}</summary><div class="obs-guide-grid">
+<h1><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+<rect width="28" height="28" rx="8" fill="#254edb"/>
+<path d="M5 16h4l3-8 4 12 3-8h4" fill="none" stroke="white" stroke-width="2.2" stroke-linejoin="round"/>
+</svg>TrajViz Obs</h1>
+<a class="obs-guide-charts" href="#obs-summary-chart-guide">{pair("Chart guide", "图表说明")}</a>
+<details><summary>{pair("Quick start", "快速入门")}</summary><div class="obs-guide-grid">
 <p><strong>{pair("1 · Overview", "1 · 概览")}</strong>{pair(
     "Review issues in Summary. Select Analyze issue with AI to discuss a finding in the sidebar. See Deep Dive for context growth.",
     "在“摘要”中查看问题，选择“AI 深入分析”在侧栏中讨论。在“详细分析”中查看上下文增长情况。")}</p>

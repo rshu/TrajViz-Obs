@@ -31,8 +31,39 @@ def _guided_card(issue, number, *, workflow_links):
     # Keep the native evidence and AI action after the guidance. Both are optional.
     for marker in ("<details class='overview-issue-tech'>", "<button type='button' class='overview-issue-analyze'"):
         if marker in card:
-            return card.replace(marker, details + marker, 1)
-    return card.removesuffix("</div>") + details + "</div>"
+            card = card.replace(marker, details + marker, 1)
+            break
+    else:
+        card = card.removesuffix("</div>") + details + "</div>"
+
+    # Keep all evidence visible in passive reports. In the live view use the
+    # existing, localized title as a native keyboard-operable disclosure.
+    frame, head, content = card.partition("<div class='overview-issue-head'>")
+    title, end, body = content.partition("</div>")
+    if not (workflow_links and head and end and frame.startswith("<div ") and body.endswith("</div>")):
+        return card
+    opened = " open" if number == 1 else ""
+    evidence, guidance, controls = body.removesuffix("</div>").partition(details)
+    return (
+        frame.replace("<div ", f"<details{opened} ", 1)
+        + f"<summary class='overview-issue-head'>{title}</summary>"
+        + evidence + f"<div class='obs-issue-actions'>{guidance}{controls}</div></details>"
+    )
+
+
+def _issue_text(key, **values):
+    if key == "Ranked problems — click a step to open Workflow; expand Why for context":
+        return paired_text("Select a step to inspect it in Workflow", "选择步骤，在工作流中查看证据")
+    if key == "Ranked problems — step numbers refer to the recorded trajectory; expand Why for context":
+        return paired_text("Step numbers refer to the recorded trajectory.", "步骤编号对应原始轨迹。")
+    return issues.ui_text(key, **values)
+
+
+def _summary_numbers(steps, metrics):
+    # The native story divides cache reads by reads + input, ignoring cache
+    # writes and missing observations. Leave cache hit rate to the token chart.
+    tokens = metrics.get("tokens") or {}
+    return issues._run_numbers_html(steps, {**metrics, "tokens": {"total": tokens.get("total")}})
 
 
 _VERDICTS = {
@@ -96,8 +127,30 @@ def guided_issues_renderer():
     children = clone(issues._issue_group_children_html, {"_issue_card": _guided_card})
     group = clone(issues._issue_group_html, {"_issue_card": _guided_card, "_issue_group_children_html": children})
     cards = clone(issues._issue_cards_html, {"_issue_group_html": group})
-    render = clone(issues.render_overview_issues_html, {"_issue_cards_html": cards})
-    native = clone(issues.build_overview_issues_html, {"render_overview_issues_html": render})
+    render = clone(issues.render_overview_issues_html, {"_issue_cards_html": cards, "ui_text": _issue_text})
+    summary = clone(issues.build_run_summary_html, {"_run_numbers_html": _summary_numbers})
+    # An expanded top finding already shows the title and action. Retain the
+    # native verdict for empty states (including limited evidence) and reports.
+    live = clone(render, {"_verdict_banner_html": lambda *args, **kwargs: ""})
+
+    def ranked(rows, *, run_summary, workflow_links, **options):
+        if not workflow_links or not rows:
+            return render(rows, run_summary=run_summary, workflow_links=workflow_links, **options)
+        # Keep task/outcome and progress visible. A metrics-only recap duplicates
+        # the KPI strip, so give it a separate disclosure below the findings.
+        recap = ""
+        if run_summary.count("class='ov-run-row'") == 1:
+            recap = ("<details class='obs-recap'><summary>" + paired_text("Run metrics", "运行指标")
+                     + "</summary>" + run_summary + "</details>")
+            run_summary = ""
+        panel = live(rows, workflow_links=True, **options)
+        urgent = any(row.kind in {"error", "risk"} for row in rows)
+        label = paired_text("Needs attention", "需要关注") if urgent else paired_text("Review findings", "优先排查")
+        return run_summary + panel.replace(issues.ui_text("Issues"), label, 1) + recap
+
+    native = clone(issues.build_overview_issues_html, {
+        "render_overview_issues_html": ranked, "build_run_summary_html": summary,
+    })
 
     def overview(session, **kwargs):
         report = comparison(session.run)

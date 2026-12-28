@@ -2,15 +2,20 @@ import { beforeAll, expect, test } from 'bun:test'
 import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
+import { PARTIAL_SNAPSHOT } from '../../hooks/testdata/quality.js'
+import type { PaneDetails } from '../src/rune/pane.js'
 import type { Snapshot } from '../src/types.js'
 
 type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string }
 type Widget = {
   kind: string; children?: Widget[]; text?: string; cols?: number; color?: string
+  title?: string; label?: string; open?: boolean; wrap?: boolean; selectable?: boolean
+  onToggle?(event: { open: boolean }): void
   onPress?(): void; onPointerDown?(event: { nx: number }): void; shapes?: Shape[]
 }
 type Options = {
   width: number; errorsOnly: boolean; toggleErrors(): void; live: boolean; busy: boolean; run(command: string): void
+  details?: PaneDetails; setDetails(change: PaneDetails): void
 }
 let renderPane: (snap: Snapshot, tab: number, options: Options) => Widget[]
 
@@ -21,7 +26,7 @@ beforeAll(async () => {
     write: false, format: 'cjs', target: 'es2021', external: ['@opencode/ui'] })
   const ui = {
     text: (text: string, props: object) => ({ kind: 'text', text, ...props }),
-    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'button'].map(kind => [kind,
+    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'button', 'collapsible'].map(kind => [kind,
       (props: object, children?: Widget[]) => ({ kind, ...props, children })])),
   }
   const module = { exports: {} as { renderPane: typeof renderPane } }
@@ -40,9 +45,10 @@ function pane(tab: number, snap = structuredClone(SNAPSHOT), options: Partial<Op
     widget.children?.forEach(visit)
   }
   renderPane(snap, tab, { live: true, width: 360, busy: false, errorsOnly: false,
-    run(args) { commands.push(args) }, toggleErrors() { commands.push('toggle') }, ...options }).forEach(visit)
+    run(args) { commands.push(args) }, toggleErrors() { commands.push('toggle') }, setDetails() {}, ...options }).forEach(visit)
   return {
     commands, nodes, text: nodes.map(n => n.text).filter(Boolean).join('\n'),
+    disclosures: nodes.filter(n => n.kind === 'collapsible'),
     canvas: nodes.filter(n => n.kind === 'canvas'),
     press: (text: string) => nodes.find(n => n.kind === 'button' && n.text === text)!.onPress!(),
   }
@@ -60,6 +66,57 @@ test('the Rune Patterns pane opens cited steps in the viewed session', () => {
   view.press('Step 0')
   view.press('Step 142')
   expect(view.commands).toEqual(['step 0', 'step 142'])
+})
+
+test('Health counts are readable without hover and opening reveals evidence, including unrated checks', () => {
+  const details: PaneDetails = {}
+  const options = { width: 210, details, setDetails: (change: PaneDetails) => Object.assign(details, change) }
+  const summary = pane(0, SNAPSHOT, options)
+  expect(summary.disclosures[0]).toMatchObject({ title: 'Health', open: false })
+  expect(summary.text).toContain('! 2 warnings')
+  expect(summary.text).toContain('✓ 2 good')
+  expect(summary.text).not.toContain(SNAPSHOT.health[0]!.detail)
+  summary.disclosures[0]!.onToggle!({ open: true })
+  const full = pane(0, SNAPSHOT, options)
+  expect(full.text).toContain('Tool success 96% · ✓ Good')
+  expect(full.text).toContain(SNAPSHOT.health[0]!.detail)
+  const partial = pane(0, PARTIAL_SNAPSHOT, options)
+  expect(partial.text).toContain('Tool success · — Unavailable')
+  expect(partial.text).toContain('One outcome was not recorded')
+  expect(partial.text).not.toMatch(/N\/A|✓ Good/)
+  partial.disclosures[0]!.onToggle!({ open: false })
+  expect(pane(0, PARTIAL_SNAPSHOT, options).text).toContain('— 2 unrated')
+  expect(pane(0, { ...SNAPSHOT, health: [] }).disclosures).toHaveLength(0)
+})
+
+test('issue titles wrap at narrow widths and only the expanded finding exposes actions', () => {
+  const snap = structuredClone(SNAPSHOT)
+  const [first, second] = snap.issues
+  const view = pane(2, snap, { width: 210 })
+  expect(view.disclosures.map(n => n.open)).toEqual([true, false, false])
+  expect(view.disclosures[1]!.label).toContain(second!.title)
+  expect(view.nodes.find(n => n.text?.includes(second!.title))).toMatchObject({ wrap: true })
+  expect(view.nodes.find(n => n.text === first!.evidence)).toMatchObject({ wrap: true, selectable: true })
+  expect(view.text).not.toContain(second!.evidence)
+  expect(view.nodes.filter(n => n.text === 'Ask AI')).toHaveLength(1)
+  expect(pane(2, snap, { details: { issue: null } }).text).not.toContain('Ask AI')
+})
+
+test('parallel calls with the same title have independent actions across count changes', () => {
+  const snap = structuredClone(SNAPSHOT)
+  const issue = { ...snap.issues[0]!, title: 'Empty searches (2×)', steps: [8], evidence: 'Search', detail: 'a' }
+  snap.issues = [issue, { ...issue, detail: 'b', auto_fix_id: 12 }, { ...issue }]
+  const details: PaneDetails = {}
+  const current = () => pane(2, snap, { details, setDetails: change => Object.assign(details, change) })
+  current().disclosures[2]!.onToggle!({ open: true })
+  expect(current().disclosures.map(d => d.open)).toEqual([false, false, true])
+  current().disclosures[1]!.onToggle!({ open: true })
+  snap.issues[1]!.title = 'Empty searches (3×)'
+  snap.issues.unshift(snap.issues.pop()!)
+  const refreshed = current()
+  expect(refreshed.disclosures.map(d => d.open)).toEqual([false, false, true])
+  refreshed.press('Preview fix')
+  expect(refreshed.commands).toEqual(['auto_fix --issue 12'])
 })
 
 test('the Rune overview fits docked and expanded widths, and gives the verdict and top issue priority', () => {

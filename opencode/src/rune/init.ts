@@ -11,12 +11,13 @@ import {
   ASK_ISSUE, canReopen, commandDisplay, errorMessage, fixCopyAction, modelCopyAction, privateRetry,
   resultNavigation, safeText, statusLine, TABS, type PageRequest,
 } from '../tui-model.js'
-import { renderPane } from './pane.js'
+import { renderPane, type PaneDetails } from './pane.js'
 import { execute, keyFor, refreshLive, rpc, update, type Job, type Origin } from './transport.js'
 
 type Result = CommandResult & PageRequest
 type State = {
   tab: number; errorsOnly: boolean; target?: Parameters<typeof followTarget>[2]; snapshot?: CommandResult['snapshot']
+  details?: PaneDetails
   initialized?: boolean; job?: Job; controller?: AbortController; progress?: string; error?: string
   last?: Result; version?: string; childRevision?: number; timer?: ReturnType<typeof setTimeout>; draft?: string
 }
@@ -238,7 +239,7 @@ export = plugin.defineWindow(ctx => {
         signal.throwIfAborted()
         if (!job.current()) return
         if (result.snapshot) {
-          if (!refreshing) { v.tab = 0; v.errorsOnly = false }
+          if (!refreshing) { v.tab = 0; v.errorsOnly = false; v.details = undefined }
           v.snapshot = result.snapshot
           v.version = version
           // File captures have opaque hashed IDs. Keep their original path,
@@ -310,6 +311,7 @@ export = plugin.defineWindow(ctx => {
         const busy = !!v.job, width = props.width - 24
         const pick = (tab: number) => select(s, tab)
         const toggleErrors = () => { v.errorsOnly = !v.errorsOnly; changed.Fire() }
+        const setDetails = (change: PaneDetails) => { v.details = { ...v.details, ...change }; changed.Fire() }
         const run = (args: string) => {
           if (!current(s) || !args) return false
           if (v.target && parseArgs(args).sub === 'auto_fix') {
@@ -344,12 +346,17 @@ export = plugin.defineWindow(ctx => {
         if (v.progress) contents.push(row([note(v.progress, 'text-interactive'), button('Cancel', () => start('cancel'))]))
         if (v.error) contents.push(note(v.error, 'status-danger-strong'))
         if (v.snapshot && !v.snapshot.empty) contents.push(...renderPane(v.snapshot, v.tab, {
-          width, live: !v.target, busy, errorsOnly: v.errorsOnly, toggleErrors, run, openIssues: () => pick(2),
+          width, live: !v.target, busy, errorsOnly: v.errorsOnly, toggleErrors, run,
+          details: v.details, setDetails,
+          openIssues() { v.details = { ...v.details, issue: undefined }; pick(2) },
         }))
         else if (!busy && !v.error) contents.push(note(v.snapshot?.empty ? 'Complete a response and refresh to inspect this session.' : 'Choose Refresh to inspect this session.'))
         const shortcuts: Record<string, () => void> = {
           r: refreshNow, d: () => run('dashboard'), f: expand, x: () => layout.ClosePanel('main'),
           Escape: () => ctx.GetService('Composer').Focus(), Tab: () => pick(v.tab + 1), 'shift+Tab': () => pick(v.tab - 1),
+        }
+        if (v.tab === 0 && v.snapshot && !v.snapshot.empty && v.snapshot.health.length) {
+          shortcuts['alt+ArrowDown'] = () => setDetails({ health: !v.details?.health })
         }
         if (v.tab === 6) shortcuts.e = toggleErrors
         if (v.target) shortcuts['0'] = () => start('')

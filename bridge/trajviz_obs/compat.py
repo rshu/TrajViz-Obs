@@ -389,7 +389,7 @@ def _dashboard_overview_presenter():
 
     from .dashboard_issues import guided_issues_renderer
     from .dashboard_language import localize_kpis
-    from .dashboard_metrics import format_deep_dive_metrics
+    from .dashboard_metrics import format_deep_dive_metrics, metric_strip
     from .native_quality import project_hotspots
 
     def rank_hotspots(rows, *, steps=None):
@@ -425,6 +425,8 @@ def _dashboard_overview_presenter():
         })
         result = native(session, **options)
         result["kpi_html"] = localize_kpis(result["kpi_html"])
+        if options.get("workflow_links", True):
+            result["kpi_html"] = metric_strip(result["kpi_html"])
         return result
 
     return build

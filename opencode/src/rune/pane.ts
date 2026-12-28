@@ -3,14 +3,18 @@ import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metric
 import { comparisonSummary } from '../shared/comparison-summary.js'
 import { issueLabel, statusIcon } from '../shared/display.js'
 import { duration, failures, issueActions, issueDetails, issueSteps, latestPhaseLabel, metricName, metrics, qualitySummary, quantity, safeText, sections } from '../tui-model.js'
-import type { Snapshot } from '../types.js'
+import type { Issue, Snapshot } from '../types.js'
 import { paneCharts } from './charts.js'
 
+/** An unset issue opens the first finding. Null means the user collapsed it. */
+export type PaneDetails = { health?: boolean; issue?: string | null }
 type Options = {
   width: number
   live: boolean
   busy: boolean
   errorsOnly: boolean
+  details?: PaneDetails
+  setDetails(change: PaneDetails): void
   toggleErrors(): void
   run(args: string): void
   openIssues?(): void
@@ -28,36 +32,85 @@ const row = (children: UiNode[]) => ui.row({ w: 'full', wrap: true, align: 'cent
 const button = (opts: Options, caption: string, args: string) =>
   ui.button({ text: caption, size: 'small', disabled: opts.busy, onPress: () => opts.run(args) })
 
+function issueBody(issue: Issue, index: number, steps: number[], opts: Options, summary: boolean) {
+  const commands = issueActions(issue, index, steps[0], opts.live)
+  const body: UiNode[] = []
+  const tip = issue.suggestion || issue.why
+  if (tip) body.push(text(tip))
+  if (!summary) {
+    if (issue.evidence) body.push(text(issue.evidence, { mono: true, size: 12, selectable: true }))
+    for (const line of issueDetails(issue)) body.push(detail(line))
+  }
+  const actions = (summary ? steps.slice(0, 1) : steps).map(step => button(opts, 'Step ' + step, 'step ' + step))
+  actions.push(button(opts, 'Ask AI', commands.analyze))
+  if (commands.preview) actions.push(button(opts, 'Preview fix', commands.preview))
+  if (summary && opts.openIssues) actions.push(ui.button({ size: 'small', text: 'Issues', variant: 'ghost', onPress: opts.openIssues }))
+  body.push(row(actions))
+  return ui.col({ w: 'full', gap: 6 }, body)
+}
+
 function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
   const total = snap.counts.issues ?? snap.issues.length
   const nodes: UiNode[] = [heading((summary && total ? 'Top issue' : 'Issues') + (total ? ' · ' + total + (summary ? ' total' : '') : ''))]
   if (!snap.issues.length) nodes.push(detail(snap.availability?.issues?.status === 'unavailable'
     ? 'Issues unavailable. Required evidence was not recorded.' : 'No observed issues.'))
   const shown = summary ? snap.issues.slice(0, 1) : snap.issues
+  const occurrences = new Map<string, number>()
   shown.forEach((issue, index) => {
     const tone = issue.kind === 'error' ? 'danger' : 'warning'
     const steps = issueSteps(issue)
-    const commands = issueActions(issue, index, steps[0], opts.live)
-    const body = [text(statusIcon(tone) + ' ' + issueLabel(issue, index, opts.live), {
-      color: tone === 'danger' ? ink.danger : 'text-strong', weight: 'semibold',
-    })]
-    const tip = issue.suggestion || issue.why
-    if (tip) body.push(text(tip))
-    if (!summary) {
-      if (issue.evidence) body.push(text(issue.evidence, { mono: true, size: 12, selectable: true }))
-      for (const line of issueDetails(issue)) body.push(detail(line))
-    }
-    const actions = (summary ? steps.slice(0, 1) : steps).map(step => button(opts, 'Step ' + step, 'step ' + step))
-    actions.push(button(opts, 'Ask AI', commands.analyze))
-    if (commands.preview) actions.push(button(opts, 'Preview fix', commands.preview))
-    if (summary && opts.openIssues) actions.push(ui.button({ size: 'small', text: 'Issues', variant: 'ghost', onPress: opts.openIssues }))
-    body.push(row(actions))
-    nodes.push(ui.col({ w: 'full', gap: 6, pad: 10, radius: 8, fill: tone === 'danger' ? 'status-danger-bg' : 'status-warning-bg' }, body))
+    const title = safeText(issueLabel(issue, index, opts.live))
+    // Watch can rerank findings, renumber IDs and update occurrence counts.
+    // Parallel calls on one step can even share a title and evidence excerpt.
+    const identity = JSON.stringify([issue.kind, issue.category, issue.title.replace(/ \(\d+×\)$/, ''),
+      steps[0], issue.evidence, issue.detail])
+    const occurrence = occurrences.get(identity) ?? 0
+    occurrences.set(identity, occurrence + 1)
+    const key = occurrence + ':' + identity
+    const open = summary || (opts.details?.issue === undefined ? index === 0 : opts.details.issue === key)
+    const fill = !open ? 'surface-1' : tone === 'danger' ? 'status-danger-bg' : 'status-warning-bg'
+    const body = () => issueBody(issue, index, steps, opts, summary)
+    nodes.push(ui.col({ w: 'full', gap: 6, pad: 10, radius: 8, fill }, [
+      // Keep the finding in a wrapping label, outside the native single-line header.
+      text(statusIcon(tone) + ' ' + title, { color: tone === 'danger' ? ink.danger : 'text-strong', weight: 'semibold' }),
+      summary ? body() : ui.collapsible({
+        w: 'full', title: 'Details', label: 'Details for ' + title, open, size: 'small', ghost: true,
+        badge: steps.length ? quantity(steps.length, 'step') : undefined,
+        onToggle: event => opts.setDetails({ issue: event.open ? key : null }),
+      }, open ? [body()] : []),
+    ]))
   })
   if (!summary || (!opts.openIssues && total)) nodes.push(row([
     button(opts, 'All issues', 'issues'), button(opts, 'Export JSON', 'issue_export'),
   ]))
   return nodes
+}
+
+function health(snap: Snapshot, opts: Options) {
+  const checks = snap.health.map(check => ({ check, tone: healthRowTone(snap, check) }))
+  const counts = (['danger', 'warning', 'success', 'neutral'] as const).flatMap(tone => {
+    const count = checks.filter(item => item.tone === tone).length
+    if (!count) return []
+    const label = tone === 'danger' ? quantity(count, 'alert') : tone === 'warning' ? quantity(count, 'warning')
+      : count + (tone === 'success' ? ' good' : ' unrated')
+    return [{ tone, label: (statusIcon(tone) || '—') + ' ' + label }]
+  })
+  const open = !!opts.details?.health
+  const children = open ? checks.map(({ check, tone }) => {
+    const name = metricName(check.metric).replace(/^./, ch => ch.toUpperCase())
+    const value = tone === 'neutral' ? '' : ' ' + check.label
+    return ui.col({ w: 'full', gap: 2, py: 4 }, [
+      text(name + value + ' · ' + healthRowLabel(snap, check), { weight: 'medium', color: ink[tone] }),
+      ...(check.detail ? [detail(check.detail)] : []),
+    ])
+  }) : []
+  const nodes = [ui.collapsible({
+    key: 'obs-health', w: 'full', title: 'Health', open, size: 'small', help: 'Toggle health details · Alt+↓',
+    label: ['Health', ...counts.map(item => item.label)].join(' · '),
+    onToggle: event => opts.setDetails({ health: event.open }),
+  }, children)]
+  if (!open) nodes.push(row(counts.map(({ label, tone }) => ui.text(label, { size: 12, color: ink[tone], weight: 'medium' }))))
+  return ui.col({ w: 'full', gap: 4 }, nodes)
 }
 
 function overview(snap: Snapshot, opts: Options) {
@@ -69,14 +122,7 @@ function overview(snap: Snapshot, opts: Options) {
     ]))
   }
   nodes.push(...issues(snap, opts, true))
-  if (snap.health.length) nodes.push(row(snap.health.map(check => {
-    const tone = healthRowTone(snap, check)
-    const verdict = healthRowLabel(snap, check)
-    return ui.text((statusIcon(tone) || '—') + ' ' + metricName(check.metric), {
-      size: 12, color: ink[tone], weight: 'medium',
-      help: safeText([verdict, tone !== 'neutral' && check.label, check.detail].filter(Boolean).join(' · ')),
-    })
-  })))
+  if (snap.health.length) nodes.push(health(snap, opts))
   const items = metrics(snap)
   if (!items.some(item => item.label === 'Cost')) items.push({ label: 'Cost', value: '—', detail: 'Not reported' })
   // Equal, paired cells avoid clipped labels in docked panels.

@@ -1,4 +1,4 @@
-"""Evidence-aware formatting for the native Deep Dive metric cards."""
+"""Responsive Overview cards and evidence-aware Deep Dive metrics."""
 
 from __future__ import annotations
 
@@ -22,6 +22,20 @@ _TOKEN_LABELS = {
     "Cache read": "cache_read", "Cache write": "cache_write",
 }
 _DURATION_LABELS = {"Avg duration", "Med / P95", "Max duration"}
+
+
+def metric_strip(markup: str) -> str:
+    """Keep the full five values in compact layouts and disclose their annotations on demand."""
+    from agent_trajviz.i18n import paired_text
+
+    grid = "<div class='ov-kpi-grid'>"
+    if grid not in markup:
+        return markup
+    return (
+        markup.replace(grid, "<div class='ov-kpi-grid' id='obs-metrics'>", 1)
+        + "<button type='button' class='obs-metric-toggle' aria-controls='obs-metrics' aria-expanded='false'>"
+        + paired_text("Metric details", "指标详情") + "</button>"
+    )
 
 
 def format_deep_dive_metrics(metrics, wall_clock, rows):

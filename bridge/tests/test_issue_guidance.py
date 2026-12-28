@@ -63,8 +63,47 @@ def test_guidance_preserves_native_grouped_cards_and_ai_actions(fixture_run):
     rows[1] = rows[1].with_judgment(IssueJudgment("the command", "Check input"))
     live = guided_issues_renderer()(loaded, issues=rows)
     assert "overview-issue-more" in live and "Check input" in live
+    assert live.count("<details open class='overview-issue-card'") == 1
+    assert live.count("<details class='overview-issue-card'") == len(rows) - 1
+    assert live.count("<summary class='overview-issue-head'>") == len(rows)
+    assert live.count("obs-issue-actions") == len(rows)
+    for number in range(1, len(rows) + 1):
+        assert live.count(f'data-issue-index="{number}"') == 1
     assert live.count("obs-issue-guidance") == len(rows) == live.count("overview-issue-analyze")
     assert "obs-issue-guidance" not in issues.build_overview_issues_html(loaded, issues=rows)
+
+
+def test_triage_preserves_warnings_progress_and_escaped_evidence(fixture_run):
+    loaded = session.session_from_run(fixture_run)
+    render = guided_issues_renderer()
+    rows = [OverviewIssue("error", "bad </summary><script>", "details", steps=(0,))]
+    live = render(loaded, issues=rows)
+    assert "Needs attention" in live and "需要关注" in live
+    assert "expand Why" not in live and "Top issue:" not in live
+    assert "<script>" not in live and "&lt;script&gt;" in live
+    assert "tvGotoWorkflowStep(0)" in live
+    assert live.index("overview-issue-card") < live.index("obs-recap")
+    progress = render(loaded, issues=rows, ai_pending=True, progress=("Checking", "检查中"))
+    assert "obs-recap" not in progress and "检查中" in progress and "aria-live='polite'" in progress
+    done = render(loaded, issues=rows, ai_summary=("Task <one>", "Outcome <two>"))
+    assert "obs-recap" not in done and "Task &lt;one&gt;" in done and "Outcome &lt;two&gt;" in done
+    assert "No major issues detected" in render(loaded, issues=[])
+    loaded.metrics["tool_unknown_outcomes"] = 1
+    limited = render(loaded, issues=[])
+    assert "Limited evidence" in limited and "No major issues detected" not in limited
+    assert "limited evidence" in render(loaded, issues=rows)
+
+
+def test_cache_hit_rate_uses_the_chart_denominator_only(fixture_run):
+    from agent_trajviz.insight.presenters.overview import build_token_summary_html
+
+    loaded = session.session_from_run(fixture_run)
+    tokens = loaded.metrics["tokens"].copy()
+    assert tokens["cache_write"] > 0
+    assert "97% cache hit" in build_token_summary_html(loaded)
+    for live in (True, False):
+        assert "% cache hit" not in guided_issues_renderer()(loaded, workflow_links=live)
+    assert loaded.metrics["tokens"] == tokens
 
 
 def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp_path, monkeypatch):
@@ -80,6 +119,8 @@ def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp
     loader = next(entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load")
     try:
         loaded = loader.fn(str(fixture_session), False, "", request=request)
+        strip = next(block for block in loaded if "overview-kpi-strip" in (block.elem_classes or []))
+        assert "obs-metric-toggle" in loaded[strip]["value"]
         run, payload = (loaded[field] for field in export.inputs)
         rows = issue_export(run)["issues"]
         assert len(rows) == len(payload) > 0
@@ -94,6 +135,9 @@ def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp
                                dark=False, inline_plotly=False)
         saved = dest.read_text()
         assert "data-issue-index=" not in saved
+        assert "obs-metric-toggle" not in saved and "obs-issue-actions" not in saved
+        assert ">Step numbers refer to the recorded trajectory.</span>" in saved
+        assert "insight-step-index" in saved
         panel = suggest.outputs[0]
         markup = [loaded[panel], reset.fn(run.steps, run)[reset.outputs.index(panel)], saved]
         markup.extend(page for page, _ in suggest.fn(run, request=request))
