@@ -39,21 +39,33 @@ _CSS = """
 .obs-dashboard .tabs, .obs-dashboard .tabitem, .obs-dashboard .row, .obs-dashboard .column {
   min-width: 0 !important; max-width: 100%;
 }
+.obs-dashboard:has(#analysis-sidebar.right:not(.open)) { --obs-sidebar-closed: 1; }
 .obs-dashboard .obs-guide { padding: 12px 16px; border: 1px solid var(--ov-border, #dce3ef);
   border-radius: 10px; background: var(--ov-nav-bg, #f8fafc); color: var(--ov-text, #0f172a); }
 .obs-dashboard .obs-dashboard-heading { align-items: start; }
 .obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) { padding: 0; margin: 0; flex: 0 0 auto; }
+.obs-dashboard .obs-dashboard-heading > #tv-app-header {
+  flex: 0 0 calc(104px + var(--obs-sidebar-closed, 0) * 190px) !important;
+  padding-right: calc(var(--obs-sidebar-closed, 0) * 190px) !important; }
 .obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) .form { flex: 0 0 auto; }
 .obs-dashboard .obs-guide-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .obs-dashboard .obs-guide h1 { font-size: 19px; margin: 0; line-height: 1.4; }
 .obs-dashboard .obs-guide details { margin-top: 6px; }
 .obs-dashboard .obs-guide summary { color: var(--ov-accent, #1d4ed8); font-size: 12px; cursor: pointer; }
-.obs-dashboard .obs-guide summary:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
+.obs-dashboard .obs-guide :is(summary, a):focus-visible { outline: 2px solid var(--ov-accent, #2563eb);
+  outline-offset: 3px; border-radius: 4px; }
 .obs-dashboard .obs-guide-block .html-container { padding: 0 !important; }
 .obs-dashboard .obs-guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px; margin-top: 12px; }
 .obs-dashboard .obs-guide p { font-size: 13px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
 .obs-dashboard .obs-guide-charts { font-size: 12px; color: var(--ov-accent, #1d4ed8); text-decoration: underline; }
+.obs-dashboard .obs-guide.obs-session-guide { display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px 18px; padding: 0; background: transparent; border: 0; }
+.obs-dashboard .obs-session-guide h1 { display: flex; align-items: center; gap: 9px; letter-spacing: -.03em; }
+.obs-dashboard .obs-session-guide details { margin: 0; }
+.obs-dashboard .obs-session-guide details[open] { flex-basis: 100%; padding: 12px;
+  background: var(--ov-nav-bg); border-radius: 8px; }
+.obs-dashboard .obs-session-guide :is(a, summary) { padding: 6px 0; font-weight: 550; font-size: 13px; }
 .obs-dashboard #obs-summary-chart-guide { scroll-margin-top: 76px; }
 .obs-dashboard #obs-summary-chart-guide button.section-guide-trigger {
   padding: 0; border: 0; border-bottom: 1px dotted currentColor; background: transparent; font-family: inherit;
@@ -73,22 +85,92 @@ _CSS = """
 .obs-dashboard .overview-kpi-strip { margin: 0; padding: 0 !important; }
 .obs-dashboard .overview-kpi-strip .html-container { padding: 0 !important; }
 .obs-dashboard .ov-kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
-.obs-dashboard .ov-kpi-card { min-width: 0; overflow-wrap: anywhere; }
-.obs-dashboard .ov-kpi-value { font-size: 21px; font-variant-numeric: tabular-nums; }
+.obs-dashboard .ov-kpi-card { min-width: 0; overflow-wrap: anywhere; padding: 12px 14px;
+  box-shadow: none; border-radius: 9px; }
+.obs-dashboard .ov-kpi-card:not([role=link]):hover { box-shadow: none; transform: none; }
+.obs-dashboard .ov-kpi-label { text-transform: none; font-size: 12px; letter-spacing: 0; }
+.obs-dashboard .ov-kpi-card--issues .ov-kpi-value::after { content: " ↓"; font-size: 16px; color: var(--ov-accent); }
+.obs-dashboard .ov-kpi-value { font-size: 22px; font-variant-numeric: tabular-nums; }
 .obs-dashboard .ov-kpi-breakdown { max-height: 3.8em; }
+.obs-dashboard .ov-kpi-card[data-status=bad] .ov-kpi-sub + div[style] { color: var(--ov-bad) !important; }
+.obs-dashboard .ov-kpi-card[data-status=warn] .ov-kpi-sub + div[style] { color: var(--ov-warn) !important; }
+.obs-dashboard .ov-kpi-card[data-status=good] .ov-kpi-sub + div[style] { color: var(--ov-success) !important; }
+.obs-dashboard .obs-metric-toggle { display: none; }
 .obs-dashboard .obs-summary-status, .obs-dashboard .obs-summary-status > .block,
-.obs-dashboard .obs-summary-status .html-container { padding: 0 !important; }
+.obs-dashboard .obs-summary-status .html-container,
+.obs-dashboard .label-status-badge .html-container { padding: 0 !important; }
+.obs-dashboard .obs-summary-status:not(:has(.summary-banner)) { display: none; }
+/* Keep data-loss warnings and label errors first without reordering interactive label links. */
+.obs-dashboard .obs-summary-status,
+.obs-dashboard .label-status-badge:has([role="alert"]) { order: -1; }
 .obs-dashboard [data-help]::after { left: 0; transform: none; max-width: 100%; }
 /* Let issue cards and their actions scroll with the page. */
-.obs-dashboard .overview-issues-body { max-height: none; overflow: visible; scrollbar-gutter: auto; }
+.obs-dashboard #overview-issues { scroll-margin-top: 68px; margin: 0; }
+.obs-dashboard .overview-issues-body { max-height: none; overflow: visible; scrollbar-gutter: auto; padding: 0 14px 6px; }
+.obs-dashboard .overview-issues-summary { padding: 12px 14px; font-size: 15px; }
+.obs-dashboard .overview-issues-summary-meta { font-variant-numeric: tabular-nums; }
+.obs-dashboard .overview-issues-hint { line-height: 1.5; margin: 10px 0; }
+.obs-dashboard details.overview-issue-card { margin: 0 0 8px; border-radius: 6px;
+  background: var(--ov-nav-bg); padding: 0 14px; overflow-wrap: anywhere; }
+.obs-dashboard details.overview-issue-card[open] { padding-bottom: 12px; }
+.obs-dashboard summary.overview-issue-head { cursor: pointer; list-style: none; gap: 6px 10px;
+  align-items: baseline; padding: 12px 0; }
+.obs-dashboard summary.overview-issue-head::-webkit-details-marker { display: none; }
+.obs-dashboard summary.overview-issue-head::after { content: ""; flex: none; width: 7px; height: 7px;
+  border: solid var(--ov-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.obs-dashboard [open] > summary.overview-issue-head::after { transform: translateY(-2px) rotate(45deg); }
+.obs-dashboard summary.overview-issue-head .overview-issue-index { min-width: 0; }
+.obs-dashboard [open] > summary.overview-issue-head .overview-issue-label-ai { display: none; }
+.obs-dashboard summary.overview-issue-head .overview-issue-title { flex: 1; min-width: 0; line-height: 1.5; }
+.obs-dashboard .overview-issue-card :is(.overview-issue-why, .overview-issue-action) {
+  font-size: 13px; margin: 0 0 8px; color: var(--ov-text); line-height: 1.55; }
+.obs-dashboard .overview-issue-card .overview-issue-label { font-size: 11px; }
+.obs-dashboard .overview-issue-card .overview-issue-action .overview-issue-label { color: var(--ov-accent); }
+.obs-dashboard .overview-issue-card .insight-step-link { display: inline-block; padding: 4px 8px !important;
+  font-size: 12px !important; margin-bottom: 4px; }
+.obs-dashboard .obs-issue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px;
+  margin-top: 6px; border-top: 1px solid var(--ov-border); padding-top: 8px; }
+.obs-dashboard .obs-issue-actions > :is(button, details) { margin: 0; min-width: 0; }
+.obs-dashboard .obs-issue-actions details[open] { flex-basis: 100%; }
+.obs-dashboard .obs-issue-actions button.overview-issue-analyze { margin-left: auto !important; min-height: 30px;
+  background: var(--ov-card); color: var(--ov-accent); border-color: var(--ov-border); }
+.obs-dashboard .obs-issue-actions button.overview-issue-analyze:hover { border-color: var(--ov-accent); }
+.obs-dashboard .overview-issue-tech summary, .obs-dashboard .obs-recap summary {
+  cursor: pointer; font-size: 13px; color: var(--ov-muted); padding: 4px 0; }
+.obs-dashboard .obs-issue-guidance summary { color: var(--ov-accent); font-weight: 600; }
+.obs-dashboard .obs-issue-guidance[open] { margin: 8px 0; background: var(--ov-card);
+  border: 1px solid var(--ov-border); padding: 8px 12px; border-radius: 6px; }
+.obs-dashboard .obs-issue-guidance .overview-issue-detail { color: var(--ov-text); font-size: 13px; padding: 3px 0; }
+.obs-dashboard .obs-recap { margin-top: 6px; }
+.obs-dashboard #overview-issues :is(summary, button):focus-visible, .obs-dashboard .obs-recap summary:focus-visible {
+  outline: 2px solid var(--ov-accent); outline-offset: 2px; border-radius: 4px; }
+.obs-dashboard .obs-findings .html-container { padding: 0 !important; }
+/* Gradio's dark hover text otherwise lands on the native light button fill. */
+.obs-dashboard .obs-findings button.secondary {
+  --button-secondary-background-fill: var(--ov-card);
+  --button-secondary-background-fill-hover: var(--ov-link-hover-bg);
+  --button-secondary-text-color: var(--ov-text);
+  --button-secondary-text-color-hover: var(--ov-accent);
+}
+.obs-dashboard .obs-findings button.secondary:focus-visible {
+  outline: 2px solid var(--ov-accent); outline-offset: 2px; }
 .obs-dashboard .agent-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .obs-dashboard .agent-card { min-width: 0; max-width: none; overflow-wrap: anywhere; }
 .obs-dashboard .agent-card-header { flex-wrap: wrap; }
 .obs-dashboard .agent-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .obs-dashboard .overview-section-content { min-width: 0 !important; }
-.obs-dashboard .overview-section-nav { top: 56px; }
+.obs-dashboard .overview-section-nav { top: 56px; gap: 6px; }
+.obs-dashboard .overview-section-nav .overview-section-radio label { border: 0; box-shadow: none; }
+.obs-dashboard .overview-section-nav .overview-section-radio label:not(:has(input:checked)) { background: transparent; }
+.obs-dashboard .overview-section-nav .overview-section-radio label:hover { background: var(--ov-table-header-bg); }
 .obs-dashboard .obs-main-tabs > .tab-wrapper { position: sticky; top: 0; z-index: 20;
-  background: var(--background-fill-primary, white); }
+  background: var(--background-fill-primary, white);
+  padding-right: calc(var(--obs-sidebar-closed, 0) * 190px); }
+.obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button {
+  top: 0; min-height: 30px; gap: 6px; padding: 5px 10px; box-shadow: none;
+  background: var(--ov-card); border-color: var(--ov-border); }
+.obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button :is(.chevron, svg),
+.obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { color: var(--ov-accent); font-size: 13px; }
 .obs-dashboard .obs-main-tabs [role="tab"] { flex-shrink: 0; white-space: nowrap; }
 .obs-dashboard .obs-chart, .obs-dashboard .resizable-chart {
   min-width: 0 !important; max-height: 720px !important; overflow: auto !important;
@@ -128,8 +210,15 @@ _CSS = """
 .obs-dashboard .wf-toc-sidebar .toc-entry { gap: 3px; padding-right: 4px; }
 .obs-dashboard .wf-toc-sidebar .toc-num { min-width: 22px; }
 .obs-dashboard .detail-panel { top: 56px; }
+@media (max-width: 1220px) {
+  .obs-dashboard .obs-dashboard-heading > #tv-app-header {
+    flex-basis: calc(104px + var(--obs-sidebar-closed, 0) * 64px) !important;
+    padding-right: calc(var(--obs-sidebar-closed, 0) * 64px) !important; }
+  .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { content: "AI" !important; }
+  .obs-dashboard .obs-main-tabs > .tab-wrapper {
+    padding-right: calc(var(--obs-sidebar-closed, 0) * 60px) !important; }
+}
 @media (max-width: 1100px) {
-  .obs-dashboard .ov-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
   .obs-dashboard .obs-workflow-body { grid-template-columns: 128px minmax(0, 1fr); }
   .obs-dashboard .obs-workflow-body > .column:first-child { grid-row: 1 / span 2; }
   .obs-dashboard .obs-workflow-body > .detail-panel { grid-column: 2; position: relative; top: auto; }
@@ -142,12 +231,11 @@ _CSS = """
   .obs-dashboard .obs-file-row > .column,
   .obs-dashboard .obs-file-row > .block,
   .obs-dashboard .obs-file-row > .form { width: 100%; flex-basis: auto !important; }
-  .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { content: "AI analysis"; }
   .obs-dashboard .obs-guide { padding: 10px 12px; }
   .obs-dashboard .obs-guide-grid { grid-template-columns: 1fr; gap: 10px; }
   .obs-dashboard .ov-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   .obs-dashboard .overview-section-nav { padding: 4px; margin-bottom: 8px; }
-  .obs-dashboard .overview-nav-title { padding: 4px 8px; margin-bottom: 0; }
+  .obs-dashboard .overview-section-nav > :has(.overview-nav-title) { display: none; }
   .obs-dashboard .overview-section-radio > .wrap { scrollbar-width: thin; }
   .obs-dashboard .obs-workflow-body { grid-template-columns: minmax(0, 1fr); }
   .obs-dashboard .obs-workflow-body > .column { grid-column: 1; grid-row: auto !important; }
@@ -157,13 +245,16 @@ _CSS = """
   .obs-dashboard .filter-options { width: 100%; max-height: 100px; }
 }
 @media (max-width: 640px) {
-  .obs-dashboard #tv-app-header {
+  .obs-dashboard .obs-dashboard-heading > #tv-app-header {
     order: -1; flex: 0 0 100% !important; min-height: 44px; padding: 0 !important; }
   .obs-dashboard #tv-app-header #tv-language-selector { margin-left: 0 !important; }
 }
 /* Gradio 6 drops @container rules when scoping CSS. ResizeObserver sets these
    classes from the actual tab width, including space taken by the AI sidebar. */
-.obs-main-tabs.obs-content-medium .ov-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+.obs-main-tabs.obs-content-medium:not(.obs-content-narrow) .ov-kpi-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+.obs-main-tabs.obs-content-medium:not(.obs-content-narrow) .ov-kpi-card { grid-column: span 2; }
+.obs-main-tabs.obs-content-medium:not(.obs-content-narrow) .ov-kpi-card:nth-child(n+4) { grid-column: span 3; }
 .obs-main-tabs.obs-content-medium .obs-workflow-body { grid-template-columns: 128px minmax(0, 1fr); }
 .obs-main-tabs.obs-content-medium .obs-workflow-body > .column:first-child { grid-row: 1 / span 2; }
 .obs-main-tabs.obs-content-medium .obs-workflow-body > .detail-panel { grid-column: 2; position: relative; top: auto; }
@@ -172,6 +263,23 @@ _CSS = """
   grid-template-areas: "toc view filters" ". search filters";
   grid-template-columns: max-content minmax(240px, .7fr) minmax(0, 1fr); }
 .obs-main-tabs.obs-content-narrow .ov-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+.obs-main-tabs.obs-content-narrow .obs-metric-toggle { display: flex; align-items: center; gap: 6px;
+  min-height: 32px; padding: 0; border: 0; background: transparent; font: inherit; font-size: 13px;
+  color: var(--ov-accent); cursor: pointer; }
+.obs-main-tabs.obs-content-narrow .obs-metric-toggle:focus-visible {
+  outline: 2px solid var(--ov-accent); outline-offset: 2px; border-radius: 4px; }
+.obs-main-tabs.obs-content-narrow .obs-metric-toggle::before { content: "+"; font-size: 16px; }
+.obs-main-tabs.obs-content-narrow .obs-metric-toggle[aria-expanded=true]::before { content: "−"; }
+.obs-main-tabs.obs-content-narrow #obs-metrics:has(+ [aria-expanded=false]) .ov-kpi-card >
+  :not(.ov-kpi-label, .ov-kpi-value) { display: none; }
+.obs-main-tabs.obs-content-narrow .ov-kpi-card:last-child:nth-child(odd) { grid-column: 1 / -1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.obs-main-tabs.obs-content-narrow .ov-kpi-card:last-child:nth-child(odd) > div { margin: 0; }
+.obs-main-tabs.obs-content-narrow .overview-issues-body { padding: 0 8px 2px; }
+.obs-main-tabs.obs-content-narrow .obs-issue-actions button.overview-issue-analyze { margin-left: 0 !important; }
+.obs-main-tabs.obs-content-narrow details.overview-issue-card { padding-inline: 10px; }
+.obs-main-tabs.obs-content-narrow summary.overview-issue-head .overview-issue-title { order: 1; flex-basis: 100%; }
+.obs-main-tabs.obs-content-narrow summary.overview-issue-head::after { margin-left: auto; }
 .obs-main-tabs.obs-content-narrow .obs-workflow-filters {
   grid-template-areas: "toc view" "filters filters" "search search";
   grid-template-columns: max-content minmax(0, 1fr); }
@@ -222,6 +330,16 @@ _JS = "() => {\n  " + _LIGHT + r"""
     }
   });
   root.addEventListener('click', event => {
+    const metrics = event.target.closest?.('.obs-metric-toggle');
+    if (metrics) {
+      metrics.setAttribute('aria-expanded', String(metrics.getAttribute('aria-expanded') !== 'true'));
+      return;
+    }
+    // The native KPI opens and scrolls the panel, but leaves focus behind.
+    if (event.target.closest?.('.ov-kpi-card--issues[role="link"]')) {
+      root.querySelector('#overview-issues > summary')?.focus({preventScroll: true});
+      return;
+    }
     const trigger = event.target.closest?.(guideSelector + ' button');
     if (trigger) {
       reopenGuide(trigger.parentElement);
@@ -262,10 +380,10 @@ _JS = "() => {\n  " + _LIGHT + r"""
     }
   });
   root.addEventListener('keydown', event => {
-    const step = event.target.closest?.('.insight-step-link:not(a[href])');
-    if (step && (event.key === 'Enter' || event.key === ' ')) {
+    const action = event.target.closest?.('.insight-step-link:not(a[href]), .ov-kpi-card--issues[role="link"]');
+    if (action && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
-      step.click();
+      action.click();
     }
   });
   function polish() {
@@ -366,21 +484,20 @@ _JS = "() => {\n  " + _LIGHT + r"""
       suffix.replaceWith(document.createTextNode(' '), text);
     });
     root.querySelectorAll('.insight-step-link').forEach(step => {
-      if (step.matches('a[href]')) {
-        const number = step.getAttribute('href').match(/^#tv-step-([0-9]+)$/)?.[1];
-        if (number && !step.hasAttribute('data-tv-i18n')) {
-          step.setAttribute('aria-label', `Open Workflow step ${number}`);
-          step.setAttribute('data-tv-i18n-attr', 'aria-label');
-          step.setAttribute('data-tv-i18n-args', JSON.stringify({n: number}));
-          step.setAttribute('data-tv-i18n', 'Open Workflow step {n}');
-        }
-        return;
+      const anchor = step.matches('a[href]');
+      if (!anchor) {
+        step.setAttribute('tabindex', '0');
+        step.setAttribute('role', 'button');
       }
-      step.setAttribute('tabindex', '0');
-      step.setAttribute('role', 'button');
-      if (!step.closest('.token-step-explain')) {
-        step.setAttribute('aria-label', `Inspect step ${step.textContent.trim()} in Workflow`);
-      }
+      if (step.hasAttribute('data-tv-i18n') || step.closest('.token-step-explain')) return;
+      // Use the navigation target, never numbers in a localized label or in evidence.
+      const number = anchor ? step.getAttribute('href').match(/^#tv-step-([0-9]+)$/)?.[1]
+        : step.getAttribute('onclick')?.match(/tvGotoWorkflowStep\(([0-9]+)\)/)?.[1];
+      if (!number) return;
+      step.setAttribute('aria-label', `Open Workflow step ${number}`);
+      step.setAttribute('data-tv-i18n-attr', 'aria-label');
+      step.setAttribute('data-tv-i18n-args', JSON.stringify({n: number}));
+      step.setAttribute('data-tv-i18n', 'Open Workflow step {n}');
     });
     root.querySelectorAll('.obs-chart').forEach(el => {
       el.setAttribute('tabindex', '0');
@@ -416,7 +533,8 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
     # retained exactly and runs independently.
     # Gradio scopes media rules under .gradio-container .contain. A repeated
     # root selector there never matches; let Gradio scope component selectors.
-    css = _CSS.replace(".obs-dashboard ", "").replace(".obs-dashboard", ".gradio-container")
+    # Match only the root class, leaving .obs-dashboard-heading intact.
+    css = re.sub(r"\.obs-dashboard(?![\w-])", ".gradio-container", _CSS.replace(".obs-dashboard ", ""))
     # The plugin chooses an explicit palette. Ignore OS-dark media rules so
     # an explicit light page stays light and a dark page uses tv-theme-dark.
     native_css = (upstream.get("css") or "").replace("@media (prefers-color-scheme: dark)", "@media not all")
@@ -920,6 +1038,12 @@ def _focus_overview(page: gr.Blocks) -> None:
     cards = [child for child in page.children if "overview-kpi-strip" in (child.elem_classes or [])]
     warnings = [child for child in page.children if isinstance(child, gr.Column) and any(
         "label-status-badge" in (part.elem_classes or []) for part in child.children)]
+    badges = [part for column in warnings for part in list(column.children)
+              if "label-status-badge" in (part.elem_classes or [])]
+    for column in warnings:
+        for part in badges:
+            if part in column.children:
+                column.children.remove(part)
     findings = [child for child in overview.children if child is not layout]
     for child in [*cards, *warnings]:
         page.children.remove(child)
@@ -927,4 +1051,6 @@ def _focus_overview(page: gr.Blocks) -> None:
         overview.children.remove(child)
     for column in warnings:
         column.elem_classes = [*(column.elem_classes or []), "obs-summary-status"]
-    summary.children[:0] = [*cards, *warnings, *findings]
+    for child in findings:
+        child.elem_classes = [*(child.elem_classes or []), "obs-findings"]
+    summary.children[:0] = [*warnings, *cards, *findings, *badges]

@@ -127,7 +127,7 @@ After the first assistant response, run `/obs`. First use shows setup progress w
 
 Claude Code, Pi and OpenCode 2 open a seven-tab pane. The OpenCode 1 terminal opens a tabbed summary and offers a separate sidebar with `/obs pane`. In Pi, `/obs overview` pins a summary above the editor until `/obs pane close` or `/obs`.
 
-In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choose **Issues** to inspect a cited step, ask AI or preview a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
+In **OpenCode Desktop 2.6.5**, expand **Health** to see individual checks. In **Issues**, open **Details** to inspect a cited step, ask AI or preview a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
 
 | In the focused terminal pane | Keys |
 | --- | --- |
@@ -200,7 +200,8 @@ In **Claude Code, Pi or OpenCode 2**, try one instruction without changing your 
 
 The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages. Your browser remembers the selection for that dashboard address.
 
-- **Overview → Summary** shows health, issues and issue JSON export. Expand **Detailed fix suggestions** to see what to inspect, change and verify. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
+- **Overview → Summary** opens the top finding. Select a step to see the evidence or expand **Detailed fix suggestions** to see what to change and verify. On narrow screens, **Metric details** reveals the full breakdown.
+- **Chart guide** explains the charts. Click a token bar for its breakdown or a duration bar to jump to the step. Choose **True wall-clock** below the timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
 - **Patterns** ranks up to six findings. Click a step number to inspect it in Workflow, or expand the tables for the underlying observations.
 - **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.

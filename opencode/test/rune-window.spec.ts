@@ -18,7 +18,7 @@ function signal() {
 function windowHost() {
   const ui = {
     text: (text: string, props: object) => ({ kind: 'text', text, ...props }),
-    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'frame', 'field', 'table', 'button', 'markdown'].map(kind =>
+    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'frame', 'field', 'table', 'button', 'markdown', 'collapsible'].map(kind =>
       [kind, (props: object, children?: unknown[]) => ({ kind, ...props, children })])),
   }
   const module = { exports: {} as Function }
@@ -116,6 +116,45 @@ test('native /obs opens once, remembers controls and isolates a draft, status an
   h.press('Last result')
   expect(h.find('Local diagnosis')).toBeDefined()
   expect(h.requests).toHaveLength(2)
+})
+
+test('native disclosures follow the chosen finding across refreshes and stay local to the viewed session', async () => {
+  const h = windowHost()
+  const disclosures = () => h.items().filter(n => n.kind === 'collapsible')
+  const ordered = { ...SNAPSHOT, issues: [...SNAPSHOT.issues.slice(1), SNAPSHOT.issues[0]!] }
+  h.results.push({ text: '', snapshot: SNAPSHOT }, { text: '', snapshot: ordered },
+    { text: '', snapshot: SNAPSHOT }, { text: '', snapshot: SNAPSHOT, sessionID: 'ses_saved' })
+  h.command.run()
+  await h.settle()
+  const panel = h.items().find(n => n.key === 'obs-panel')
+  // Desktop reserves this shortcut for switching sessions.
+  expect(panel.keys).not.toContain('alt+ArrowDown')
+  disclosures()[0].onToggle({ open: true })
+  expect(h.find(SNAPSHOT.health[0]!.detail)).toBeDefined()
+  h.press('Issues')
+  disclosures()[2].onToggle({ open: true })
+  expect(disclosures().map(n => n.open)).toEqual([false, false, true])
+  expect(h.methods.filter(m => m === 'snapshot')).toHaveLength(0)
+  h.press('Refresh')
+  await h.settle()
+  expect(disclosures().map(n => n.open)).toEqual([false, true, false])
+  expect(h.find(SNAPSHOT.issues[2]!.evidence)).toBeDefined()
+  disclosures()[1].onToggle({ open: false })
+  h.route('ses_other')
+  h.command.run()
+  await h.settle()
+  expect(disclosures()[0].open).toBe(false)
+  h.press('Issues')
+  expect(disclosures()[0].open).toBe(true)
+  h.route('ses_main')
+  expect(disclosures().some(n => n.open)).toBe(false)
+  h.press('Overview')
+  expect(disclosures()[0].open).toBe(true)
+  h.command.run('pane --session ses_saved')
+  await h.settle()
+  expect(disclosures()[0].open).toBe(false)
+  h.press('Issues')
+  expect(disclosures()[0].open).toBe(true)
 })
 
 test.each([['run.json', '134678909812345678901234', 'run.json'], ['ses_sa', 'ses_saved', 'ses_saved']])(

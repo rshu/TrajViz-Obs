@@ -6,7 +6,7 @@ import { autoFix, autoFixApproval } from '../../shared/auto-fix.js'
 import { attributionText, type AttributionDoc } from '../../shared/diagnostics.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
-import { CANCELLED, displayText, fmtTime, nextCue, patternsText, statusLineLabel, watchLabel } from '../../hooks/lib/display.js'
+import { CANCELLED, displayText, fmtTime, nextCue, patternsText, quantity, statusLineLabel, watchLabel } from '../../hooks/lib/display.js'
 import { validateArguments, isDashboardPortCommand, pageArguments, parseExtras } from '../../shared/command-args.js'
 import { RuntimeUnavailable, atomicFile } from '../../opencode/src/runtime.js'
 import { Backend } from './backend.js'
@@ -108,7 +108,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     if (patterns && view.inline.series) return { text: patternsText(view.inline.series), data: doc, path: view.path,
       ...(ctx.mode === 'tui' ? { page: { args: input } } : {}) }
     const cue = !flags.json && !selector && (sub === 'issues' || sub === 'timeline') ? '\n' + nextCue(sub) : ''
-    return { text: `${view.view.title} · ${view.rows_total} rows\n${view.notice ?? ''}\n${view.inline.data === undefined ? view.inline.table ?? view.inline.series ?? '' : pretty(view.inline.data)}\nFull view: ${view.path}${cue}`, data: doc, path: view.path,
+    return { text: `${view.view.title} · ${quantity(view.rows_total, 'row')}\n${view.notice ?? ''}\n${view.inline.data === undefined ? view.inline.table ?? view.inline.series ?? '' : pretty(view.inline.data)}\nFull view: ${view.path}${cue}`, data: doc, path: view.path,
       ...(ctx.mode === 'tui' && !flags.json ? { page: { args: input }, table: true } : {}) }
   }
   if (sub === 'auto_fix') {

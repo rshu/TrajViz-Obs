@@ -2,7 +2,7 @@ import type { CommandRunResult, EngineInterface } from 'claude-code'
 import type { Parsed } from '../lib/args'
 import { nextCue, patternsText } from '../lib/display'
 import { runBridge } from '../lib/bridge'
-import { fmtBytes, fmtInt } from '../lib/format'
+import { fmtBytes, fmtInt, quantity } from '../lib/format'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
 import type { CommandContext } from './index'
 import { EMPTY_TEXT, observedError, captureSessionSpec, sessionSpec } from './overview'
@@ -73,14 +73,14 @@ export function catalogText(views: CatalogEntry[]): string {
 
 /** The view's header line over its inline part: the table, the series, or the data as JSON. */
 export function viewText(p: ViewPayload): string {
-  const head = `obs view ${p.view.id} · ${p.view.title} · ${fmtInt(p.rows_total)} rows`
+  const head = `obs view ${p.view.id} · ${p.view.title} · ${quantity(p.rows_total, 'row')}`
   const body = p.inline.data !== undefined ? JSON.stringify(p.inline.data, null, 2) : (p.inline.table ?? p.inline.series ?? '')
   return `${head}${p.notice ? `\n${p.notice}` : ''}\n${body}`
 }
 
 /** The hidden note after a view: where the whole of it is, and how the model gets top-N without a file read. */
 const viewNote = (p: ViewPayload): string =>
-  `The whole TrajViz view ${p.view.id} (${p.view.kind}, ${fmtInt(p.rows_total)} rows) is in ${p.path} (${fmtBytes(p.bytes)}). ` +
+  `The whole TrajViz view ${p.view.id} (${p.view.kind}, ${quantity(p.rows_total, 'row')}) is in ${p.path} (${fmtBytes(p.bytes)}). ` +
   `For top-N rows of it without a file read, call the obs tool (mcp__trajviz-obs__obs, listed behind ToolSearch) with { what: "view", view: "${p.view.id}", limit }.`
 
 /**

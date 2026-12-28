@@ -209,7 +209,7 @@ describe('Pi obs commands', () => {
     expect(result.text).toBe('Patterns\n' + series + '\n\nRaw hotspots · rerun with --json')
     expect(h.calls[0]).toContain('hotspots')
     await h.run('patterns --json')
-    await h.run('view hotspots')
+    expect((await h.run('view hotspots')).text).toStartWith('Patterns · 1 row\n')
     expect(h.calls.map(args => args.includes('--patterns'))).toEqual([true, false, false])
   })
 

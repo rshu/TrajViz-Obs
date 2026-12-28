@@ -297,7 +297,9 @@ describe('OpenCode obs command contract', () => {
       expect(calls[0]!.argv).toEqual(['view', '--transcript', '/tmp/controlled project/ses_other.json', '--artifacts', '/tmp/controlled obs/artifacts', '--window', '200000', view, '--limit', '2', '--offset', '1', '--json'])
     }
     const { execute, calls } = fixture({ view: { view: { id: 'context_pressure', title: 'Context' }, path: '/tmp/view.json', rows_total: 1, inline: { data: { occupancy: 100 } } } })
-    expect((await execute('view context_pressure agent=main --json')).text).toContain('"occupancy": 100')
+    const result = await execute('view context_pressure agent=main --json')
+    expect(result.text).toStartWith('Context · 1 row\n')
+    expect(result.text).toContain('"occupancy": 100')
     expect(calls[0]!.argv).toContain('agent=main')
   })
 

@@ -202,6 +202,7 @@ def test_presentation_keeps_upstream_assets_without_mutating_original():
     result = presentation("insight", original)
     assert result is not original and original["css"] == "native-css"
     assert result["css"].startswith("native-css\n")
+    assert ".obs-dashboard-heading" in result["css"] and ".gradio-container-heading" not in result["css"]
     assert all(result[key] is original[key] for key in ("js", "head", "theme"))
 
 
@@ -225,8 +226,24 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert any(isinstance(button, gr.DownloadButton) and button.label == "Export issues into JSON"
                for button in actions.children)
     assert status in summary.children and status not in app.children
-    assert status.children == status_children
+    badge = next(child for child in status_children if "label-status-badge" in (child.elem_classes or []))
+    assert status.children == [child for child in status_children if child is not badge]
+    assert badge in summary.children
     assert "obs-summary-status" in status.elem_classes
+    assert (summary.children.index(status) < summary.children.index(cards)
+            < summary.children.index(actions) < summary.children.index(badge))
+    # The secondary button theme must override both hover colors together.
+    assert "obs-findings" in actions.elem_classes
+    css = presentation("insight", dashboard.insight_presentation())["css"]
+    assert "\n{" not in css
+    colors = css.split(".obs-findings button.secondary {", 1)[1].split("}", 1)[0]
+    assert "--button-secondary-background-fill-hover: var(--ov-link-hover-bg)" in colors
+    assert "--button-secondary-text-color-hover: var(--ov-accent)" in colors
+    assert ".gradio-container:has(#analysis-sidebar.right:not(.open)) { --obs-sidebar-closed: 1; }" in css
+    assert "padding-right: calc(var(--obs-sidebar-closed, 0) * 60px) !important;" in css
+    assert ".obs-summary-status:not(:has(.summary-banner)) { display: none; }" in css
+    assert ".obs-main-tabs.obs-content-narrow .obs-metric-toggle:focus-visible {" in css
+    assert ".obs-guide :is(summary, a):focus-visible {" in css
     token_row = next(child for child in summary.children if isinstance(child, gr.Row)
                      and any(plot.elem_id == "token-chart" for plot in child.children))
     guide = next(child for child in summary.children if child.elem_id == "obs-summary-chart-guide")
@@ -415,6 +432,57 @@ activate({closest: selector => selector.endsWith(' button') ? trigger : null});
 assert.equal(dismissed, false);
 """
     subprocess.run([node, "-e", script, json.dumps(_JS)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_metrics_toggle_and_issue_link_keyboard_activation():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    script = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const callbacks = {};
+const calls = [];
+const summary = {focus: opts => calls.push(['focus', opts.preventScroll])};
+const chip = {
+  matches: () => false, hasAttribute: () => false, closest: () => null,
+  getAttribute: attr => attr === 'onclick' ? 'window.tvGotoWorkflowStep(0);' : null,
+  setAttribute(attr, value) { this[attr] = value; },
+};
+const root = {
+  dataset: {}, style: {}, addEventListener: (type, callback) => { callbacks[type] = callback; },
+  querySelector: selector => selector === '#overview-issues > summary' ? summary : null,
+  querySelectorAll: selector => selector === '.insight-step-link' ? [chip] : [],
+};
+const document = {
+  documentElement: {style: {}, classList: {remove() {}}}, body: {classList: {remove() {}}},
+  querySelector: () => root, addEventListener() {},
+};
+class Observer { observe() {} disconnect() {} }
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window: {}, ResizeObserver: Observer, MutationObserver: Observer,
+});
+assert.equal(chip['aria-label'], 'Open Workflow step 0');
+assert.equal(chip['data-tv-i18n'], 'Open Workflow step {n}');
+const issue = {
+  closest: selector => selector.includes('.ov-kpi-card--issues') ? issue : null,
+  click() { calls.push('open'); callbacks.click({target: issue}); },
+};
+for (const key of ['Tab', 'Enter', ' ']) {
+  callbacks.keydown({key, target: issue, preventDefault: () => calls.push('prevented')});
+}
+assert.deepEqual(calls, ['prevented', 'open', ['focus', true], 'prevented', 'open', ['focus', true]]);
+const metrics = {
+  closest: selector => selector === '.obs-metric-toggle' ? metrics : null,
+  getAttribute(attr) { return this[attr]; },
+  setAttribute(attr, value) { this[attr] = value; },
+};
+for (const expanded of ['true', 'false']) {
+  callbacks.click({target: metrics});
+  assert.equal(metrics['aria-expanded'], expanded);
+}
+"""
+    subprocess.run([node, "-e", script, json.dumps(_JS)], check=True, text=True, timeout=10)
 
 
 def test_workflow_jump_clears_a_search_with_no_matching_cards():
