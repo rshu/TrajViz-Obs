@@ -106,9 +106,9 @@ def translation_head(head: str) -> str:
 
 
 _KPI_DETAILS = {
-    r"([\d.]+)% success across (\d+) calls": r"共调用 \2 次，成功率 \1%",
-    r"([\d.]+)% success — high failure rate across (\d+) calls": r"共调用 \2 次，成功率 \1%，失败率较高",
-    r"([\d.]+)% success — (\d+) failures? out of (\d+) calls": r"共调用 \3 次，失败 \2 次，成功率 \1%",
+    r"([\d.]+)% success across (\d+) calls?": r"共调用 \2 次，成功率 \1%",
+    r"([\d.]+)% success — high failure rate across (\d+) calls?": r"共调用 \2 次，成功率 \1%，失败率较高",
+    r"([\d.]+)% success — (\d+) failures? out of (\d+) calls?": r"共调用 \3 次，失败 \2 次，成功率 \1%",
     r"No tool calls": "没有工具调用",
     r"Tool outcomes were not recorded for every call": "部分工具调用缺少结果记录",
     r"Recorded outcomes (\d+)/(\d+) · (\d+) failed": r"已记录 \1/\2 次调用结果，其中 \3 次失败",

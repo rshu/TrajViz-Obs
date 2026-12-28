@@ -8,7 +8,7 @@ import type { Snapshot } from '../src/types.js'
 
 type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string }
 type Widget = {
-  kind: string; children?: Widget[]; text?: string; cols?: number; color?: string
+  kind: string; key?: string; children?: Widget[]; text?: string; cols?: number; color?: string
   title?: string; label?: string; badge?: string; open?: boolean; wrap?: boolean; selectable?: boolean
   onToggle?(event: { open: boolean }): void
   onPress?(): void; onPointerDown?(event: { nx: number }): void; shapes?: Shape[]
@@ -167,6 +167,9 @@ test.each([
     '3 of 3 identical attempts failed — src/a'],
   ['redundant_reread', 'Re-read an unchanged file', 'src/a re-read 2× with no write or compaction in between (steps 8, 9)',
     'src/a re-read 3× with no write or compaction in between (steps 8, 9, 11)'],
+  ['redundant_reread', 'Re-read an unchanged file',
+    'src/' + 'a/'.repeat(220) + ' re-read 2× with no write or compaction in between (steps 8, 9, …',
+    'src/' + 'a/'.repeat(220) + ' re-read 3× with no write or compaction in between (steps 8, 9, 11, …'],
 ])('Watch distinguishes parallel %s findings when their counts and order change', (category, title, before, after) => {
   const snap = structuredClone(SNAPSHOT)
   const finding = { ...snap.issues[0]!, kind: 'antipattern', category, title: title + ' (2×)',
@@ -174,10 +177,15 @@ test.each([
   snap.issues = [{ ...finding, detail: before.replace('src/a', 'src/b') }, finding]
   const details: PaneDetails = {}
   const current = () => pane(2, snap, { details, setDetails: change => Object.assign(details, change) })
-  current().disclosures[1]!.onToggle!({ open: true })
+  const initial = current()
+  const chosenKey = initial.disclosures[1]!.key
+  expect(chosenKey).toMatch(/^obs-issue-[a-z0-9]+-[a-z0-9]+-details$/)
+  expect(chosenKey).not.toBe(initial.disclosures[0]!.key)
+  initial.disclosures[1]!.onToggle!({ open: true })
   snap.issues = [{ ...finding, title: title + ' (3×)', steps: [8, 9, 11], detail: after }, snap.issues[0]!]
   const refreshed = current()
   expect(refreshed.disclosures.map(d => d.open)).toEqual([true, false])
+  expect(refreshed.disclosures[0]!.key).toBe(chosenKey)
   expect(refreshed.text).toContain(after)
   expect(refreshed.text).not.toContain('src/b')
 })

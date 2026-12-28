@@ -68,6 +68,8 @@ def test_localize_only_authored_kpi_verdicts():
 
 @pytest.mark.parametrize("detail, expected", [
     ("Recorded outcomes 502/503 · 5 failed", "已记录 502/503 次调用结果，其中 5 次失败"),
+    ("100.0% success across 1 call", "共调用 1 次，成功率 100.0%"),
+    ("0.0% success — high failure rate across 1 call", "共调用 1 次，成功率 0.0%，失败率较高"),
     ("83.3% success — 1 failure out of 6 calls", "共调用 6 次，失败 1 次，成功率 83.3%"),
     ("80% success — 2 failures out of 10 calls", "共调用 10 次，失败 2 次，成功率 80%"),
     ("Recorded outcomes 0/1", "已记录 0/1 次调用结果"),

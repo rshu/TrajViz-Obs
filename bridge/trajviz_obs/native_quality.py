@@ -11,6 +11,7 @@ import copy
 import functools
 import json
 import math
+import re
 import statistics
 import types
 import weakref
@@ -398,10 +399,14 @@ class _Projection:
                                        for key in missing)
                 row.update(status="unavailable", label="N/A", detail=detail)
             elif row["metric"] == "Tool Success":
-                row["detail"] = row["detail"].replace("— 1 failures out of", "— 1 failure out of")
+                row["detail"] = (row["detail"]
+                                 .replace("— 1 failures out of", "— 1 failure out of")
+                                 .replace("across 1 calls", "across 1 call"))
             elif row["metric"] == "Errors":
                 noun = "call" if row["detail"].startswith("1 failed tool ") else "calls"
-                row["detail"] = row["detail"].replace("failed tool call(s)", f"failed tool {noun}")
+                detail = row["detail"].replace("failed tool call(s)", f"failed tool {noun}")
+                detail = re.sub(r"\b1 failed model request\(s\)", "1 failed model request", detail)
+                row["detail"] = detail.replace("failed model request(s)", "failed model requests")
         return rows
 
     @cached_property

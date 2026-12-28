@@ -226,15 +226,24 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert any(isinstance(button, gr.DownloadButton) and button.label == "Export issues into JSON"
                for button in actions.children)
     assert status in summary.children and status not in app.children
-    assert status.children == status_children
+    badge = next(child for child in status_children if "label-status-badge" in (child.elem_classes or []))
+    assert status.children == [child for child in status_children if child is not badge]
+    assert badge in summary.children
     assert "obs-summary-status" in status.elem_classes
-    assert summary.children.index(status) < summary.children.index(cards) < summary.children.index(actions)
+    assert (summary.children.index(status) < summary.children.index(cards)
+            < summary.children.index(actions) < summary.children.index(badge))
     # The secondary button theme must override both hover colors together.
     assert "obs-findings" in actions.elem_classes
     css = presentation("insight", dashboard.insight_presentation())["css"]
+    assert "\n{" not in css
     colors = css.split(".obs-findings button.secondary {", 1)[1].split("}", 1)[0]
     assert "--button-secondary-background-fill-hover: var(--ov-link-hover-bg)" in colors
     assert "--button-secondary-text-color-hover: var(--ov-accent)" in colors
+    assert ".gradio-container:has(#analysis-sidebar.right:not(.open)) { --obs-sidebar-closed: 1; }" in css
+    assert "padding-right: calc(var(--obs-sidebar-closed, 0) * 60px) !important;" in css
+    assert ".obs-summary-status:not(:has(.summary-banner)) { display: none; }" in css
+    assert ".obs-main-tabs.obs-content-narrow .obs-metric-toggle:focus-visible {" in css
+    assert ".obs-guide :is(summary, a):focus-visible {" in css
     token_row = next(child for child in summary.children if isinstance(child, gr.Row)
                      and any(plot.elem_id == "token-chart" for plot in child.children))
     guide = next(child for child in summary.children if child.elem_id == "obs-summary-chart-guide")

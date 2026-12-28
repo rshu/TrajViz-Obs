@@ -49,6 +49,17 @@ function issueBody(issue: Issue, index: number, steps: number[], opts: Options, 
   return ui.col({ w: 'full', gap: 6 }, body)
 }
 
+// Compact, deterministic widget key so Rune reconciles reordered findings by identity.
+function stableKey(prefix: string, value: string) {
+  let a = 0x811c9dc5, b = 0x9e3779b9
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    a = Math.imul(a ^ code, 0x01000193)
+    b = Math.imul(b ^ (code + i), 0x85ebca6b)
+  }
+  return prefix + (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36)
+}
+
 // Rollups rewrite their counts and step ranges as Watch collects more evidence.
 // Keep the query or path for independent calls that began on the same step.
 function issueIdentity(issue: Issue, firstStep: number | undefined) {
@@ -67,7 +78,7 @@ function issueIdentity(issue: Issue, firstStep: number | undefined) {
       detail = detail.replace(/^\d+ of \d+ identical attempts failed — /, '')
       break
     case 'redundant_reread':
-      detail = detail.replace(/ re-read \d+× with no write or compaction in between \(steps [\d, ]+\)$/, '')
+      detail = detail.replace(/ re-read \d+×(?: with no write or compaction in between \(steps [\d, ]+\)|.*…)$/, '')
       break
   }
   return JSON.stringify([kind, category, title, firstStep, evidence, detail])
@@ -88,13 +99,15 @@ function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
     const occurrence = occurrences.get(identity) ?? 0
     occurrences.set(identity, occurrence + 1)
     const key = occurrence + ':' + identity
+    const widgetKey = stableKey(summary ? 'obs-top-issue-' : 'obs-issue-', key)
     const open = summary || (opts.details?.issue === undefined ? index === 0 : opts.details.issue === key)
     const fill = !open ? 'surface-1' : tone === 'danger' ? 'status-danger-bg' : 'status-warning-bg'
     const body = () => issueBody(issue, index, steps, opts, summary)
-    nodes.push(ui.col({ w: 'full', gap: 6, pad: 10, radius: 8, fill }, [
+    nodes.push(ui.col({ key: widgetKey, w: 'full', gap: 6, pad: 10, radius: 8, fill }, [
       // Keep the finding in a wrapping label, outside the native single-line header.
       text(statusIcon(tone) + ' ' + title, { color: tone === 'danger' ? ink.danger : 'text-strong', weight: 'semibold' }),
       summary ? body() : ui.collapsible({
+        key: widgetKey + '-details',
         w: 'full', title: 'Details', label: 'Details for ' + title, open, size: 'small', ghost: true,
         badge: steps.length ? quantity(steps.length, 'step') : undefined,
         onToggle: event => opts.setDetails({ issue: event.open ? key : null }),

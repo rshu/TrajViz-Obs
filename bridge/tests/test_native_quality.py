@@ -148,6 +148,26 @@ def test_health_describes_failed_calls(native_run, failed, noun):
     assert details["Tool Success"].endswith(f"{failed} failure{'s' if failed > 1 else ''} out of {6 * failed} calls")
 
 
+def test_health_describes_single_call_and_model_request_errors(native_run):
+    single = [{"type": "tool", "id": "only", "name": "read", "state": {"status": "completed", "input": {}}}]
+    _, ok_run = native_run([message(content=single)])
+    ok_details = {row["metric"]: row["detail"] for row in project_analysis(ok_run).verdicts}
+    assert ok_details["Tool Success"] == "100.0% success across 1 call"
+
+    failed_step = {**message("err1", usage(), content=[
+        {"type": "tool", "id": "t1", "name": "read", "state": {"status": "error", "input": {}}},
+    ]), "finish": "error"}
+    _, one_req = native_run([failed_step])
+    one_details = {row["metric"]: row["detail"] for row in project_analysis(one_req).verdicts}
+    assert one_details["Tool Success"] == "0.0% success — high failure rate across 1 call"
+    assert one_details["Errors"] == "1 failed tool call, 1 failed model request"
+
+    _, two_reqs = native_run([{**message("err1", usage()), "finish": "error"},
+                              {**message("err2", usage()), "finish": "error"}])
+    two_details = {row["metric"]: row["detail"] for row in project_analysis(two_reqs).verdicts}
+    assert two_details["Errors"] == "2 failed model requests"
+
+
 def test_partial_tool_outcomes_show_observed_failures_without_guessing_success(native_run):
     calls = [{"type": "tool", "id": status, "name": "read", "state": {"status": status, "input": {}}}
              for status in ("completed", "error", "running")]
