@@ -33,6 +33,5 @@ for (const name of [
   await writeFile(path.join(shared, name), source
     .replace(/'\.\.\/hooks\/lib\/(args|display)(?:\.js)?'/g, "'./$1.js'")
     .replace("'./statusline'", "'./statusline.js'")
-    .replace("'./terminal-tables.js'", "'./terminal-tables.js'")
     .replace(/'\.\.\/types(?:\/index\.js)?'/g, "'../types.js'"))
 }

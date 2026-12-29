@@ -120,14 +120,16 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
   const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title})`).join(' · ')
   const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
   const cacheRow = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
-  const cacheMatch = cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
-  const cachePct = cacheMatch ? Number(cacheMatch[1]) : cacheEfficiency(snap.tokens)
+  const cacheUnavailable = cacheRow?.status === 'unavailable'
+  const cacheMatch = !cacheUnavailable && cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
+  const cachePct = cacheUnavailable ? null : cacheMatch ? Number(cacheMatch[1]) : (!cacheRow ? cacheEfficiency(snap.tokens) : null)
+  const cacheTone = cacheRow ? statusColor(cacheRow.status) : (cachePct !== null && cachePct >= 70 ? 'success' : cachePct !== null && cachePct >= 40 ? 'warning' : 'error')
   const compactGauges = !full && columns >= 56 ? [
     typeof fill === 'number' && Number.isFinite(fill)
       ? { key: 'ctx', label: 'Ctx', ratio: fill / 100, pct: fmtPct(fill), color: (fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission') as 'error' | 'warning' | 'permission' }
       : null,
     cachePct !== null && Number.isFinite(cachePct)
-      ? { key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: (cacheRow ? statusColor(cacheRow.status) ?? 'success' : cachePct >= 70 ? 'success' : 'warning') as 'success' | 'warning' | 'error' }
+      ? { key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: (cacheTone === 'success' || cacheTone === 'warning' || cacheTone === 'error' ? cacheTone : undefined) as 'success' | 'warning' | 'error' | undefined }
       : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null) : []
   const framedIssues = snap.issues.length > 0 && columns >= 46

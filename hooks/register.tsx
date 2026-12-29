@@ -86,7 +86,7 @@ export const register: Register = (on, options) => {
   })
   on('session.start', async ($, e, next) => {
     interactiveTerminal = e.isInteractive && e.surface === 'terminal'
-    colorless = interactiveTerminal && Boolean(await $.env.get('NO_COLOR').catch(() => undefined))
+    colorless = interactiveTerminal && (Boolean(await $.env.get('NO_COLOR').catch(() => undefined)) || await $.env.get('TERM').catch(() => undefined) === 'dumb')
     setStatusPresentation(!colorless)
     interactiveSession = e.isInteractive || e.surface === 'desktop' || e.surface === 'vscode'
     if (promptCapture.stopped) promptCapture = createPromptCapture(options)
@@ -148,7 +148,7 @@ export const register: Register = (on, options) => {
   // The obs tool, answered here: the model's call never reaches a server.
   on('tool.call', { tool: 'mcp__trajviz-obs__obs' }, ($, e) => serveTool($, options, e))
 
-  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e))
+  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e, colorless && e.surface === 'terminal'))
 
   // The overview card: the text output row drawn from the snapshot its
   // provenance line names (never the latest). An error row carries no id,

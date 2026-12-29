@@ -231,15 +231,16 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
     : <Text><Text color="success">✓ </Text><Text dimColor>No observed issues.</Text></Text>
   const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
   const cacheRow = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
-  const cacheMatch = cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
-  const cachePct = cacheMatch ? Number(cacheMatch[1]) : cacheEfficiency(snap.tokens)
+  const cacheUnavailable = cacheRow?.status === 'unavailable'
+  const cacheMatch = !cacheUnavailable && cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
+  const cachePct = cacheUnavailable ? null : cacheMatch ? Number(cacheMatch[1]) : (!cacheRow ? cacheEfficiency(snap.tokens) : null)
   const gauges: { key: string; label: string; ratio: number; pct: string; color?: 'success' | 'warning' | 'error' | 'permission' }[] = []
   if (typeof fill === 'number' && Number.isFinite(fill)) {
     gauges.push({ key: 'ctx', label: 'Ctx', ratio: fill / 100, pct: fmtPct(fill), color: fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission' })
   }
   if (cachePct !== null && Number.isFinite(cachePct)) {
     const c = cacheRow ? statusColor(cacheRow.status) : (cachePct >= 70 ? 'success' : cachePct >= 40 ? 'warning' : 'error')
-    gauges.push({ key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: c === 'success' || c === 'warning' || c === 'error' ? c : 'success' })
+    gauges.push({ key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: c === 'success' || c === 'warning' || c === 'error' ? c : undefined })
   }
   const showGauges = !short && columns >= 52 && gauges.length > 0
   const gaugeWidth = columns >= 74 ? 12 : 9
@@ -247,7 +248,7 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
   const trendCols = framedTrends ? Math.max(20, columns - 4) : columns
   return (
     <Box flexDirection="column" gap={short ? 0 : 1}>
-      {Comparison({ els, snap })}
+      {Comparison({ els, snap, compact: short })}
       {short ? findings : null}
       <Box flexDirection="column">
         {identity ? <Text weight="semibold" wrap="truncate-end">{title ? `Live · ${title}` : 'Live session'}</Text> : null}
@@ -569,13 +570,17 @@ export function renderPane(
     ? mode === 'detail' ? 'Esc back' : 'Esc to return to prompt'
     : ''
   const close = <Button key="close" label="Close" hotkey="x" role="dismiss" plain onPress={() => { clearInspection(extras.inspection); return closeFromPane($, extras.options) }} />
+  const problem = !phase && !snap ? paneProblem() : undefined
   if (e.props.placement === 'widget') {
     const first = snap && !isEmpty(snap) ? snap.issues[0] : undefined
     const fill = extras.usage?.context?.percent ?? (snap && !isEmpty(snap) ? recordedFill(snap.context, 'current') : null)
-    const parts = [fill != null ? `ctx ${fmtPct(fill)}` : null, snap && !isEmpty(snap) ? quantity(snap.counts.issues ?? snap.issues.length, 'issue') : null].filter(Boolean)
+    const showIssues = snap && !isEmpty(snap) && !unavailableView(snap, 'issues')
+    const parts = [fill != null ? `ctx ${fmtPct(fill)}` : null, showIssues ? quantity(snap.counts.issues ?? snap.issues.length, 'issue') : null].filter(Boolean)
     return <Box flexDirection="column">
       <Text weight="semibold" wrap="truncate-end">{parts.length ? `Obs · ${parts.join(' · ')}` : 'Obs'}</Text>
-      {first ? <Text color={issueColor(first)} wrap="truncate-end">{displayText(first.title)}</Text> : <Text dimColor wrap="truncate-end">{phase ?? 'Ready'}</Text>}
+      {first ? <Text color={issueColor(first)} wrap="truncate-end">{displayText(first.title)}</Text>
+        : problem ? <Text color="warning" wrap="truncate-end">{problem}</Text>
+        : <Text dimColor wrap="truncate-end">{phase ?? (snap && isEmpty(snap) ? EMPTY_TEXT : 'Ready')}</Text>}
     </Box>
   }
   if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1} borderStyle="round" borderColor="permission" paddingX={1}>
@@ -585,7 +590,6 @@ export function renderPane(
       {escape ? <Text dimColor>{escape}</Text> : null}
     </Box>
   </Box>
-  const problem = !phase && !snap ? paneProblem() : undefined
   const body =
     snap === null ? (
       <Box borderStyle="round" {...(problem ? { borderColor: 'warning' } : { borderDimColor: true })} paddingX={1}>
@@ -656,7 +660,7 @@ export function renderPane(
       {scrollBody ? <Box flexDirection="column" overflowY="scroll">{body}{dashLinks}</Box> : body}
       {!scrollBody ? dashLinks : null}
       {footer && showRules ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
-      {footer ? <Text dimColor>{footer}</Text> : null}
+      {footer ? <Text dimColor wrap={scrollBody ? 'truncate-end' : 'wrap'}>{footer}</Text> : null}
     </Box>
   )
 }

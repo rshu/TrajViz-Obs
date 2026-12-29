@@ -88,7 +88,7 @@ class ResultPane implements Component {
     this.atEnd = this.offset + available >= lines.length
     if (!this.atEnd) this.armed = false
     this.armedVisible = this.armed && this.visible
-    const heading = this.armedVisible ? 'Enter again to confirm · Esc/n cancel' : this.copyStatus ?? this.title
+    const heading = safeText(this.armedVisible ? 'Enter again to confirm · Esc/n cancel' : this.copyStatus ?? this.title).replace(/\n/g, ' ')
     const headingTone: Parameters<Theme['fg']>[0] = this.armedVisible ? 'warning'
       : this.copyStatus?.startsWith('Copied') ? 'success'
       : this.copyStatus?.startsWith('Cannot') ? 'warning'
@@ -327,7 +327,7 @@ export class Controller {
       const outcome = active.signal.aborted ? 'cancelled' : 'error'
       const text = active.signal.aborted ? 'Obs command cancelled.' : error instanceof Error ? error.message : String(error)
       if (parsed.sub === 'pane' || parsed.sub === 'overview') this.state.error = outcome === 'error' ? text : undefined
-      else this.state.commandError = outcome === 'error' ? text : undefined
+      else if (this.paneHandle && !this.paneHandle.isHidden()) this.state.commandError = outcome === 'error' ? text : undefined
       if (feature) this.track(feature, outcome, performance.now() - started)
       return { text, outcome }
     } finally {
@@ -494,7 +494,9 @@ export class Controller {
         live: () => {
           if (this.closed || this.active || token !== this.paneToken || !this.selection) return
           void this.execute('pane', ctx).then(result => {
-            if (!this.closed && !result.snapshot) this.notify(ctx, safeText(result.text), 'warning')
+            if (this.closed || result.snapshot) return
+            const paneVisible = token === this.paneToken && Boolean(this.paneHandle) && !this.paneHandle!.isHidden()
+            if (result.outcome !== 'error' || !paneVisible) this.notify(ctx, safeText(result.text), 'warning')
           })
         },
         copyUrl: () => {
@@ -534,7 +536,9 @@ export class Controller {
           if (this.active || this.closed || token !== this.paneToken) return
           void this.execute(command, ctx).then(result => {
             if (this.closed) return
-            if (!result.url || token !== this.paneToken || this.paneHandle?.isHidden()) {
+            const paneVisible = token === this.paneToken && Boolean(this.paneHandle) && !this.paneHandle!.isHidden()
+            if (result.outcome === 'error' && paneVisible) return
+            if (!result.url || !paneVisible) {
               this.notify(ctx, safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
             }
           })
@@ -564,6 +568,7 @@ export class Controller {
       return
     }
     if (ctx.mode === 'tui' && input.trim() === 'pane' && this.paneHandle?.isHidden()) {
+      this.state.commandError = undefined
       this.paneHandle.setHidden(false)
       this.track('pane')
       return

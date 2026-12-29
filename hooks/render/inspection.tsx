@@ -214,7 +214,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
     if (issue) return showIssue($, props, index)
     await backInspection($, props.inspection)
   }
-  const cols = Math.max(20, Math.floor(props.columns ?? 60))
+  const cols = Math.max(1, Math.floor(props.columns ?? 60))
   const ascii = !!props.colorless
   const approval = detail.approval
   if (approval) {
@@ -235,7 +235,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
       <Text color={tone} weight="semibold">{detail.kind === 'fix' ? 'Review fix' : 'Confirm AI call'}</Text>
       {detail.kind === 'fix' ? fixPreview(props.els, detail.text ?? '') : <Text wrap="wrap">{detail.text}</Text>}
       {stale ? <Text color="warning" wrap="wrap">! Session updated while reviewing. Cancel (n) to inspect the latest snapshot.</Text> : null}
-      <Text dimColor>{horizontalRule(Math.max(8, cols - (framed ? 4 : 0)), ascii)}</Text>
+      {cols >= 12 ? <Text dimColor>{horizontalRule(Math.max(8, cols - (framed ? 4 : 0)), ascii)}</Text> : null}
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Button key="cancel" label="Cancel" hotkey="n" plain autoFocus onPress={() => cancelInspection($, props.inspection)} />
         <Button key="accept" label={approval.action} hotkey="y" plain onPress={accept} />
@@ -283,7 +283,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
   const index = selected && selected.issue >= 0 && selected.issue < count ? selected.issue : 0
   const issue = snap.issues[index]
   const first = issue?.steps[0]
-  const cols = Math.max(20, Math.floor(props.columns ?? 60))
+  const cols = Math.max(1, Math.floor(props.columns ?? 60))
   const ascii = !!props.colorless
   const totalIssues = snap.counts.issues ?? count
   const moreIssues = Math.max(0, totalIssues - count)

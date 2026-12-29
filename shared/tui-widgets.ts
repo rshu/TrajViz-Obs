@@ -4,14 +4,21 @@
 export type GaugeParts = { filled: string; unfilled: string }
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-const ZERO_WIDTH = /[\p{Mark}\p{Control}\u200B-\u200F\uFE00-\uFE0F]/gu
-const EMOJI_CLUSTER = /\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|\u20E3/u
+const ZERO_WIDTH = /[\p{Mark}\p{Control}\p{Format}\u200B-\u200F\uFE00-\uFE0F]/gu
+const WIDE_EMOJI = /\p{Emoji_Presentation}|\p{Regional_Indicator}{2}|\u20E3/u
+const PICTOGRAPHIC = /\p{Extended_Pictographic}/u
 const WIDE_BASE = /[\u1100-\u115F\u2329\u232A\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6F\uFF01-\uFF60\uFFE0-\uFFE6]/u
 
+function safeCols(value: number, min: number): number {
+  return Number.isFinite(value) ? Math.max(min, Math.floor(value)) : min
+}
+
 function graphemeWidth(segment: string): number {
-  if (EMOJI_CLUSTER.test(segment)) {
-    // Text presentation selector without ZWJ renders narrow in most terminals.
+  if (WIDE_EMOJI.test(segment)) {
     return segment.includes('\uFE0E') && !segment.includes('\u200D') ? 1 : 2
+  }
+  if (PICTOGRAPHIC.test(segment) && (segment.includes('\uFE0F') || segment.includes('\u200D'))) {
+    return 2
   }
   const visible = segment.replace(ZERO_WIDTH, '')
   if (!visible) return 0
@@ -32,7 +39,7 @@ export function cellWidth(text: string): number {
 
 /** Proportional horizontal bar (Ratatui LineGauge style: thick filled + thin unfilled track). */
 export function lineGaugeParts(ratio: number | null | undefined, width: number, ascii = false): GaugeParts {
-  const cols = Math.max(1, Math.floor(width))
+  const cols = safeCols(width, 1)
   const fillChar = ascii ? '#' : '━'
   const trackChar = ascii ? '-' : '─'
   if (ratio === null || ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) {
@@ -45,7 +52,8 @@ export function lineGaugeParts(ratio: number | null | undefined, width: number, 
 
 /** Clip text cleanly to `max` terminal cells without splitting grapheme clusters. */
 export function clipCells(text: string, max: number, ascii = false): string {
-  const budget = Math.max(0, Math.floor(max))
+  if (max === Number.POSITIVE_INFINITY) return text
+  const budget = safeCols(max, 0)
   if (budget === 0) return ''
   if (cellWidth(text) <= budget) return text
   const suffix = ascii ? '~' : '…'
@@ -64,7 +72,7 @@ export function clipCells(text: string, max: number, ascii = false): string {
 
 /** Titled horizontal rule (`── Title ──────────── right ──`) bounded strictly to `width` cells. */
 export function sectionRule(title: string, width: number, right = '', ascii = false): string {
-  const cols = Math.max(1, Math.floor(width))
+  const cols = safeCols(width, 1)
   const rule = ascii ? '-' : '─'
   const cleanTitle = title.replace(/\s+/g, ' ').trim()
   const cleanRight = right.replace(/\s+/g, ' ').trim()
@@ -93,11 +101,12 @@ export function sectionRule(title: string, width: number, right = '', ascii = fa
 
 /** Crisp horizontal hairline rule bounded to `width` cells. */
 export function horizontalRule(width: number, ascii = false): string {
-  return (ascii ? '-' : '─').repeat(Math.max(1, Math.floor(width)))
+  return (ascii ? '-' : '─').repeat(safeCols(width, 1))
 }
 
 /** Ratatui-style vertical scrollbar glyphs (`┃` thumb over `┆` track) for a viewport slice. */
 export function scrollbarColumn(total: number, visible: number, offset: number, height: number, ascii = false): string[] {
+  if (!Number.isFinite(total) || !Number.isFinite(visible) || !Number.isFinite(height)) return []
   const rows = Math.max(0, Math.floor(height))
   if (rows === 0 || total <= visible || visible <= 0) return []
   const thumb = ascii ? '#' : '┃'
@@ -105,6 +114,7 @@ export function scrollbarColumn(total: number, visible: number, offset: number, 
   const maxOffset = Math.max(1, total - visible)
   const thumbSize = Math.max(1, Math.min(rows, Math.round((visible / total) * rows)))
   const travel = Math.max(0, rows - thumbSize)
-  const start = travel === 0 ? 0 : Math.min(travel, Math.round((Math.max(0, Math.min(maxOffset, offset)) / maxOffset) * travel))
+  const safeOffset = Number.isFinite(offset) ? offset : 0
+  const start = travel === 0 ? 0 : Math.min(travel, Math.round((Math.max(0, Math.min(maxOffset, safeOffset)) / maxOffset) * travel))
   return Array.from({ length: rows }, (_, i) => (i >= start && i < start + thumbSize ? thumb : track))
 }

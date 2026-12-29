@@ -235,8 +235,10 @@ const plugin: TuiPluginModule = {
         const columns = () => Math.max(12, width() || size().width - 18)
         const bodyText = createMemo(() => displayed.tableSource ? resultText({ ...displayed, text }, columns(), Bun.stringWidth) : text)
         // The native dialog reserves a quarter of the terminal above its content.
+        const showRules = () => size().height >= 24
         const rows = () => {
-          const available = Math.floor(size().height * 0.75) - (snapshot ? (columns() < 82 ? 10 : 9) : 6)
+          const chrome = (snapshot ? (columns() < 82 ? 10 : 9) : 6) + (showRules() ? 2 : 0)
+          const available = Math.floor(size().height * 0.75) - chrome
           const max = full() ? available : 25
           return Math.max(3, Math.min(max, available, snapshot ? max : textRows(bodyText(), columns())))
         }
@@ -313,11 +315,14 @@ const plugin: TuiPluginModule = {
             <b>TrajViz Obs · {snapshot ? TABS[tab()] : safeText(args.trim() || parseArgs(args).sub)}</b>
             <Show when={snapshot && target}><span style={{ fg: color('warning') }}> · Saved session</span></Show>
           </text>
-          <Show when={pending()}><text fg={color('info')} onMouseDown={() => { void run('cancel') }}>{statusIcon('pending')} c Cancel · {pending()}</text></Show>
+          <Show when={pending()}><text fg={color('info')} onMouseDown={() => {
+            if (!visible || currentSession(api) !== owner) return
+            void run('cancel').catch(error => notify(errorMessage(error)))
+          }}>{statusIcon('pending')} c Cancel · {pending()}</text></Show>
           <Show when={snapshot}>
             <DiagnosticTabs tab={tab()} width={columns()} color={color} issues={issueCount} select={select} />
           </Show>
-          <Show when={size().height >= 24}>
+          <Show when={showRules()}>
             <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
           </Show>
           <scrollbox ref={scroll} height={rows()} scrollX={false} contentOptions={{ gap: 1 }}
@@ -329,7 +334,7 @@ const plugin: TuiPluginModule = {
               <Diagnostics snapshot={snapshot!} tab={tab()} width={columns()} color={color} nav={nav} />
             </Show>
           </scrollbox>
-          <Show when={size().height >= 24}>
+          <Show when={showRules()}>
             <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
           </Show>
           <box flexDirection="row" flexWrap="wrap" flexShrink={0}>

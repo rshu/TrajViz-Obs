@@ -117,7 +117,7 @@ export async function dismissReview($: EngineInterface): Promise<void> {
   await $.ui.close({ id: question.id, value: false }).catch(() => {})
 }
 
-export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
+export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, colorless = false): RenderElement {
   const els = $.ui.resolve(e)
   const { Box, Text, Button } = els
   const question = pending
@@ -131,11 +131,15 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): 
       question.accepted = undefined
     }
   }
-  const columns = Math.max(12, Math.floor(e.props.bodyColumns || 60))
+  const columns = Math.max(1, Math.floor(e.props.bodyColumns || 60))
+  const bodyRows = e.props.scroll?.bodyRows ?? 24
+  const roomy = bodyRows >= 12
+  const showRules = roomy && columns >= 24
   const copy = question.copy
   if (copy) {
     const statusColor = !copy.status ? undefined : /copied/i.test(copy.status) ? 'success' : 'warning'
-    return <Box flexDirection="column" gap={1}>
+    const content = copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)
+    return <Box flexDirection="column" gap={roomy ? 1 : 0}>
       <Box flexDirection="column">
         <Text color="permission" weight="semibold">{copy.purpose === 'retry' ? 'Original prompt' : 'Read-only preview'}</Text>
         <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
@@ -150,26 +154,23 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): 
           }} />
         </Box>
         <Text dimColor={!statusColor} color={statusColor}>{copy.status ?? (copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
-        <Text dimColor>{horizontalRule(columns)}</Text>
+        {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
       </Box>
-      <Box flexDirection="column" overflowY="scroll">
-        {copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)}
-      </Box>
+      {roomy ? <Box flexDirection="column" overflowY="scroll">{content}</Box> : content}
     </Box>
   }
   // Enter must be harmless when a review opens, including paid model calls.
   const fix = question.action === 'Apply fix'
   const headerTone = question.action === 'Remove copy' ? 'error' : fix || question.update ? 'warning' : 'permission'
-  return <Box flexDirection="column" gap={1}>
+  const reviewBody = fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>
+  return <Box flexDirection="column" gap={roomy ? 1 : 0}>
     <Box flexDirection="column">
       <Text color={headerTone} weight="semibold">{`Review · ${question.action}`}</Text>
-      <Text dimColor>{horizontalRule(columns)}</Text>
+      {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
     </Box>
-    <Box flexDirection="column" overflowY="scroll">
-      {fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>}
-    </Box>
+    {roomy ? <Box flexDirection="column" overflowY="scroll">{reviewBody}</Box> : reviewBody}
     <Box flexDirection="column">
-      <Text dimColor>{horizontalRule(columns)}</Text>
+      {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Button key="cancel" hotkey="n" autoFocus label="Cancel" onPress={() => answer(false)} />
         <Button key="accept" hotkey="y" label={question.action} onPress={() => answer(true)} />

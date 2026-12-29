@@ -15,7 +15,7 @@ import { horizontalRule, lineGaugeParts, sectionRule } from './shared/tui-widget
 import { FrameBox, phaseRatio, scrollbarOptions } from './tui-frame.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, percent, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
@@ -348,6 +348,12 @@ export function setup(context: Plugin.Context): () => void {
               { bind: 'end', title: 'Bottom of confirmation', run: () => scroll?.scrollTo(scroll.scrollHeight) },
             ],
           }))
+          let savedScroll = 0
+          const bindScroll = (el: ScrollBoxRenderable | undefined) => {
+            if (scroll && scroll !== el) savedScroll = scroll.scrollTop
+            scroll = el
+            if (el && savedScroll > 0) queueMicrotask(() => { if (scroll === el) el.scrollTo(savedScroll) })
+          }
           const bordered = () => terminal().height >= 22 && terminal().width >= 48
           const tight = () => terminal().height < 24
           const accentTone = (): Tone => action === 'cleanup' ? 'danger' : fix || action === 'update' ? 'warning' : 'info'
@@ -358,7 +364,7 @@ export function setup(context: Plugin.Context): () => void {
               <text fg={palette().tone(accentTone())} wrapMode="word"><b>{safeText(question.title)}</b></text>
               <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
             </box>
-            <scrollbox ref={scroll} height={rows()} scrollX={false}
+            <scrollbox ref={bindScroll} height={rows()} scrollX={false}
               verticalScrollbarOptions={scrollbarOptions(palette().tone(accentTone()))}
               onSizeChange={() => setMeasured(Math.max(8, (scroll?.width ?? 26) - 2))}>
               <Show when={fix} fallback={<Text>{safeText(question.message)}</Text>}>
@@ -422,12 +428,22 @@ export function setup(context: Plugin.Context): () => void {
     const width = () => Math.max(24, measured() || Math.min(96, terminal().width - 12))
     const snapshot = () => { const value = job()?.snapshot; return value && !value.empty ? value : undefined }
     let scroll: ScrollBoxRenderable | undefined
+    let savedScroll = 0
+    const bindScroll = (el: ScrollBoxRenderable | undefined) => {
+      if (scroll && scroll !== el) savedScroll = scroll.scrollTop
+      scroll = el
+      if (el && savedScroll > 0) queueMicrotask(() => { if (scroll === el) el.scrollTo(savedScroll) })
+    }
+    const bordered = () => terminal().height >= 22 && terminal().width >= 48
+    const tight = () => terminal().height < 24
     const bodyText = createMemo(() => resultText(job(), width(), Bun.stringWidth) || 'Loading…')
     const bodyHeight = createMemo(() => {
-      const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - 11)
+      const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - (bordered() ? 13 : 11))
       return snapshot() || page() || props.retry?.() ? maximum : dialogRows(bodyText(), width(), maximum)
     })
+    const ownsModal = () => visible && !disposed && !confirmation() && resultID() === props.runID
     const livePane = () => {
+      if (!ownsModal()) return
       const current = job()
       const base = active()
       if (!base || current?.sessionID !== base) { notice('Return to the result’s session to open its live pane.'); return }
@@ -435,23 +451,33 @@ export function setup(context: Plugin.Context): () => void {
       if (current.targetID) selectPaneTarget(base, current.targetID)
       context.ui.dialog.clear(); void command('pane')
     }
-    const browser = () => { const url = job()?.url; if (url) void openURL(url) }
-    const retryFailed = () => {
-      const args = job()?.args
-      if (!args) return
-      context.ui.dialog.clear(); void command(args)
+    const browser = () => { if (!ownsModal()) return; const url = job()?.url; if (url) void openURL(url) }
+    const cancelPending = () => {
+      if (!ownsModal()) return
+      const current = job()
+      if (!current?.pending) return
+      if (current.sessionID !== (active() ?? 'home')) return notice('Return to the result’s session to cancel it.')
+      void cancel(current.sessionID)
     }
-    const runDoctor = () => { context.ui.dialog.clear(); void command('doctor') }
+    const retryFailed = () => {
+      if (!ownsModal()) return
+      const current = job()
+      if (!current?.args) return
+      if (current.sessionID !== (active() ?? 'home')) return notice('Return to the result’s session to retry it.')
+      context.ui.dialog.clear(); void command(current.args)
+    }
+    const runDoctor = () => { if (!ownsModal()) return; context.ui.dialog.clear(); void command('doctor') }
+    const closeModal = () => { if (!ownsModal()) return; context.ui.dialog.clear() }
     context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => visible && resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel running command or copy result', enabled: () => !!job()?.pending || !!copy(),
-        run: () => job()?.pending ? cancel(job()?.sessionID) : copyResult() },
+        run: () => job()?.pending ? cancelPending() : copyResult() },
       { bind: 'r', title: 'Retry failed command', enabled: () => !job()?.pending && !!job()?.error, run: retryFailed },
       { bind: 'd', title: 'Run /obs doctor', enabled: () => !job()?.pending && !!job()?.error, run: runDoctor },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
       { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
       { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
-      { bind: 'x', title: 'Close result', run: () => context.ui.dialog.clear() },
+      { bind: 'x', title: 'Close result', run: closeModal },
       ...['down', 'j'].map(bind => ({ bind, title: 'Scroll down', run: () => scroll?.scrollBy(1) })),
       ...['up', 'k'].map(bind => ({ bind, title: 'Scroll up', run: () => scroll?.scrollBy(-1) })),
       { bind: 'pagedown', title: 'Next page', run: () => scroll?.scrollBy(Math.max(1, bodyHeight() - 1)) },
@@ -459,8 +485,6 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'home', title: 'Start of result', run: () => scroll?.scrollTo(0) },
       { bind: 'end', title: 'End of result', run: () => scroll?.scrollTo(scroll.scrollHeight) },
     ] }))
-    const bordered = () => terminal().height >= 22 && terminal().width >= 48
-    const tight = () => terminal().height < 24
     const ruleW = () => Math.max(8, width() - (bordered() ? 2 : 0))
     const canOpenPane = () => !job()?.pending && !!active() && job()?.sessionID !== 'home'
     const progressRatio = () => job()?.pending ? phaseRatio(job()?.text) : null
@@ -475,7 +499,7 @@ export function setup(context: Plugin.Context): () => void {
         <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
       </box>
-      <scrollbox ref={scroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}}
+      <scrollbox ref={bindScroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}}
         verticalScrollbarOptions={scrollbarOptions(palette().tone(job()?.error && !job()?.pending ? 'danger' : 'info'))}
         onSizeChange={() => setMeasured(Math.max(8,(scroll?.width ?? 26)-2))}>
         <Show when={progressRatio() !== null}>
@@ -496,7 +520,7 @@ export function setup(context: Plugin.Context): () => void {
       <box flexDirection="column" flexShrink={0}>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
         <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
-          <Show when={job()?.pending}><Action label="c Cancel" tone="warning" run={() => { void cancel(job()?.sessionID) }} /></Show>
+          <Show when={job()?.pending}><Action label="c Cancel" tone="warning" run={cancelPending} /></Show>
           <Show when={!job()?.pending && job()?.error}><Action label="r Retry" tone="info" run={retryFailed} /></Show>
           <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" tone="info" run={runDoctor} /></Show>
           <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
@@ -504,7 +528,7 @@ export function setup(context: Plugin.Context): () => void {
           <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
           <Show when={job()?.url}><Action label="o Open URL" tone="success" run={browser} /></Show>
           <Show when={canOpenPane()}><Action label="p Open in pane" run={livePane} /></Show>
-          <Action label="x Close" tone="muted" run={() => context.ui.dialog.clear()} />
+          <Action label="x Close" tone="muted" run={closeModal} />
         </box>
         <Text muted>↑↓ j/k PgUp/PgDn scroll · Esc close</Text>
       </box>
@@ -823,9 +847,9 @@ export function setup(context: Plugin.Context): () => void {
       const ctxPct = props.snapshot.context.current_pct
       const peakPct = props.snapshot.context.peak_pct
       if (typeof ctxPct === 'number' && Number.isFinite(ctxPct)) {
-        const cur = `${ctxPct > 0 && ctxPct < 10 ? ctxPct.toFixed(1) : Math.round(ctxPct)}%`
+        const cur = percent(ctxPct)
         const peak = typeof peakPct === 'number' && Number.isFinite(peakPct) && Math.round(peakPct) > Math.round(ctxPct) && innerWidth() >= 64
-          ? ` (peak ${Math.round(peakPct)}%)` : ''
+          ? ` (peak ${percent(peakPct)})` : ''
         items.push({ label: 'Context', pctText: cur + peak, ratio: ctxPct / 100, tone: metricTone(props.snapshot, 'Context') })
       }
       const cacheRow = props.snapshot.health.find(r => /cache[\s_]*efficien/i.test(r.metric))

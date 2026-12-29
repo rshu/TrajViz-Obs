@@ -8,10 +8,10 @@
 // on the Text beside it.
 import type { ElementTable, RenderElement, RenderSurface, ThemeKey } from 'claude-code'
 import type { HealthRow, Issue, Phase, Segment, Snapshot, Tokens, ToolRow } from '../../types'
-import { clip, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured } from '../lib/format'
+import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured } from '../lib/format'
 import { costText } from '../../shared/statusline'
 import { displayWidth } from '../../shared/terminal-tables'
-import { clipCells } from '../../shared/tui-widgets'
+import { cellWidth, clipCells } from '../../shared/tui-widgets'
 import { issueLabel, statusIcon, UNKNOWN } from '../lib/display'
 import { comparisonSummary } from '../../shared/comparison-summary'
 import { bar, maxOf, sparkline } from '../lib/sparkline'
@@ -534,7 +534,8 @@ export function ToolBars({ els, byTool, width, colorless }: { els: Els; byTool: 
       })}
     </Box>
   )
-  const name = Math.min(14, Math.max(...byTool.map(t => displayWidth(t.tool))))
+  const cleanNames = byTool.map(t => displayText(t.tool).replace(/\s+/g, ' '))
+  const name = Math.min(14, Math.max(...cleanNames.map(s => cellWidth(s))))
   const max = Math.max(...byTool.map(t => t.calls))
   const suffixCells = (t: ToolRow): number => {
     const err = t.errors !== null && t.errors > 0 ? displayWidth(`· × ${fmtInt(t.errors)} failed`) + 1 : 0
@@ -546,12 +547,12 @@ export function ToolBars({ els, byTool, width, colorless }: { els: Els; byTool: 
   const trackChar = colorless ? '-' : '░'
   return (
     <Box flexDirection="column">
-      {byTool.map(t => {
+      {byTool.map((t, i) => {
         const filled = bar(t.calls, max, barWidth).trimEnd()
         const unfilled = trackChar.repeat(Math.max(0, barWidth - filled.length))
         const barColor = t.errors !== null && t.errors > 0 ? 'error' : t.errors === 0 && !t.unknown ? 'success' : 'claude'
-        const clipped = clipCells(t.tool, name, colorless)
-        const label = clipped + ' '.repeat(Math.max(0, name - displayWidth(clipped)))
+        const clipped = clipCells(cleanNames[i]!, name, colorless)
+        const label = clipped + ' '.repeat(Math.max(0, name - cellWidth(clipped)))
         return (
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
             <Text>{label}</Text>
@@ -682,7 +683,7 @@ export function Swimlane({ els, surface, lanes, total, columns, colorless, phase
 export const issueColor = (issue: Issue): ThemeKey =>
   /error|failure/.test(issue.kind) || /^System error:/i.test(issue.title) ? 'error' : 'warning'
 
-export function Comparison({ els, snap }: { els: Els; snap: Snapshot }): RenderElement | null {
+export function Comparison({ els, snap, compact = false }: { els: Els; snap: Snapshot; compact?: boolean }): RenderElement | null {
   const result = snap.auto_fix_comparison
   if (!result) return null
   const { Box, Text } = els
@@ -690,7 +691,7 @@ export function Comparison({ els, snap }: { els: Els; snap: Snapshot }): RenderE
     : result.status === 'inconclusive' || result.status === 'unchanged' ? 'warning' : result.status === 'pending' ? 'permission' : 'subtle'
   const [headline = '', ...details] = comparisonSummary(result).split('\n')
   const mark = /^[✓×!⏳]/.test(headline) ? '' : result.status === 'pending' ? '⏳ ' : signal(color)
-  return <Box key="comparison" flexDirection="column" borderStyle="round" borderColor={color} paddingX={1}>
+  return <Box key="comparison" flexDirection="column" {...(compact ? {} : { borderStyle: 'round', borderColor: color, paddingX: 1 })}>
     <Text color={color} weight="semibold" wrap="wrap">{mark + headline}</Text>
     {details.map(line => <Text wrap="wrap">{line}</Text>)}
   </Box>

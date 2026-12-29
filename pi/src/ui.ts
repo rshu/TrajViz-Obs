@@ -178,24 +178,23 @@ class Lines {
     const full = sectionRule(cleanVal, this.width, cleanBadge, ascii)
     const rule = ascii ? '-' : '─'
     const leadPrefix = `${rule.repeat(2)} `
-    const headEnd = full.indexOf(` ${rule}`, leadPrefix.length)
-    if (headEnd < 0) { this.add(full, 'accent'); return }
-    const leadPart = full.slice(0, headEnd + 1)
-    const rest = full.slice(headEnd + 1)
-    if (cleanBadge) {
-      const badgeStr = ` ${cleanBadge} ${rule.repeat(2)}`
-      if (rest.endsWith(badgeStr)) {
-        const mid = rest.slice(0, rest.length - badgeStr.length)
-        this.lines.push(
-          color(this.theme, 'accent', leadPart) +
-          color(this.theme, 'borderMuted', mid) +
-          color(this.theme, badgeTone, ` ${cleanBadge} `) +
-          color(this.theme, 'borderMuted', rule.repeat(2)),
-        )
-        return
-      }
+    const badgeSuffix = cleanBadge && full.endsWith(` ${cleanBadge} ${rule.repeat(2)}`) ? ` ${cleanBadge} ${rule.repeat(2)}` : ''
+    const beforeSuffix = badgeSuffix ? full.slice(0, full.length - badgeSuffix.length) : full
+    let ruleStart = beforeSuffix.length
+    while (ruleStart > leadPrefix.length && beforeSuffix[ruleStart - 1] === rule) ruleStart--
+    if (ruleStart >= beforeSuffix.length || ruleStart <= leadPrefix.length) { this.add(full, 'accent'); return }
+    const leadPart = beforeSuffix.slice(0, ruleStart)
+    const mid = beforeSuffix.slice(ruleStart)
+    if (badgeSuffix) {
+      this.lines.push(
+        color(this.theme, 'accent', leadPart) +
+        color(this.theme, 'borderMuted', mid) +
+        color(this.theme, badgeTone, ` ${cleanBadge} `) +
+        color(this.theme, 'borderMuted', rule.repeat(2)),
+      )
+      return
     }
-    this.lines.push(color(this.theme, 'accent', leadPart) + color(this.theme, 'borderMuted', rest))
+    this.lines.push(color(this.theme, 'accent', leadPart) + color(this.theme, 'borderMuted', mid))
   }
   rule(toneName: ThemeColor = 'borderMuted'): void {
     this.lines.push(color(this.theme, toneName, horizontalRule(this.width, process.env.TERM === 'dumb')))
@@ -344,11 +343,12 @@ function trends(snap: Snapshot, out: Lines): void {
     return { label, values, shade, observed, scale, maximum }
   })
   const maxStatW = Math.max(0, ...items.map(it => visibleWidth(it.maximum)))
+  const ell = process.env.TERM === 'dumb' ? '~' : '…'
   for (const { label, values, shade, observed, scale, maximum } of items) {
     if (out.width >= 36) {
       const prefix = label.padEnd(12)
       const plotW = Math.max(1, out.width - visibleWidth(prefix) - maxStatW)
-      const spark = sparkline(values, plotW, scale)
+      const spark = truncateToWidth(sparkline(values, plotW, scale), plotW, ell)
       const sparkTone: ThemeColor = observed.length ? shade : 'muted'
       const padSpark = ' '.repeat(Math.max(0, plotW - visibleWidth(spark)))
       out.lines.push(color(out.theme, 'muted', prefix) + color(out.theme, sparkTone, spark) + padSpark + color(out.theme, 'muted', maximum.padStart(maxStatW)))
@@ -508,9 +508,21 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
     ].filter(Boolean)
     const navBar = parts.join(' · ')
     const isErr = issue.kind === 'error'
-    const stepsLine = issue.steps.length
-      ? color(out.theme, 'muted', 'Steps: ') + issue.steps.map((s, idx) => idx === citation && issue.steps.length > 1 ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s))).join(color(out.theme, 'muted', ', '))
-      : color(out.theme, 'muted', 'Steps: —')
+    const stepsLine = (() => {
+      if (!issue.steps.length) return color(out.theme, 'muted', 'Steps: —')
+      const ascii = process.env.TERM === 'dumb'
+      const maxVisible = 8
+      const total = issue.steps.length
+      const start = total <= maxVisible ? 0 : Math.min(Math.max(0, citation - Math.floor(maxVisible / 2)), total - maxVisible)
+      const end = Math.min(total, start + maxVisible)
+      const items = issue.steps.slice(start, end).map((s, offset) => {
+        const idx = start + offset
+        return idx === citation && total > 1 ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s))
+      })
+      const lead = start > 0 ? color(out.theme, 'muted', (ascii ? '... ' : '… ')) : ''
+      const tail = end < total ? color(out.theme, 'muted', (ascii ? ' ...' : ' …')) : ''
+      return color(out.theme, 'muted', 'Steps: ') + lead + items.join(color(out.theme, 'muted', ', ')) + tail
+    })()
     const bodyRows: { text: string; tone?: ThemeColor; raw?: string }[] = [
       { text: navBar, tone: 'accent' },
       { text: `Steps: ${issue.steps.join(', ') || '—'}`, raw: stepsLine },
@@ -835,7 +847,7 @@ export class ObsPane implements Component {
       const renderTabs = (withBadge: boolean, gap: string) => TABS.map((name, i) => {
         const badge = withBadge && i === 2 && issueCount > 0 ? ` (${issueCount})` : ''
         const label = i === tab ? `${title}${badge}` : `${i + 1} ${name}${badge}`
-        const shade: ThemeColor = i === tab ? 'accent' : (withBadge && i === 2 && issueCount > 0 ? 'warning' : 'muted')
+        const shade: ThemeColor = i === tab ? 'accent' : (i === 2 && issueCount > 0 ? 'warning' : 'muted')
         return i === tab ? boldColor(this.theme, shade, label) : color(this.theme, shade, label)
       }).join(gap)
       const candidates = [

@@ -6,7 +6,7 @@ import { lineGaugeParts, sectionRule } from '../shared/tui-widgets.js'
 import { contrastOn, legibleShade } from '../tui-colors.js'
 import { FrameBox } from '../tui-frame.js'
 import { type issueNavigation, TerminalIssues, TerminalSteps } from '../tui-issues.js'
-import { duration, failures, metricName, overviewMetrics, quantity, safeText, sections, tabLabel, TABS, type Section } from '../tui-model.js'
+import { duration, failures, metricName, overviewMetrics, percent, quantity, safeText, sections, tabLabel, TABS, type Section } from '../tui-model.js'
 import type { EmptySnapshot, Snapshot } from '../types.js'
 
 type Ink = Tone | 'muted'
@@ -75,7 +75,7 @@ function Health(props: { snapshot: Snapshot; color: Color; width: number }) {
         <span style={{ fg: props.color('muted') }}>Context </span>
         <span style={{ fg: props.color(metricTone(props.snapshot, 'Context')) }}>{lineGaugeParts((ctxPct() ?? 0) / 100, Math.min(16, Math.max(8, props.width - 20)), ascii).filled}</span>
         <span style={{ fg: props.color('muted') }}>{lineGaugeParts((ctxPct() ?? 0) / 100, Math.min(16, Math.max(8, props.width - 20)), ascii).unfilled}</span>
-        <span style={{ fg: props.color(metricTone(props.snapshot, 'Context')) }}><b>{` ${(ctxPct() ?? 0) > 0 && (ctxPct() ?? 0) < 10 ? (ctxPct() ?? 0).toFixed(1) : Math.round(ctxPct() ?? 0)}%`}</b></span>
+        <span style={{ fg: props.color(metricTone(props.snapshot, 'Context')) }}><b>{` ${percent(ctxPct())}`}</b></span>
       </text>
     </Show>
     <box flexDirection="row" flexWrap="wrap" columnGap={2}>

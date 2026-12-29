@@ -1,6 +1,6 @@
 import { fmtSecs, statusIcon, UNKNOWN } from '../../hooks/lib/display.js'
 import { qualitySummary } from '../../shared/quality.js'
-import { lineGaugeParts, sectionRule } from '../../shared/tui-widgets.js'
+import { cellWidth, clipCells, lineGaugeParts, sectionRule } from '../../shared/tui-widgets.js'
 import { RuntimeUnavailable } from '../../opencode/src/runtime.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import type { EmptySnapshot, Snapshot } from '../../types/index.js'
@@ -35,8 +35,10 @@ function overview(snap: Snapshot | EmptySnapshot): string {
   const { counts, context, tokens, tools, timing } = snap
   const issue = snap.issues[0]
   const totalIssues = snap.counts.issues ?? snap.issues.length
-  const pctVal = context.current_pct ?? context.peak_pct
-  const pctPrefix = context.current_pct == null && context.peak_pct != null ? 'peak ' : ''
+  const pctVal = typeof context.current_pct === 'number' && Number.isFinite(context.current_pct)
+    ? context.current_pct
+    : typeof context.peak_pct === 'number' && Number.isFinite(context.peak_pct) ? context.peak_pct : null
+  const pctPrefix = !(typeof context.current_pct === 'number' && Number.isFinite(context.current_pct)) && pctVal != null ? 'peak ' : ''
   const pct = pctVal == null ? UNKNOWN : `${pctPrefix}${context.window_source === 'default' ? '~' : ''}${+pctVal.toFixed(1)}%`
   const line1Base = `Steps ${counts.assistant_steps} · Elapsed ${fmtSecs(timing.wall_clock_s)} · Context ${pct}`
   const gaugeW = pctVal == null ? 0 : Math.min(10, Math.max(0, 54 - line1Base.length - 1))
@@ -88,7 +90,10 @@ function issues(snap: Snapshot): string {
   const rows = snap.issues.slice(0, 3).map((issue, idx) => {
     const icon = statusIcon(issue.kind === 'error' ? 'error' : 'warning')
     const step = issue.steps[0]
-    return `${icon} ${idx + 1}. ${clip(issue.title, 42)}${step == null ? '' : ' (step ' + step + ')'}`
+    const prefix = `${icon} ${idx + 1}. `
+    const stepPart = step == null ? '' : ` (step ${step})`
+    const budget = Math.max(10, 54 - cellWidth(prefix) - cellWidth(stepPart))
+    return `${prefix}${clipCells(clean(issue.title), budget)}${stepPart}`
   })
   const more = total > 3 ? `+${total - 3} more · /obs-dashboard` : ''
   const tip = snap.issues[0]?.suggestion || snap.issues[0]?.why
@@ -108,8 +113,8 @@ export const TUI_HELP = [
   sectionRule('Diagnostics', 54),
   '  /obs                Session overview and top issue',
   '  /obs-issues         Ranked issues and top suggestion',
-  '  /obs-patterns       Top recurring pattern and next action',
-  '  /obs-doctor         Runtime and optional-feature health',
+  '  /obs-patterns       Top pattern and next action',
+  '  /obs-doctor         Runtime and feature health',
   '',
   sectionRule('Dashboard', 54),
   '  /obs-dashboard      Launch local browser dashboard',

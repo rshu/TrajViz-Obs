@@ -61,7 +61,8 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
     }
     busy = true
     void action().catch(error => {
-      const text = Bun.stripANSI(error instanceof Error ? error.message : String(error)).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ' ').trim()
+      const text = Bun.stripANSI(error instanceof Error ? error.message : String(error))
+        .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim()
       show(title, text.startsWith('× ') ? text : `× ${text}`)
     }).finally(() => { busy = false })
   }
@@ -69,6 +70,16 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   function current() {
     const route = api.route.current
     return route.name === 'session' ? route.params?.sessionID : undefined
+  }
+
+  function ensureBackend(directory: string): Backend {
+    if (!backend) {
+      backend = new Backend(terminalClient(api.client.session, directory), directory, settings)
+      for (const type of ['message.updated', 'message.removed', 'message.part.updated', 'message.part.removed', 'session.idle']) {
+        subscriptions.push(api.event.on(type, () => backend?.changed()))
+      }
+    }
+    return backend
   }
 
   function inspect(action: Diagnostic) {
@@ -79,25 +90,19 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
     perform(async () => {
       const id = current(), directory = api.state.path.directory
       if (!id || !directory) return show(title, '! Open a session and complete a response first.')
-      if (!backend) {
-        backend = new Backend(terminalClient(api.client.session, directory), directory, settings)
-        for (const type of ['message.updated', 'message.removed', 'message.part.updated', 'message.part.removed', 'session.idle']) {
-          subscriptions.push(api.event.on(type, () => backend?.changed()))
-        }
-      }
-      const host = backend
+      const host = ensureBackend(directory)
       if (host.directory !== directory) return show(title, '! The project changed. Reopen DevEco Code in this project.')
       const controller = new AbortController()
       inspection = controller
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
       const visible = () => !signal.aborted && current() === id && api.state.path.directory === directory
-      const progress = (message: string) => {
-        if (visible()) api.ui.toast({ title: 'TrajViz Obs', message: '⏳ ' + message, duration: 6500 })
+      const progress = (message: string, duration = 6500) => {
+        if (visible()) api.ui.toast({ title: 'TrajViz Obs', message: '⏳ ' + message, duration })
       }
       try {
-        if (action === 'obs-dashboard') progress('Opening the dashboard…')
-        else if (action !== 'obs-dashboard-stop') progress('Inspecting session…')
-        const message = await host.runtime.withSetupProgress(progress, () => diagnose(host, id, action, signal))
+        if (action === 'obs-dashboard') progress('Opening the dashboard…', 4500)
+        else if (action !== 'obs-dashboard-stop') progress('Inspecting session…', 2500)
+        const message = await host.runtime.withSetupProgress(msg => progress(msg, 6500), () => diagnose(host, id, action, signal))
         if (visible()) show(title, message)
       } catch (error) {
         if (visible()) throw error
@@ -108,12 +113,11 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   function checkDoctor() {
     perform(async () => {
       const directory = api.state.path.directory || process.cwd()
-      const host = backend ?? new Backend(terminalClient(api.client.session, directory), directory, settings)
-      if (!backend && api.state.path.directory) backend = host
+      const host = api.state.path.directory ? ensureBackend(directory) : (backend ?? new Backend(terminalClient(api.client.session, directory), directory, settings))
       const controller = new AbortController()
       inspection = controller
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
-      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Checking runtime…', duration: 4000 })
+      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Checking runtime…', duration: 2500 })
       try {
         const message = await doctor(host, signal)
         if (!signal.aborted) show('TrajViz Obs · Doctor', message)
@@ -136,7 +140,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       '',
       sectionRule('Before applying', 54),
       'Finish work in sessions that share this checkout.',
-      'Obs will fast-forward, install locked dependencies, and rebuild.',
+      'Obs will pull, install locked deps, and rebuild.',
       'Restart DevEco Code to load the update.',
     ].join('\n')
     api.ui.dialog.replace(() => api.ui.DialogConfirm({
