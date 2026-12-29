@@ -6,9 +6,11 @@ import { z } from 'zod'
 import { StatusFooter } from '../tui-status.js'
 import { Backend } from '../backend.js'
 import { openDashboard } from '../open-dashboard.js'
-import { healthRowTone, metricTone } from '../presentation.js'
+import { healthRowTone, metricTone, resultFragments } from '../presentation.js'
 import { palette, DiagnosticTabs, Diagnostics } from './diagnostics.js'
 import { CANCELLED, fmtSecs, issueLabel, statusIcon, UNKNOWN } from '../shared/display.js'
+import { horizontalRule, lineGaugeParts } from '../shared/tui-widgets.js'
+import { scrollbarOptions } from '../tui-frame.js'
 import { terminalCopyAction } from '../tui-copy.js'
 import { ViewPages } from '../tui-pages.js'
 import type { CommandResult } from '../rpc.js'
@@ -17,7 +19,7 @@ import { commandUsageOutcome } from '../telemetry.js'
 import { issueNavigation, type IssueCursor } from '../tui-issues.js'
 import {
   ASK_ISSUE, PAGED_COMMANDS, TABS, canReopen, commandDisplay, copyInTerminal, errorMessage, localTime,
-  metrics, modelCopyAction, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
+  metrics, modelCopyAction, qualitySummary, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
 } from '../tui-model.js'
 import { currentSession, registerCommands, terminalHost } from './host.js'
 import { TerminalController } from './controller.js'
@@ -36,11 +38,11 @@ function dialogScroll(api: TuiPluginApi, scroll: () => ScrollBoxRenderable | und
   // the underlying conversation. Own them only while this dialog is mounted.
   onCleanup(api.keymap.registerLayer({
     mode: 'modal', priority: 100,
-    bindings: ['up', 'down', 'pageup', 'pagedown', 'home', 'end'].map(key => ({ key, cmd: () => {
+    bindings: ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end'].map(key => ({ key, cmd: () => {
       const box = scroll()
       if (!box) return
       if (key === 'home' || key === 'end') box.scrollTo(key === 'home' ? 0 : box.scrollHeight)
-      else if (key === 'up' || key === 'down') box.scrollBy(key === 'up' ? -1 : 1)
+      else if (key === 'up' || key === 'down' || key === 'j' || key === 'k') box.scrollBy(key === 'up' || key === 'k' ? -1 : 1)
       else box.scrollBy(key === 'pageup' ? -1 : 1, 'viewport')
     } })),
   }))
@@ -84,7 +86,7 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
       })
       useKeyboard(event => {
         if (event.ctrl || event.meta || event.shift) return
-        if (event.name === 'n' || event.name === 'escape') {
+        if (event.name === 'n' || event.name === 'x' || event.name === 'escape') {
           event.preventDefault()
           cancel()
         } else if (event.name === 'y' || event.name === 'return') {
@@ -92,15 +94,24 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
           if (ready && !event.repeated) finish(true)
         }
       })
+      const ruleW = () => Math.max(12, Math.min(90, size().width - 10))
+      const ascii = process.env.TERM === 'dumb'
       return <box flexDirection="column" paddingX={2} paddingBottom={1} gap={1}>
-        <text fg={color('info')}><b>{safeText(title)}</b></text>
-        <scrollbox ref={scroll} height={rows()} scrollX={false}>
+        <box flexDirection="column" flexShrink={0}>
+          <text fg={color('info')}><b>{safeText(title)}</b></text>
+          <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(ruleW(), ascii)}</text>
+        </box>
+        <scrollbox ref={scroll} height={rows()} scrollX={false}
+          verticalScrollbarOptions={scrollbarOptions(color('info'))}>
           <text fg={color()}>{text}</text>
         </scrollbox>
-        <box flexDirection="row" flexWrap="wrap" columnGap={2}>
-          <text fg={color()} onMouseDown={cancel}>[Esc/n Cancel]</text>
-          <text fg={color('agent')} onMouseDown={() => finish(true)}>[Enter/y Confirm]</text>
-          <text fg={color('muted')}>↑↓ PgUp/PgDn scroll</text>
+        <box flexDirection="column" flexShrink={0}>
+          <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(ruleW(), ascii)}</text>
+          <box flexDirection="row" flexWrap="wrap" columnGap={2}>
+            <text fg={color('muted')} onMouseDown={cancel}>[Esc/n Cancel]</text>
+            <text fg={color('agent')} onMouseDown={() => finish(true)}><b>[Enter/y Confirm]</b></text>
+            <text fg={color('muted')}>↑↓ j/k PgUp/PgDn scroll</text>
+          </box>
         </box>
       </box>
     }
@@ -270,6 +281,13 @@ const plugin: TuiPluginModule = {
           else if (key === 'j' || key === 'k') scroll?.scrollBy(key === 'j' ? 1 : -1)
           else if (!snapshot) return
           else if (key === 'l') last()
+          else if (key === 'q' && facts && (tab() === 0 ? Boolean(qualitySummary(facts)) : tab() === 3)) nav.run('view data_quality')
+          else if (key === 'h' && facts && tab() === 3 && facts.availability?.hotspots?.status !== 'unavailable') nav.run('view hotspots')
+          else if (key === 'v' && facts && tab() === 4) nav.run('view agent_swimlane')
+          else if (key === 'g' && facts && tab() === 4) {
+            const step = facts.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)?.spawned_by_step
+            if (step !== undefined) nav.run('step ' + step)
+          }
           else if (/^[1-7]$/.test(key)) select(Number(key) - 1)
           else if (key === 'w') {
             const value = preference('watch', !watch())
@@ -287,18 +305,33 @@ const plugin: TuiPluginModule = {
           } else return
           event.preventDefault()
         })
+        const ascii = process.env.TERM === 'dumb'
+        const issueCount = facts ? (facts.counts.issues ?? facts.issues.length) : 0
+        const frags = createMemo(() => resultFragments(bodyText(), snapshot, displayed.data))
         return <box flexDirection="column" paddingX={2} paddingBottom={1}>
-          <text fg={color('info')}><b>TrajViz Obs · {snapshot ? TABS[tab()] : safeText(parseArgs(args).sub)}</b>{snapshot && target ? ' · Saved session' : ''}</text>
+          <text fg={color('info')}>
+            <b>TrajViz Obs · {snapshot ? TABS[tab()] : safeText(args.trim() || parseArgs(args).sub)}</b>
+            <Show when={snapshot && target}><span style={{ fg: color('warning') }}> · Saved session</span></Show>
+          </text>
           <Show when={pending()}><text fg={color('info')} onMouseDown={() => { void run('cancel') }}>{statusIcon('pending')} c Cancel · {pending()}</text></Show>
           <Show when={snapshot}>
-            <DiagnosticTabs tab={tab()} width={columns()} color={color} select={select} />
+            <DiagnosticTabs tab={tab()} width={columns()} color={color} issues={issueCount} select={select} />
+          </Show>
+          <Show when={size().height >= 24}>
+            <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
           </Show>
           <scrollbox ref={scroll} height={rows()} scrollX={false} contentOptions={{ gap: 1 }}
+            verticalScrollbarOptions={scrollbarOptions(color('info'))}
             onSizeChange={() => { if (scroll) setWidth(scroll.width - 2) }}>
-            <Show when={snapshot} fallback={<text fg={color()}>{bodyText()}</text>}>
+            <Show when={snapshot} fallback={<text fg={color()} wrapMode="word">
+              <For each={frags()}>{frag => <span style={{ fg: color(frag.tone) }}><Show when={frag.emphasis} fallback={frag.text}><b>{frag.text}</b></Show></span>}</For>
+            </text>}>
               <Diagnostics snapshot={snapshot!} tab={tab()} width={columns()} color={color} nav={nav} />
             </Show>
           </scrollbox>
+          <Show when={size().height >= 24}>
+            <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
+          </Show>
           <box flexDirection="row" flexWrap="wrap" flexShrink={0}>
             <Show when={page?.previous || page?.next}><text fg={color('muted')}>{page?.label} </text></Show>
             <Show when={copy && !pending()}><text fg={color('info')} onMouseDown={copyResult}>[{copy?.label}] </text></Show>
@@ -307,10 +340,33 @@ const plugin: TuiPluginModule = {
             <Show when={page?.previous || origin?.back}><text fg={color('info')} onMouseDown={() => changePage(page?.previous)}>[b Back] </text></Show>
             <Show when={page?.next}><text fg={color('info')} onMouseDown={() => changePage(page?.next)}>[n Next] </text></Show>
             <Show when={result.url}><text fg={color('agent')} onMouseDown={open}>o Open URL · </text></Show>
-            <text fg={color('muted')}>{snapshot
-              ? columns() >= 72 ? `r Refresh · w ${watchLabel(watch())} · d Dashboard · f ${full() ? 'Restore' : 'Expand'} · x Close`
-                : `r Refresh  w ${watchLabel(watch())}  d Web  f Full  x Close`
-              : '↑↓ j/k scroll · Home/End · x/Esc close'}</text>
+            <Show when={snapshot} fallback={<text fg={color('muted')}>↑↓ j/k scroll · Home/End · x/Esc close</text>}>
+              <text fg={color('muted')} onMouseDown={() => {
+                if (!visible || currentSession(api) !== owner || host?.busy) return
+                if (result.sessionID && !result.path) host?.backend.invalidate(result.sessionID)
+                void run('overview' + target, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
+              }}>r Refresh</text>
+              <text fg={color('muted')}> · </text>
+              <text fg={color(watch() ? 'success' : 'muted')} onMouseDown={() => {
+                if (!visible || currentSession(api) !== owner) return
+                const value = preference('watch', !watch()); host?.track('watch'); notify(watchLabel(value))
+              }}>w {watchLabel(watch())}</text>
+              <text fg={color('muted')}> · </text>
+              <text fg={color('muted')} onMouseDown={() => {
+                if (!visible || currentSession(api) !== owner || host?.busy) return
+                void run('dashboard' + target, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
+              }}>{columns() >= 72 ? 'd Dashboard' : 'd Web'}</text>
+              <text fg={color('muted')}> · </text>
+              <text fg={color('muted')} onMouseDown={() => {
+                if (!visible || currentSession(api) !== owner) return
+                setFull(value => !value); api.ui.dialog.setSize(full() ? 'xlarge' : 'large'); host?.track('pane.expand')
+              }}>{columns() >= 72 ? `f ${full() ? 'Restore' : 'Expand'}` : 'f Full'}</text>
+              <text fg={color('muted')}> · </text>
+              <text fg={color('muted')} onMouseDown={() => {
+                if (!visible || currentSession(api) !== owner) return
+                api.ui.dialog.clear()
+              }}>x Close</text>
+            </Show>
           </box>
         </box>
       }
@@ -405,7 +461,7 @@ const plugin: TuiPluginModule = {
     const selected = (id: string) => latest()?.sessionID === id ? latest()?.snapshot : undefined
     const showStatus = (id: string) => statusEnabled(status(), selected(id))
     api.slots.register({ slots: {
-      app_bottom: () => <Show when={pending() && !api.ui.dialog.open}><text fg={color('info')}>{statusIcon('pending')} {pending()} · /obs cancel</text></Show>,
+      app_bottom: () => <Show when={pending() && !api.ui.dialog.open}><text fg={color('info')} wrapMode="none" truncate>{statusIcon('pending')} {pending()} · /obs cancel</text></Show>,
       sidebar_content: (_ctx, props) => <Show when={pinned(props.session_id)}>{pin => {
         const isCurrent = () => pin().owner === currentSession(api) && !signal.aborted
         const open = () => {
@@ -425,14 +481,23 @@ const plugin: TuiPluginModule = {
           { name: 'trajviz.obs.unpin', namespace: 'palette', category: 'Session', title: 'Close Obs sidebar', run: close },
         ] }))
         const snapshot = () => { const value = pin().snapshot; return value.empty ? undefined : value }
+        const ascii = process.env.TERM === 'dumb'
         return <box flexDirection="column">
-          <text fg={color('info')}><b>TrajViz Obs</b> · {pin().saved ? 'Saved' : watchLabel(watch())}</text>
+          <text fg={color('info')}><b>TrajViz Obs</b> · <span style={{ fg: color(pin().saved ? 'warning' : watch() ? 'success' : 'muted') }}>{pin().saved ? 'Saved' : watchLabel(watch())}</span></text>
           <Show when={pin().owner !== pin().sessionID}><text fg={color('muted')}>{safeText(pin().sessionID)}</text></Show>
-          <Show when={snapshot()} fallback={<text fg={color('muted')}>Awaiting first turn</text>}>{snap =>
+          <Show when={snapshot()} fallback={<text fg={color('muted')}>Awaiting first turn</text>}>{snap => <>
             <For each={sidebarMetrics(snap())}>{row =>
-              <text fg={color()}>{row.label} <span style={{ fg: color(row.tone) }}>{safeText(row.value)}</span></text>
+              <text fg={color('muted')}>{row.label} <span style={{ fg: color(row.tone) }}><b>{safeText(row.value)}</b></span></text>
             }</For>
-          }</Show>
+            <Show when={typeof snap().context.current_pct === 'number' && Number.isFinite(snap().context.current_pct!)}>
+              <text wrapMode="none">
+                <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).filled}</span>
+                <span style={{ fg: color('muted') }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).unfilled}</span>
+                <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{` ${Math.round(snap().context.current_pct ?? 0)}%`}</span>
+              </text>
+            </Show>
+          </>}</Show>
+          <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(18, ascii)}</text>
           <box flexDirection="row" columnGap={1}>
             <text fg={color('info')} onMouseDown={() => { if (!api.ui.dialog.open) open() }}>[Open tabs]</text>
             <text fg={color('muted')} onMouseDown={close}>[Close]</text>

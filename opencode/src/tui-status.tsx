@@ -26,7 +26,7 @@ export function StatusFooter(props: {
   onCleanup(() => renderer.off('frame', measure))
   const line = createMemo(() => statusLine(props.snapshot, width(), props.saved))
   return <text ref={slot} height={1} maxHeight={1} minHeight={1} maxWidth={preferred()} flexBasis={preferred()} flexShrink={1} minWidth={0} truncate wrapMode="none"
-    fg={props.color(line().tone)}>
+    fg={props.color(props.progress ? undefined : line().tone)}>
     {props.progress || line().text}
   </text>
 }

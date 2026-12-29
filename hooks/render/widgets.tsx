@@ -11,6 +11,7 @@ import type { HealthRow, Issue, Phase, Segment, Snapshot, Tokens, ToolRow } from
 import { clip, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured } from '../lib/format'
 import { costText } from '../../shared/statusline'
 import { displayWidth } from '../../shared/terminal-tables'
+import { clipCells } from '../../shared/tui-widgets'
 import { issueLabel, statusIcon, UNKNOWN } from '../lib/display'
 import { comparisonSummary } from '../../shared/comparison-summary'
 import { bar, maxOf, sparkline } from '../lib/sparkline'
@@ -183,13 +184,22 @@ function packTiles(items: Kpi[], columns: number): Kpi[][] {
 export function KpiRow({ els, snap, usage, columns, summary = false }: { els: Els; snap: Snapshot; usage?: Snapshot['engine_usage']; columns: number; summary?: boolean }): RenderElement {
   const { Box, Text } = els
   const items = kpis(snap, usage)
+  const tool = snap.health.find(row => /^tool[ _]success$/i.test(row.metric))
+  const cache = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
+  const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
+  const kpiColor = (label: string): ThemeKey | undefined => {
+    if (label === 'Context' && fill != null) return fill > 85 ? 'error' : fill > 70 ? 'warning' : undefined
+    if (label === 'Tools') return tool ? statusColor(tool.status) : snap.tools.failed ? 'warning' : undefined
+    if (label === 'Cache efficiency') return cache ? statusColor(cache.status) : undefined
+    return undefined
+  }
   if (summary) return (
     <Box key="kpis-summary" flexDirection="column">
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         {items.map(k => (
           <Box flexDirection="row" gap={1}>
             <Text dimColor>{k.label}</Text>
-            <Text weight="semibold">{k.value}</Text>
+            <Text color={kpiColor(k.label)} weight="semibold">{k.value}</Text>
           </Box>
         ))}
       </Box>
@@ -201,7 +211,7 @@ export function KpiRow({ els, snap, usage, columns, summary = false }: { els: El
       <Box key="kpis-compact" flexDirection="column" gap={1}>
         {items.map(k => (
           <Box flexDirection="column">
-            <Text weight="semibold" wrap="wrap">{`${k.label}  ${k.value}`}</Text>
+            <Text color={kpiColor(k.label)} weight="semibold" wrap="wrap">{`${k.label}  ${k.value}`}</Text>
             {k.sub ? <Text dimColor wrap="wrap">{k.sub}</Text> : null}
           </Box>
         ))}
@@ -215,7 +225,7 @@ export function KpiRow({ els, snap, usage, columns, summary = false }: { els: El
           {row.map(k => (
             <Box flexDirection="column">
               <Text dimColor>{k.label}</Text>
-              <Text weight="semibold">{k.value}</Text>
+              <Text color={kpiColor(k.label)} weight="semibold">{k.value}</Text>
               {k.sub ? <Text dimColor>{k.sub}</Text> : null}
             </Box>
           ))}
@@ -253,7 +263,7 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
   const contextHealth = snap.health.find(row => /^context$/i.test(row.metric) && row.label === fmtPct(fill))
   const toolColor = tool && statusColor(tool.status)
   const cacheColor = cache && statusColor(cache.status)
-  const fillColor = fill != null && fill > 80 ? 'warning' : contextHealth && statusColor(contextHealth.status)
+  const fillColor = fill != null && fill > 85 ? 'error' : fill != null && fill > 70 ? 'warning' : contextHealth && statusColor(contextHealth.status)
   const success = tools.success_rate == null || tools.unknown ? '' : `${signal(toolColor)}${fmtPct(tools.success_rate)}`
   const failed = tools.failed ? `${fmtInt(tools.failed)} failed` : ''
   const shortFailed = tools.failed ? `${fmtInt(tools.failed)} fail` : ''
@@ -290,7 +300,7 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
       <Box width={valueCells} flexShrink={0} flexDirection="row">
         {mark ? <Text color={color}>{mark}</Text> : null}
         <Text color={color} weight="semibold" wrap="wrap">{k.value}</Text>
-        {note ? <Text color={k.label === 'Tools' && toolColor !== 'success' ? toolColor : undefined}>{note}</Text> : null}
+        {note ? <Text color={k.label === 'Tools' && toolColor !== 'success' ? toolColor : undefined} dimColor={k.label !== 'Tools' || toolColor === 'success' || !toolColor}>{note}</Text> : null}
       </Box>
     </Box>
   }
@@ -324,7 +334,7 @@ export function PaneTrends({ els, snap, columns }: { els: Els; snap: Snapshot; c
   })
   const labelWidth = Math.max(...trends.map(t => t.label.length))
   const statWidth = Math.max(...trends.map(t => t.summary.length))
-  const plotWidth = Math.min(40, Math.floor(columns) - labelWidth - statWidth - 2)
+  const plotWidth = Math.min(72, Math.floor(columns) - labelWidth - statWidth - 2)
   return (
     <Box key="pane-trends" flexDirection="column">
       <Text dimColor>Trends · earlier → later</Text>
@@ -510,30 +520,51 @@ export function seriesOf(p: SeriesProps): RenderElement[] {
 // --- tools ------------------------------------------------------------------
 
 /** One line per tool: the name, a bar by calls and the counts, errors in the error colour. */
-export function ToolBars({ els, byTool, width }: { els: Els; byTool: ToolRow[]; width: number }): RenderElement {
+export function ToolBars({ els, byTool, width, colorless }: { els: Els; byTool: ToolRow[]; width: number; colorless?: boolean }): RenderElement {
   const { Box, Text } = els
   if (byTool.length === 0) return <Text dimColor>No tool calls.</Text>
   // A bar, tool label and counters cannot share a very narrow dock. Keep the
   // full tool names and counts in a wrapping list instead of clipping them.
   if (width < 40) return (
     <Box flexDirection="column">
-      {byTool.map(t => <Text wrap="wrap">{`${t.tool} · ${quantity(t.calls, 'call')}${t.errors !== 0 || t.unknown ? ` · ${failureSummary(t.errors, t.unknown)}` : ''}`}</Text>)}
+      {byTool.map(t => {
+        const tone = t.errors !== null && t.errors > 0 ? 'error' as const : t.errors === 0 && !t.unknown ? 'success' as const : undefined
+        const prefix = tone ? statusIcon(tone === 'error' ? 'danger' : 'success') + ' ' : ''
+        return <Text color={tone} wrap="wrap">{`${prefix}${t.tool} · ${quantity(t.calls, 'call')}${t.errors !== 0 || t.unknown ? ` · ${failureSummary(t.errors, t.unknown)}` : ''}`}</Text>
+      })}
     </Box>
   )
-  const name = Math.min(14, Math.max(...byTool.map(t => t.tool.length)))
+  const name = Math.min(14, Math.max(...byTool.map(t => displayWidth(t.tool))))
   const max = Math.max(...byTool.map(t => t.calls))
-  const barWidth = Math.max(4, Math.min(40, width - name - 23))
+  const suffixCells = (t: ToolRow): number => {
+    const err = t.errors !== null && t.errors > 0 ? displayWidth(`· × ${fmtInt(t.errors)} failed`) + 1 : 0
+    const unk = t.unknown ? displayWidth(`· ${fmtInt(t.unknown)} unknown`) + 1 : t.errors === null ? displayWidth('· outcomes unknown') + 1 : 0
+    return 5 + err + unk + 2
+  }
+  const maxSuffix = Math.max(...byTool.map(suffixCells))
+  const barWidth = Math.max(4, Math.min(40, width - name - maxSuffix - 2))
+  const trackChar = colorless ? '-' : '░'
   return (
     <Box flexDirection="column">
-      {byTool.map(t => (
-        <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-          <Text>{clip(t.tool, name).padEnd(name)}</Text>
-          <Text color="claude">{bar(t.calls, max, barWidth)}</Text>
-          <Text dimColor>{fmtInt(t.calls).padStart(5)}</Text>
-          {t.errors !== null && t.errors > 0 ? <Text color="error">{`· × ${fmtInt(t.errors)} failed`}</Text> : null}
-          {t.unknown ? <Text dimColor>{`· ${fmtInt(t.unknown)} unknown`}</Text> : t.errors === null ? <Text dimColor>· outcomes unknown</Text> : null}
-        </Box>
-      ))}
+      {byTool.map(t => {
+        const filled = bar(t.calls, max, barWidth).trimEnd()
+        const unfilled = trackChar.repeat(Math.max(0, barWidth - filled.length))
+        const barColor = t.errors !== null && t.errors > 0 ? 'error' : t.errors === 0 && !t.unknown ? 'success' : 'claude'
+        const clipped = clipCells(t.tool, name, colorless)
+        const label = clipped + ' '.repeat(Math.max(0, name - displayWidth(clipped)))
+        return (
+          <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
+            <Text>{label}</Text>
+            <Text>
+              {filled ? <Text color={barColor}>{filled}</Text> : null}
+              {unfilled ? <Text dimColor>{unfilled}</Text> : null}
+            </Text>
+            <Text>{fmtInt(t.calls).padStart(5)}</Text>
+            {t.errors !== null && t.errors > 0 ? <Text color="error">{`· × ${fmtInt(t.errors)} failed`}</Text> : null}
+            {t.unknown ? <Text dimColor>{`· ${fmtInt(t.unknown)} unknown`}</Text> : t.errors === null ? <Text dimColor>· outcomes unknown</Text> : null}
+          </Box>
+        )
+      })}
     </Box>
   )
 }
@@ -634,7 +665,7 @@ export function Swimlane({ els, surface, lanes, total, columns, colorless, phase
       {!shown.length ? <Text dimColor>No agents.</Text> : Raster ? (
         <Box flexDirection="row" gap={gap}>
           {labelWidth ? <Box flexDirection="column">
-            {shown.map(l => <Text>{label(l.label)}</Text>)}
+            {shown.map((l, i) => <Text color={hex(LANE_COLORS[i % LANE_COLORS.length]!)}>{label(l.label)}</Text>)}
           </Box> : null}
           <Raster key="swimlane" {...swimlaneRaster(colored, total, width)} />
         </Box>
@@ -659,7 +690,7 @@ export function Comparison({ els, snap }: { els: Els; snap: Snapshot }): RenderE
     : result.status === 'inconclusive' || result.status === 'unchanged' ? 'warning' : result.status === 'pending' ? 'permission' : 'subtle'
   const [headline = '', ...details] = comparisonSummary(result).split('\n')
   const mark = /^[✓×!⏳]/.test(headline) ? '' : result.status === 'pending' ? '⏳ ' : signal(color)
-  return <Box key="comparison" flexDirection="column">
+  return <Box key="comparison" flexDirection="column" borderStyle="round" borderColor={color} paddingX={1}>
     <Text color={color} weight="semibold" wrap="wrap">{mark + headline}</Text>
     {details.map(line => <Text wrap="wrap">{line}</Text>)}
   </Box>
@@ -687,7 +718,7 @@ export function IssuesList({ els, issues, limit, total = issues.length, summary 
               ? <Text wrap="wrap">{issue.detail}</Text> : null}
             {issue.evidence ? <Text color="subtle" wrap="wrap">{issue.evidence}</Text> : null}
             {issue.why && issue.why !== issue.suggestion ? <Text wrap="wrap">{issue.why}</Text> : null}
-            {issue.suggestion ? <Text wrap="wrap">{`Try: ${issue.suggestion}`}</Text> : null}
+            {issue.suggestion ? <Text wrap="wrap"><Text color="permission" weight="semibold">Try: </Text>{issue.suggestion}</Text> : null}
           </Box> : null}
         </Box>
       ))}
@@ -725,13 +756,14 @@ export function MdTable({ els, rows, columns, limit, width }: { els: Els; rows: 
   if (width !== undefined && (!singleWidth || cells > Math.max(1, width))) return (
     <Box key="records" flexDirection="column" gap={1}>
       {shown.map((row, i) => (
-        <Box flexDirection="column">
-          <Text weight="semibold" wrap="wrap">{`${i + 1}. ${headers[0]}: ${row[0]}`}</Text>
-          <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+        <Box flexDirection="column" {...(width >= 44 ? { borderStyle: 'round', borderDimColor: true, paddingX: 1 } : {})}>
+          <Text color="permission" weight="semibold" wrap="wrap">{`${i + 1}. ${headers[0]}: ${row[0]}`}</Text>
+          <Box flexDirection="row" flexWrap="wrap" columnGap={2} paddingLeft={width >= 44 ? 0 : 2}>
             {headers.slice(1).map((header, index) => {
               const value = row[index + 1]!
-              const long = value.length + header.length > Math.min(28, Math.max(1, width) - 2) || !/^[\x20-\x7e]*$/.test(value)
-              return <Box width={long ? '100%' : undefined}><Text wrap="wrap"><Text dimColor>{`${header}: `}</Text>{value}</Text></Box>
+              const isErr = (header === 'Errors' || header === 'Observed errors') && value !== '0' && value !== '—'
+              const long = value.length + header.length > Math.min(28, Math.max(1, width) - 4) || !/^[\x20-\x7e]*$/.test(value)
+              return <Box width={long ? '100%' : undefined}><Text wrap="wrap"><Text dimColor>{`${header}: `}</Text><Text color={isErr ? 'error' : undefined}>{value}</Text></Text></Box>
             })}
           </Box>
         </Box>
@@ -739,7 +771,8 @@ export function MdTable({ els, rows, columns, limit, width }: { els: Els; rows: 
       {more > 0 ? <Text dimColor>{`… ${fmtInt(more)} more; open Dashboard for the full view.`}</Text> : null}
     </Box>
   )
-  const lines = [headers, columns.map(() => '---'), ...shown].map(row => `| ${row.map(markdownCell).join(' | ')} |`)
+  const numeric = new Set(['steps', 'tokens', 'tool_calls', 'errors', 'observed_errors', 'duration_s', 'cache_pct', 'reads', 'writes', 'step'])
+  const lines = [headers, columns.map(k => numeric.has(k) ? '---:' : '---'), ...shown].map(row => `| ${row.map(markdownCell).join(' | ')} |`)
   return (
     <Box flexDirection="column">
       <Markdown text={lines.join('\n')} />

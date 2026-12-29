@@ -1,4 +1,6 @@
 import { fmtSecs, statusIcon, UNKNOWN } from '../../hooks/lib/display.js'
+import { qualitySummary } from '../../shared/quality.js'
+import { lineGaugeParts, sectionRule } from '../../shared/tui-widgets.js'
 import { RuntimeUnavailable } from '../../opencode/src/runtime.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import type { EmptySnapshot, Snapshot } from '../../types/index.js'
@@ -32,13 +34,27 @@ function overview(snap: Snapshot | EmptySnapshot): string {
   if (snap.empty || !snap.counts.assistant_steps) return 'Complete an assistant response in this session, then run /obs.'
   const { counts, context, tokens, tools, timing } = snap
   const issue = snap.issues[0]
-  const pct = context.current_pct == null ? UNKNOWN : `${context.window_source === 'default' ? '~' : ''}${+context.current_pct.toFixed(1)}%`
+  const totalIssues = snap.counts.issues ?? snap.issues.length
+  const pctVal = context.current_pct ?? context.peak_pct
+  const pctPrefix = context.current_pct == null && context.peak_pct != null ? 'peak ' : ''
+  const pct = pctVal == null ? UNKNOWN : `${pctPrefix}${context.window_source === 'default' ? '~' : ''}${+pctVal.toFixed(1)}%`
+  const line1Base = `Steps ${counts.assistant_steps} · Elapsed ${fmtSecs(timing.wall_clock_s)} · Context ${pct}`
+  const gaugeW = pctVal == null ? 0 : Math.min(10, Math.max(0, 54 - line1Base.length - 1))
+  const gauge = gaugeW >= 5 && pctVal != null ? (() => {
+    const parts = lineGaugeParts(pctVal / 100, gaugeW)
+    return ` ${parts.filled}${parts.unfilled}`
+  })() : ''
+  const unknownNote = tools.unknown ? ` · ${tools.unknown} unknown` : ''
+  const quality = qualitySummary(snap)
   const step = issue?.steps[0]
   const suggestion = issue?.suggestion || issue?.why
   return [
-    `Steps ${counts.assistant_steps} · Elapsed ${fmtSecs(timing.wall_clock_s)} · Context ${pct}`,
-    `Tokens ${tokens.total?.toLocaleString('en-US') ?? UNKNOWN} · Tools ${tools.calls} · ${tools.failed ?? UNKNOWN} failed`,
+    sectionRule('Session', 54),
+    `${line1Base}${gauge}`,
+    `Tokens ${tokens.total?.toLocaleString('en-US') ?? UNKNOWN} · Tools ${tools.calls} · ${tools.failed ?? UNKNOWN} failed${unknownNote}`,
+    ...(quality ? [quality] : []),
     '',
+    sectionRule('Findings', 54, totalIssues ? `${totalIssues} total` : ''),
     issue ? `${statusIcon(issue.kind === 'error' ? 'error' : 'warning')} Top issue${step == null ? '' : ' at step ' + step} · ${clip(issue.title, 86)}` : snap.availability?.issues?.status === 'unavailable' ? '— Issues unavailable' : '✓ No issues flagged.',
     ...(suggestion ? [`Suggestion · ${clip(suggestion, 132)}`] : []),
     '',
@@ -51,6 +67,7 @@ function patterns(snap: Snapshot): string {
   const top = findings?.[0]
   if (!top) return 'No clear patterns in the recorded steps yet.'
   return [
+    sectionRule('Pattern', 54, findings.length > 1 ? `1/${findings.length}` : ''),
     clip(top.title, 86),
     ...(top.steps.length ? [(top.steps.length === 1 ? 'Step ' : 'Steps ') + top.steps.join(', ')] : []),
     clip(top.evidence, 160),
@@ -71,12 +88,14 @@ function issues(snap: Snapshot): string {
   const rows = snap.issues.slice(0, 3).map((issue, idx) => {
     const icon = statusIcon(issue.kind === 'error' ? 'error' : 'warning')
     const step = issue.steps[0]
-    return `${icon} ${idx + 1}. ${clip(issue.title, 76)}${step == null ? '' : ' (step ' + step + ')'}`
+    return `${icon} ${idx + 1}. ${clip(issue.title, 42)}${step == null ? '' : ' (step ' + step + ')'}`
   })
+  const more = total > 3 ? `+${total - 3} more · /obs-dashboard` : ''
   const tip = snap.issues[0]?.suggestion || snap.issues[0]?.why
   return [
-    `Issues · ${total} total`,
+    sectionRule(`Issues · ${total} total`, 54),
     ...rows,
+    ...(more ? [more] : []),
     ...(tip ? ['', 'Try · ' + clip(tip, 132)] : []),
     '',
     'Full evidence · /obs-dashboard',
@@ -84,14 +103,19 @@ function issues(snap: Snapshot): string {
 }
 
 export const TUI_HELP = [
-  'TrajViz Obs · DevEco TUI commands (read-only, no model turn)',
+  'TrajViz Obs · DevEco TUI (read-only, no model turn)',
   '',
+  sectionRule('Diagnostics', 54),
   '  /obs                Session overview and top issue',
   '  /obs-issues         Ranked issues and top suggestion',
   '  /obs-patterns       Top recurring pattern and next action',
+  '  /obs-doctor         Runtime and optional-feature health',
+  '',
+  sectionRule('Dashboard', 54),
   '  /obs-dashboard      Launch local browser dashboard',
   '  /obs-dashboard-stop Stop this session’s dashboard',
-  '  /obs-doctor         Runtime and optional-feature health',
+  '',
+  sectionRule('Maintenance', 54),
   '  /obs-cancel         Cancel a running inspection',
   '  /obs-update-check   Check for plugin updates',
   '  /obs-update         Review and apply a local update',
@@ -118,7 +142,13 @@ export async function diagnose(backend: Backend, sessionID: string, action: Diag
   }
   if (action === 'obs-dashboard') {
     const { url } = await backend.dashboard(sessionID, backend.options.dashboardPort, signal)
-    return `Open ${url}\n\nUse Load to refresh this session.\nNext: /obs-dashboard-stop`
+    return [
+      sectionRule('Dashboard · Running', 54),
+      `✓ Open ${url}`,
+      '',
+      'Use Load to refresh this session.',
+      'Next: /obs-dashboard-stop',
+    ].join('\n')
   }
   const snapshot = await backend.inspect(sessionID, 'snapshot', [], signal) as Snapshot | EmptySnapshot
   if (!snapshot.empty && snapshot.counts.assistant_steps) {

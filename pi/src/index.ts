@@ -9,10 +9,11 @@ import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
-import { fixPreviewLines, FramedComponent, ObsPane, paneMargin, renderOverview, safeText, type PaneState } from './ui.js'
+import { fixPreviewLines, FramedComponent, ObsPane, paneMargin, renderOverview, safeText, TABS, type PaneState } from './ui.js'
 import { localUpdateNoticeTarget, prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
 import { canCheckForUpdates, formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
 import { formatTables } from '../../shared/terminal-tables.js'
+import { horizontalRule, lineGaugeParts, scrollbarColumn } from '../../shared/tui-widgets.js'
 import { liveStatus } from '../../shared/statusline.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
 
@@ -31,8 +32,8 @@ class ResultPane implements Component {
     readonly close: () => void,
     readonly rows: () => number,
     readonly changed: () => void = () => {},
-    readonly title = 'TrajViz Obs · ↑↓ scroll · Esc close',
-    readonly controls: { table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void> } = {},
+    readonly title = 'TrajViz Obs · ↑↓ scroll',
+    readonly controls: { theme?: Theme; table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void>; progress?: boolean } = {},
   ) {}
   invalidate(): void {}
   handleInput(data: string): void {
@@ -63,19 +64,58 @@ class ResultPane implements Component {
     const rows = Math.max(1, Math.floor(this.rows()))
     this.visible = width > 0 && rows > 1
     if (width < 1) return []
+    const ascii = process.env.TERM === 'dumb'
+    const ell = ascii ? '~' : '…'
+    const theme = this.controls.theme ?? this.controls.fixTheme
+    const paint = (name: Parameters<Theme['fg']>[0], value: string) =>
+      !theme || process.env.NO_COLOR !== undefined || ascii ? value : theme.fg(name, value)
     const source = safeText(this.content())
-    const lines = this.controls.fixTheme ? fixPreviewLines(source, width, this.controls.fixTheme)
-      : new Text(this.controls.table ? formatTables(source, width, visibleWidth) : source, 0, 0).render(width)
+    const layoutLines = (w: number): string[] => {
+      const base = this.controls.fixTheme ? fixPreviewLines(source, w, this.controls.fixTheme)
+        : new Text(this.controls.table ? formatTables(source, w, visibleWidth) : source, 0, 0).render(w)
+      if (!this.controls.progress || w < 20) return base
+      const m = /\((\d+)\s*\/\s*(\d+)\)/.exec(source) ?? /\bcall\s+(\d+)\s+of\s+(\d+)\b/i.exec(source)
+      if (!m || Number(m[2]) <= 0) return base
+      const parts = lineGaugeParts(Number(m[1]) / Number(m[2]), Math.min(28, Math.max(8, w - 4)), ascii)
+      const bar = (parts.filled ? paint('accent', parts.filled) : '') + (parts.unfilled ? paint('borderMuted', parts.unfilled) : '')
+      return [bar, '', ...base]
+    }
     const available = Math.max(1, rows - 2)
+    let lines = layoutLines(width)
+    const needsBar = lines.length > available && width >= 24
+    if (needsBar) lines = layoutLines(width - 2)
     this.offset = Math.min(Math.max(0, lines.length - available), this.offset)
     this.atEnd = this.offset + available >= lines.length
     if (!this.atEnd) this.armed = false
     this.armedVisible = this.armed && this.visible
     const heading = this.armedVisible ? 'Enter again to confirm · Esc/n cancel' : this.copyStatus ?? this.title
-    const title = truncateToWidth(heading, width, '…')
-    if (rows === 1) return [title]
-    const body = lines.slice(this.offset, this.offset + available).map(line => truncateToWidth(line, width, '…'))
-    return rows === 2 ? [title, ...body] : [title, '', ...body]
+    const headingTone: Parameters<Theme['fg']>[0] = this.armedVisible ? 'warning'
+      : this.copyStatus?.startsWith('Copied') ? 'success'
+      : this.copyStatus?.startsWith('Cannot') ? 'warning'
+      : this.controls.approve ? 'warning' : 'accent'
+    const counter = needsBar ? `↑/↓ ${this.offset + 1}–${Math.min(lines.length, this.offset + available)}/${lines.length}` : ''
+    let titleLine: string
+    if (counter && visibleWidth(heading) + visibleWidth(counter) + 2 <= width) {
+      const gap = ' '.repeat(width - visibleWidth(heading) - visibleWidth(counter))
+      titleLine = paint(headingTone, heading) + gap + paint('muted', counter)
+    } else {
+      titleLine = paint(headingTone, truncateToWidth(heading, width, ell))
+    }
+    if (rows === 1) return [titleLine]
+    const slice = lines.slice(this.offset, this.offset + available)
+    const body = needsBar ? (() => {
+      const bar = scrollbarColumn(lines.length, available, this.offset, available, ascii)
+      const contentW = width - 2
+      return Array.from({ length: available }, (_, i) => {
+        const line = truncateToWidth(slice[i] ?? '', contentW, ell)
+        const pad = ' '.repeat(Math.max(0, contentW - visibleWidth(line)))
+        const glyph = bar[i] ?? ' '
+        const isThumb = glyph === (ascii ? '#' : '┃')
+        return line + pad + ' ' + paint(isThumb ? 'accent' : 'borderMuted', glyph)
+      })
+    })() : slice.map(line => truncateToWidth(line, width, ell))
+    if (rows === 2) return [titleLine, ...body]
+    return [titleLine, paint('borderMuted', horizontalRule(width, ascii)), ...body]
   }
 }
 
@@ -143,10 +183,11 @@ export class Controller {
     const snap = this.state.snapshot
     let status: string | undefined
     if (this.status && snap && !snap.empty) {
-      const prefix = this.selection ? 'Saved · ' : '', suffix = this.state.busy ? ' · working' : ''
+      const prefix = this.selection ? 'Saved' : '', suffix = this.state.busy ? 'working' : ''
       const width = Math.min(80, process.stdout.columns || 80)
-      const { text, tone } = liveStatus(snap, width - prefix.length - suffix.length)
-      const label = prefix + safeText(text) + suffix
+      const overhead = (prefix ? prefix.length + 3 : 0) + (suffix ? suffix.length + 3 : 0)
+      const { text, tone } = liveStatus(snap, Math.max(0, width - overhead))
+      const label = [prefix, safeText(text), suffix].filter(Boolean).join(' · ')
       status = tone === 'normal' || process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb'
         ? label : this.ctx.ui.theme?.fg(tone, label) ?? label
     }
@@ -304,12 +345,14 @@ export class Controller {
       const finish = (answer: boolean) => { signal.removeEventListener('abort', cancel); done(answer) }
       const cancel = () => finish(false)
       const apply = question.title === 'Apply fix'
-      const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, tui.terminal.rows - 2),
-        () => tui.requestRender(), question.title, { approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
+      const inset = () => question.message.split('\n').length <= 12
+      const rows = () => tui.terminal.rows - (inset() ? 2 * paneMargin(tui.terminal.rows) : 0)
+      const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, rows() - 2),
+        () => tui.requestRender(), question.title, { theme, approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
       if (signal.aborted) cancel()
       else signal.addEventListener('abort', cancel, { once: true })
       const footer = `Esc/n Cancel · Enter review · y ${apply ? 'Apply fix' : 'Confirm'} · ↑↓ Scroll`
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, inset, () => `Confirm · ${question.title}`, 'warning')
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' }, blocked: { kind: 'permission', message: question.title } })
       : await ctx.ui.confirm(question.title, safeText(question.message), { signal })
     if (accepted && resumeProgress && !this.closed && this.active && !signal.aborted) this.openProgress(ctx)
@@ -323,9 +366,9 @@ export class Controller {
       if (!this.active || this.progressToken !== token) { done(); return new ResultPane(() => '', () => {}, () => 1) }
       this.closeProgress = () => done()
       const rows = () => Math.max(1, Math.min(10, Math.floor(tui.terminal.rows * .4)))
-      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(), '⏳ TrajViz Obs · Running command')
+      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(), '⏳ TrajViz Obs · Running command', { theme, progress: true })
       this.progressRender = () => tui.requestRender()
-      return new FramedComponent(pane, theme, rows, 'Esc cancels')
+      return new FramedComponent(pane, theme, rows, 'Esc cancels', undefined, () => 'TrajViz Obs · Working', 'accent')
     }, { overlay: true, overlayOptions: { width: '85%', maxHeight: '40%', anchor: 'center' } }).catch(() => {}).finally(() => {
       if (this.progressToken === token) { this.closeProgress = undefined; this.progressRender = undefined; this.progressToken = undefined }
     })
@@ -338,8 +381,8 @@ export class Controller {
       if (result.retrySession && !/^[!/]/.test(result.text) && typeof ctx.ui.getEditorText === 'function' && typeof ctx.ui.setEditorText === 'function') {
         const draft = await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
           const pane = new ResultPane(() => result.text, () => done(false), () => Math.max(1, tui.terminal.rows - 2),
-            () => tui.requestRender(), 'Review original prompt · Nothing sent', { approve: () => done(true) })
-          return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Enter/y Draft · Esc/n Cancel')
+            () => tui.requestRender(), 'Review original prompt · Nothing sent', { theme, approve: () => done(true) })
+          return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Enter/y Draft · Esc/n Cancel', undefined, () => 'TrajViz Obs · Original prompt', 'warning')
         }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
         if (!draft && !this.closed) ctx.ui.notify(CANCELLED, 'info')
         if (draft && !this.closed && result.retrySession === ctx.sessionManager.getSessionId()) {
@@ -379,12 +422,17 @@ export class Controller {
       const footer = answer ? `c Copy ${label[answer.feature]} · /obs last · Esc close`
         : review ? (copy ? 'c Copy ' + (review.dirty ? 'instruction' : 'launch command') + ' · ' : '') + 'Esc close'
         : [nav?.previous && 'b Previous', nav?.next && 'n Next', copy && (result.url ? 'c Copy URL' : 'c Copy result'), 'Esc close'].filter(Boolean).join(' · ')
+      const frameTitle = answer ? `TrajViz Obs · ${answer.feature}`
+        : review ? 'TrajViz Obs · Fix preview'
+        : page ? `TrajViz Obs · ${page.args}`
+        : result.url ? 'TrajViz Obs · Dashboard'
+        : 'TrajViz Obs · Result'
       const pane = new ResultPane(() => current() ? result.text : 'Session changed.', () => done(undefined), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(),
-        review?.dirty ? 'Read-only preview · ↑↓ scroll' : nav?.label, {
-          table: result.table, fixTheme: review?.dirty ? theme : undefined, copy,
+        review?.dirty ? 'Read-only preview · ↑↓ scroll' : nav?.label ?? '↑↓ scroll · Home/End', {
+          theme, table: result.table, fixTheme: review?.dirty ? theme : undefined, copy,
           page: nav?.previous || nav?.next ? direction => { if (current() && nav[direction]) done(nav[direction]) } : undefined,
         })
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, undefined, () => frameTitle)
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
   }
   private hideWidget(): void {
@@ -446,7 +494,7 @@ export class Controller {
         live: () => {
           if (this.closed || this.active || token !== this.paneToken || !this.selection) return
           void this.execute('pane', ctx).then(result => {
-            if (!this.closed && !result.snapshot) ctx.ui.notify(safeText(result.text), 'warning')
+            if (!this.closed && !result.snapshot) this.notify(ctx, safeText(result.text), 'warning')
           })
         },
         copyUrl: () => {
@@ -460,24 +508,24 @@ export class Controller {
           if (this.closed || this.active || token !== this.paneToken) return
           const result = this.lastResult(ctx)
           if (!result) { this.notify(ctx, 'No previous result for this session.'); return }
-          void this.present(result, ctx, true).catch(() => { if (!this.closed) ctx.ui.notify('Could not reopen the result.', 'error') })
+          void this.present(result, ctx, true).catch(() => { if (!this.closed) this.notify(ctx, 'Could not reopen the result.', 'error') })
         },
         step: step => {
           void this.inspect(ctx, 'evidence', 0, step)
-            .catch(() => { if (!this.closed) ctx.ui.notify('Could not open this step.', 'error') })
+            .catch(() => { if (!this.closed) this.notify(ctx, 'Could not open this step.', 'error') })
         },
         view: id => {
           if (this.closed || this.active || token !== this.paneToken || !/^[a-z0-9_]+$/i.test(id)) return
           const pending = this.execute(`view ${id}${this.selectedArgs()}`, ctx, true)
           this.openProgress(ctx)
           void pending.then(result => this.present(result, ctx, true))
-            .catch(() => { if (!this.closed) ctx.ui.notify('Could not open this view.', 'error') })
+            .catch(() => { if (!this.closed) this.notify(ctx, 'Could not open this view.', 'error') })
         },
         inspect: (action, issue, step) => {
           const snap = this.state.snapshot
           if (!snap || snap.empty || !snap.issues.includes(issue)) return
           void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title)
-            .catch(() => { if (!this.closed) ctx.ui.notify('Could not show the selected issue. Refresh the pane.', 'error') })
+            .catch(() => { if (!this.closed) this.notify(ctx, 'Could not show the selected issue. Refresh the pane.', 'error') })
         },
         selectTab: tab => { this.state.tab = tab; this.track('pane.tab') },
         refresh: () => { const start = performance.now(); void this.refresh(true).then(outcome => this.track('pane.refresh', outcome, performance.now() - start)) },
@@ -487,13 +535,18 @@ export class Controller {
           void this.execute(command, ctx).then(result => {
             if (this.closed) return
             if (!result.url || token !== this.paneToken || this.paneHandle?.isHidden()) {
-              ctx.ui.notify(safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
+              this.notify(ctx, safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
             }
           })
         },
         toggleWatch: () => { this.setWatch(!this.state.watch); this.track('watch') },
       }, theme, { rows: () => Math.max(1, rows() - 2) })
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Esc prompt · x Close', () => !pane.expanded)
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Esc prompt · x Close', () => !pane.expanded, () => {
+        const name = TABS[this.state.tab] ?? 'Overview'
+        const snap = this.state.snapshot
+        const label = snap && !snap.empty && snap.title ? ' · ' + safeText(snap.title) : ''
+        return `TrajViz Obs · ${name}${label}`
+      })
     }, {
       overlay: true,
       overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' },

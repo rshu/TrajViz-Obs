@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { CANCELLED } from '../../hooks/lib/display.js'
 import { LocalCheckoutUpdater, type LocalUpdatePlan, type LocalUpdateResult } from '../../shared/local-update.js'
+import { sectionRule } from '../../shared/tui-widgets.js'
 import manifest from '../package.json' with { type: 'json' }
 import { Backend } from './backend.js'
 import { optionsSchema } from './options.js'
@@ -52,15 +53,16 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
     }
   }
 
-  function perform(action: () => Promise<void>, title = 'TrajViz Obs update') {
+  function perform(action: () => Promise<void>, title = 'TrajViz Obs · Update') {
     if (lifetime.signal.aborted) return
     if (busy) {
-      api.ui.toast({ message: inspection ? 'Obs is busy. Use /obs-cancel to stop the inspection.' : 'An Obs update check or build is already running.' })
+      api.ui.toast({ title: 'TrajViz Obs', message: inspection ? 'Obs is busy. Use /obs-cancel to stop the inspection.' : 'An Obs update check or build is already running.' })
       return
     }
     busy = true
     void action().catch(error => {
-      show(title, error instanceof Error ? error.message : String(error))
+      const text = Bun.stripANSI(error instanceof Error ? error.message : String(error)).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ' ').trim()
+      show(title, text.startsWith('× ') ? text : `× ${text}`)
     }).finally(() => { busy = false })
   }
 
@@ -76,7 +78,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       : 'TrajViz Obs · Dashboard'
     perform(async () => {
       const id = current(), directory = api.state.path.directory
-      if (!id || !directory) return show(title, 'Open a session and complete a response first.')
+      if (!id || !directory) return show(title, '! Open a session and complete a response first.')
       if (!backend) {
         backend = new Backend(terminalClient(api.client.session, directory), directory, settings)
         for (const type of ['message.updated', 'message.removed', 'message.part.updated', 'message.part.removed', 'session.idle']) {
@@ -84,7 +86,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
         }
       }
       const host = backend
-      if (host.directory !== directory) return show(title, 'The project changed. Reopen DevEco Code in this project.')
+      if (host.directory !== directory) return show(title, '! The project changed. Reopen DevEco Code in this project.')
       const controller = new AbortController()
       inspection = controller
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
@@ -94,6 +96,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       }
       try {
         if (action === 'obs-dashboard') progress('Opening the dashboard…')
+        else if (action !== 'obs-dashboard-stop') progress('Inspecting session…')
         const message = await host.runtime.withSetupProgress(progress, () => diagnose(host, id, action, signal))
         if (visible()) show(title, message)
       } catch (error) {
@@ -110,6 +113,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       const controller = new AbortController()
       inspection = controller
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
+      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Checking runtime…', duration: 4000 })
       try {
         const message = await doctor(host, signal)
         if (!signal.aborted) show('TrajViz Obs · Doctor', message)
@@ -124,11 +128,13 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
 
   function confirm(plan: LocalUpdatePlan) {
     const message = [
-      `Checkout: ${plan.root}`,
-      `Revision: ${plan.current.slice(0, 12)} → ${plan.available.slice(0, 12)}`,
-      `Version: ${plan.currentVersion} → ${plan.availableVersion}`,
-      ...(plan.effectiveRemote === plan.remote ? [] : [`Source: ${plan.effectiveRemote}`]),
+      sectionRule('Update plan', 54),
+      `Checkout   ${plan.root}`,
+      `Revision   ${plan.current.slice(0, 12)} → ${plan.available.slice(0, 12)}`,
+      `Version    ${plan.currentVersion} → ${plan.availableVersion}`,
+      ...(plan.effectiveRemote === plan.remote ? [] : [`Source     ${plan.effectiveRemote}`]),
       '',
+      sectionRule('Before applying', 54),
       'Finish work in sessions that share this checkout.',
       'Obs will fast-forward, install locked dependencies, and rebuild.',
       'Restart DevEco Code to load the update.',
@@ -139,15 +145,15 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       initialActive: 'cancel',
       onCancel() {
         api.ui.dialog.clear()
-        api.ui.toast({ message: CANCELLED, duration: 2500 })
+        api.ui.toast({ title: 'TrajViz Obs', message: CANCELLED, duration: 2500 })
       },
       onConfirm() {
         api.ui.dialog.clear()
         perform(async () => {
           await idle()
-          api.ui.toast({ message: '⏳ Updating and building TrajViz Obs…' })
+          api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Updating and building TrajViz Obs…' })
           const result = await updater.apply(plan.token, { signal: lifetime.signal, beforeApply: idle })
-          show('TrajViz Obs update', result.text)
+          show('TrajViz Obs · Update', result.text)
         })
       },
     }))
@@ -156,15 +162,17 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   function checkDetails(result: LocalUpdateResult): string {
     const loaded = `Loaded Obs TUI version: ${manifest.version}.`
     if (result.plan) return [
+      sectionRule('Update available', 54),
       ...(result.plan.currentVersion !== manifest.version ? [loaded] : []),
-      `Installed: ${result.plan.currentVersion} · ${result.plan.current.slice(0, 12)}`,
-      `Available: ${result.plan.availableVersion} · ${result.plan.available.slice(0, 12)}`,
+      `Installed  ${result.plan.currentVersion} · ${result.plan.current.slice(0, 12)}`,
+      `Available  ${result.plan.availableVersion} · ${result.plan.available.slice(0, 12)}`,
       '',
       'Next: /obs-update to review the update.',
     ].join('\n')
     if (result.state === 'current' && result.installedVersion) return [
+      sectionRule('Up to date', 54),
       ...(result.installedVersion !== manifest.version ? [loaded] : []),
-      `Installed Obs version: ${result.installedVersion}.`,
+      `✓ Installed Obs version: ${result.installedVersion}.`,
       'The checkout is current.',
       ...(result.restartRequired ? ['Restart DevEco Code to load the rebuilt plugin.']
         : result.installedVersion !== manifest.version ? ['Rebuild the DevEco adapter, then restart DevEco Code.'] : []),
@@ -174,12 +182,13 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
 
   function check(apply: boolean) {
     perform(async () => {
+      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Checking for updates…', duration: 4000 })
       const result = await updater.check(lifetime.signal)
       if (lifetime.signal.aborted) return
       if (apply && result.plan) {
         await idle()
         if (!lifetime.signal.aborted) confirm(result.plan)
-      } else show('TrajViz Obs update check', checkDetails(result))
+      } else show('TrajViz Obs · Update check', checkDetails(result))
     })
   }
 
@@ -192,7 +201,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
     { name: 'trajviz.obs.doctor', namespace: 'palette', title: 'TrajViz Obs: Runtime health', slashName: 'obs-doctor', run: () => checkDoctor() },
     { name: 'trajviz.obs.help', namespace: 'palette', title: 'TrajViz Obs: Help', slashName: 'obs-help', run: () => show('TrajViz Obs · Help', TUI_HELP) },
     { name: 'trajviz.obs.cancel', namespace: 'palette', title: 'TrajViz Obs: Cancel inspection', slashName: 'obs-cancel', run: () => {
-      api.ui.toast({ message: inspection ? 'Cancelling Obs inspection…' : 'No Obs inspection is running.' })
+      api.ui.toast({ title: 'TrajViz Obs', message: inspection ? 'Cancelling Obs inspection…' : busy ? 'An Obs update cannot be cancelled here.' : 'No Obs inspection is running.' })
       inspection?.abort()
     } },
     { name: 'trajviz.obs.update', namespace: 'palette', title: 'TrajViz Obs: Update', slashName: 'obs-update', run: () => check(true) },

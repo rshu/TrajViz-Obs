@@ -6,7 +6,12 @@ import { autoFixId, issueNumber, statusIcon } from './shared/display.js'
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
 export function fixPreviewRows(message: string): { text: string; tone: Tone }[] {
   return safeText(message).split('\n').map(text => ({
-    text, tone: text.startsWith('+ ') ? 'success' : text.startsWith('⚠') ? 'warning' : 'neutral',
+    text,
+    tone: text.startsWith('+ ') ? 'success'
+      : text.startsWith('- ') ? 'danger'
+      : text.startsWith('⚠') || text.startsWith('! ') ? 'warning'
+      : /^Step \d+/.test(text) ? 'info'
+      : 'neutral',
   }))
 }
 
@@ -88,6 +93,7 @@ export function metricTone(snapshot: Snapshot, label: string): Tone {
     }
     case 'Tokens': return measured(snapshot.tokens.total) ? 'info' : 'neutral'
     case 'Elapsed': return measured(snapshot.timing.wall_clock_s) ? 'info' : 'neutral'
+    case 'p95': return measured(snapshot.timing.p95_step_s) ? 'info' : 'neutral'
     case 'Cost': return measured(snapshot.engine_usage?.cost?.usd) ? 'info' : 'neutral'
     case 'Steps': return measured(snapshot.counts.assistant_steps) ? 'info' : 'neutral'
     case 'Agents': return measured(snapshot.counts.agents) ? 'agent' : 'neutral'
