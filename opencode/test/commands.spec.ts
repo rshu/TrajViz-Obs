@@ -498,3 +498,33 @@ test('a failed native fork releases an unused copy but keeps any possibly attach
   await apply()
   expect(calls[4]?.argv.slice(-4)).toEqual(['--fork-token', 'nonce', '--fork-id', 'ses_child'])
 })
+
+test('Desktop surface help shows accurate Rune controls instead of terminal-only keys', async () => {
+  const { backend } = fixture()
+  const desktop = (args: string) => runCommand(backend, { sessionID: 'ses_current', args, runID: 'run_desktop', surface: 'desktop' }, new AbortController().signal)
+  const first = (await desktop('help')).text
+  const pane = (await desktop('help pane')).text
+  expect(first).toContain('TrajViz for OpenCode Desktop')
+  expect(first.split('\n').length).toBeLessThanOrEqual(22)
+  expect(first).not.toContain('j/k')
+  expect(pane).not.toContain('PgUp/PgDn')
+  expect(pane).toContain('Expand Health')
+  expect(pane).toContain('command field')
+  for (const line of [...first.split('\n'), ...pane.split('\n')]) expect(line.length).toBeLessThanOrEqual(80)
+})
+
+test('dashboard and converge request install confirmation when the app extra is missing and mark rejected errors', async () => {
+  const { backend, execute } = fixture()
+  Object.assign(backend.runtime, { hasExtra: async () => false })
+  const bad = await execute('sessions 9999')
+  expect(bad.error).toBe(true)
+
+  const prompt = await runCommand(backend, { sessionID: 'ses_current', args: 'dashboard', runID: 'run_app' }, new AbortController().signal)
+  expect(prompt.confirmation).toMatchObject({ kind: 'install', confirmLabel: 'Install', title: 'Install dashboard components?' })
+  expect(prompt.url).toBeUndefined()
+
+  const launched = await runCommand(backend, {
+    sessionID: 'ses_current', args: 'dashboard', runID: 'run_app', confirmationID: prompt.confirmation!.id,
+  }, new AbortController().signal)
+  expect(launched.url).toBe('http://127.0.0.1:7860/')
+})

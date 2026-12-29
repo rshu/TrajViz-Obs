@@ -51,6 +51,7 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
   } as unknown as ExtensionCommandContext
   const backend = new Backend(directory, { cacheRoot: path.join(directory, 'cache') })
   backend.snapshot = async () => structuredClone(SNAPSHOT)
+  backend.runtime.hasExtra = async () => true
   const controller = new Controller(backend, context, '1.5.2'); controllers.push(controller)
   controller.usage.report = event => { tracked.push(event) }
   return { controller, backend, context, manager, directory, widgets, statuses, notifications, overlays, tracked }
@@ -873,4 +874,27 @@ test('shutdown during native initialization cannot create a controller after the
   expect(h.notifications).toEqual([])
   expect(h.widgets).toEqual([])
   expect(h.manager.getEntries()).toEqual([])
+})
+
+test('manual r refresh shows visible loading state and confirms completion', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  await h.controller.command('', h.context)
+  const pane = h.overlays[0]!.component!
+  const gate = deferred<Snapshot>()
+  h.backend.snapshot = async () => gate.promise
+  pane.handleInput!('r')
+  expect(h.controller.state.refreshing).toBe(true)
+  expect(frame(pane)).toContain('⏳ Refreshing session…')
+  gate.resolve(structuredClone(SNAPSHOT))
+  await tick()
+  expect(h.controller.state.refreshing).toBe(false)
+  expect(frame(pane)).not.toContain('⏳ Refreshing session…')
+  expect(frame(pane)).toMatch(/Updated \d\d:\d\d:\d\d/)
+  expect(h.notifications).toContain('✓ Session refreshed.')
+  // Error notice clears on subsequent successful refresh instead of persisting.
+  h.controller.state.notice = { tone: 'error', message: 'Previous failure' }
+  h.backend.snapshot = async () => structuredClone(SNAPSHOT)
+  await h.controller.refresh()
+  expect(h.controller.state.notice).toBeUndefined()
 })

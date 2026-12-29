@@ -62,32 +62,60 @@ def _session(payload: dict) -> dict:
 
 
 def spawn_origins(steps: list[dict], raw: dict) -> dict[str, int]:
-    """Map confirmed native child sessions to their first spawning work step.
+    """Map confirmed OpenCode child sessions to their first spawning work step.
 
-    A tree entry alone is not a spawn: require the parent's native subagent
-    tool reference and the child's parsed ancestry as well. Forks and explicit
-    parent mismatches never acquire a link, even in imported captures.
+    Supports both native v2 session trees (`NATIVE_KEY`) and exported DB
+    session manifests (`session_manifest`). A tree entry alone is not a spawn:
+    require the parent's subagent tool reference and the child's parsed
+    ancestry as well. Forks and explicit parent mismatches never acquire a
+    link, even in imported captures.
     """
     source = _dict(raw.get(NATIVE_KEY))
-    if not source:
+    manifest = raw.get("session_manifest") if isinstance(raw.get("session_manifest"), list) else None
+    if not source and not manifest:
         return {}
     parents: dict[str, str] = {}
     seen: set[str] = set()
 
-    def visit(doc: dict, parent: str, depth: int) -> None:
-        session = _session(doc)
-        sid = session.get("id")
-        if not isinstance(sid, str) or not sid or sid in seen or depth > MAX_DEPTH:
-            return
-        seen.add(sid)
-        if parent and (session.get("fork") or session.get("parentID", parent) != parent):
-            return
-        parents[sid] = parent
-        for child in _list(doc.get("children")):
-            if isinstance(child, dict):
-                visit(child, sid, depth + 1)
+    if source:
+        def visit(doc: dict, parent: str, depth: int) -> None:
+            session = _session(doc)
+            sid = session.get("id")
+            if not isinstance(sid, str) or not sid or sid in seen or depth > MAX_DEPTH:
+                return
+            seen.add(sid)
+            if parent and (session.get("fork") or session.get("parentID", parent) != parent):
+                return
+            parents[sid] = parent
+            for child in _list(doc.get("children")):
+                if isinstance(child, dict):
+                    visit(child, sid, depth + 1)
 
-    visit(source, "", 0)
+        visit(source, "", 0)
+    elif manifest:
+        entries = [entry for entry in manifest if isinstance(entry, dict)]
+        entries.sort(key=lambda e: e.get("depth") if isinstance(e.get("depth"), int) else MAX_DEPTH + 1)
+        progressed = True
+        while progressed:
+            progressed = False
+            for entry in entries:
+                info = _dict(entry.get("info"))
+                sid = info.get("id")
+                depth = entry.get("depth")
+                if not isinstance(sid, str) or not sid or sid in seen:
+                    continue
+                if info.get("fork"):
+                    continue
+                parent = info.get("parentID") or info.get("parent_id") or ""
+                if depth == 0:
+                    seen.add(sid)
+                    parents[sid] = ""
+                    progressed = True
+                elif isinstance(parent, str) and parent and parent in parents:
+                    seen.add(sid)
+                    parents[sid] = parent
+                    progressed = True
+
     children = {step.get("session_id"): step.get("parent_session_id") for step in steps
                 if step.get("role") == "assistant" and step.get("is_sub_agent")}
     origins: dict[str, int] = {}
@@ -98,7 +126,8 @@ def spawn_origins(steps: list[dict], raw: dict) -> dict[str, int]:
         for call in step.get("tool_calls", []):
             if str(call.get("tool_name", "")).lower() not in _SPAWN_TOOLS:
                 continue
-            child = _dict(call.get("metadata")).get("sessionID")
+            meta = _dict(call.get("metadata"))
+            child = meta.get("sessionID") or meta.get("sessionId")
             if (isinstance(child, str) and child != parent and parents.get(child) == parent
                     and children.get(child) == parent and call.get("session_id", parent) == parent):
                 origins[child] = min(origins.get(child, index), index)

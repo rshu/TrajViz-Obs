@@ -55,7 +55,7 @@ def _provenance(detail: dict) -> str:
     heading = p("Complete serialized HTTP body captured", "已捕获完整序列化 HTTP 请求体") if complete else p(
         "Serialized HTTP body observed", "已观察到序列化 HTTP 请求体")
     note = p("Captured after provider serialization. Component groups below describe the saved body; token sizes remain estimates.",
-             "在服务商适配层完成序列化后捕获。下方组件分组对应保存的请求体；token 大小仍为估算值。")
+             "在服务商适配层完成序列化后捕获。下方组件分组对应保存的请求体；Token 大小仍为估算值。")
     rows = [(p("Request ID", "请求 ID"), _literal(detail.get("request_id") or detail.get("id"))),
             (p("Body bytes", "请求体字节数"), _literal(detail.get("body_bytes"))),
             (p("SHA-256 verified", "SHA-256 已验证") if quality.get("body_sha256_verified") is True else p("SHA-256", "SHA-256"),
@@ -69,8 +69,10 @@ def _provenance(detail: dict) -> str:
         note += " " + p("The body remains available while native ownership is unresolved. A later refresh can link it after the required spans are exported.",
                          "原生归属尚未确定时，仍可查看请求体。所需 span 导出后，可在后续刷新时完成关联。")
     return ("<div class='pc-quality obs-deveco-request-provenance'><p><strong>" + heading + "</strong></p><p>" + note
-            + "</p><dl style='display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:6px 14px;overflow-wrap:anywhere'>"
-            + "".join("<dt>" + label + "</dt><dd style='margin:0'>" + value + "</dd>" for label, value in rows) + "</dl></div>")
+            + "</p><details class='dpi-forensic'><summary>" + p("Request provenance & SHA-256", "请求溯源与 SHA-256")
+            + "</summary><dl style='display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:6px 14px;overflow-wrap:anywhere'>"
+            + "".join("<dt>" + label + "</dt><dd style='margin:0'>" + value + "</dd>" for label, value in rows)
+            + "</dl></details></div>")
 
 
 def _presenters(core):
@@ -89,7 +91,7 @@ def _presenters(core):
         if _body(detail) and (detail.get("derived_analysis_coverage") or {}).get("complete") is False:
             return (_provenance(detail) + "<div class='pc-note' role='status'>" + p(
                 "Prompt composition is unavailable: the captured JSON exceeds the analysis budget. This is not an empty prompt. Inspect the complete request_body and serialized_body in Evidence JSON.",
-                "提示词组成不可用：捕获的 JSON 超出分析预算。这不表示提示词为空。完整的 request_body 与 serialized_body 仍可在 Evidence JSON 中查看。") + "</div>")
+                "提示词组成不可用：捕获的 JSON 超出分析预算。这不表示提示词为空。完整的 request_body 与 serialized_body 仍可在证据 JSON 中查看。") + "</div>")
         return native_summary(detail, run)
 
     def changes(detail):

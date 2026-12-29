@@ -52,7 +52,7 @@ PLUGIN_TRANSLATIONS = {
     "Evolution in this lane": "当前通道中的变化",
     "Changed components": "有变化的组件",
     "Components": "组件",
-    "Changes from baseline": "与基准的差异",
+    "Changes from baseline": "与基线的差异",
     "Before and after content": "变化前后的内容",
     "Identity": "标识",
     "Source": "来源",
@@ -74,6 +74,8 @@ PLUGIN_TRANSLATIONS = {
     "Token usage": "Token 使用情况",
     "Step duration": "步骤耗时",
     "Tool-call frequency": "工具调用频率",
+    "Tool Call Frequency by Agent": "各智能体的工具调用频率",
+    "Upload a *_labeled.json file to view label distributions and timeline.": "上传 *_labeled.json 文件以查看步骤标签分布与时间线。",
     "Tool-call duration": "工具调用耗时",
     "Skill calls by agent": "各智能体的技能调用",
     "Tool outcome timeline": "工具执行结果时间线",
@@ -81,10 +83,41 @@ PLUGIN_TRANSLATIONS = {
     "Agent swimlane": "智能体泳道图",
     "File interactions": "文件交互",
     "Plan timeline": "计划进度时间线",
+    "No step token usage was recorded.": "未记录任何步骤的 Token 用量。",
+    "No step durations were recorded.": "未记录任何步骤的耗时。",
+    "No drawable execution intervals. A recorded start and positive duration are required.":
+        "没有可绘制的执行区间（需要已记录的开始时间及正耗时）。",
+    "Cost unknown: token or tool timing evidence is incomplete": "成本未知：Token 或工具耗时证据不完整",
+    "Comparison failed": "对比失败",
+    "The host-selected source changed identity. Reopen /obs dashboard for the current session.":
+        "宿主选定的来源标识已变化，请为当前会话重新打开 /obs dashboard。",
+    "The session or its local captures are temporarily unavailable. Retry Refresh captures after the current write finishes.":
+        "会话或其本地捕获记录暂时不可用，请等待当前写入完成后点击“刷新捕获记录”。",
+    "Added": "新增",
+    "Removed": "已移除",
+    "Changed": "已变更",
+    "Moved": "已移动",
+    "Content same": "内容未变",
+    "Size unknown": "大小未知",
+    "Partial size": "部分大小",
+    "Capture incomplete": "捕获不完整",
+    "Export HTML": "导出 HTML",
+    "Settings": "设置",
+    "⚙ Settings": "⚙ 设置",
+    "Paired A/B experiments": "配对 A/B 实验",
+    "Inspect step tokens": "选择步骤查看 Token 明细",
+    "Tool Sequence Patterns": "工具序列模式",
+    "Failure Patterns": "失败模式",
+    "Anti-Pattern Summary": "反模式摘要",
 }
 
 
+_MISSING_SUBAGENT = re.compile(r"Sub-agent ([^\s<]+) was referenced but its transcript is unavailable\.")
+
+
 def localized_warnings(session) -> str:
+    from html import unescape
+
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.insight.presenters.overview import load_warnings_html
 
@@ -92,9 +125,15 @@ def localized_warnings(session) -> str:
 
     markup = load_warnings_html(session)
     if session.raw.get("_pi_inherited_timing"):
-        return markup.replace(FORK_NOTICE, paired_text(
+        markup = markup.replace(FORK_NOTICE, paired_text(
             FORK_NOTICE, "此 Pi 分支会话继承了原会话的历史记录。总耗时涵盖当前分支中的全部已记录步骤。"))
-    return markup
+    return _MISSING_SUBAGENT.sub(
+        lambda m: paired_text(
+            unescape(m.group(0)),
+            f"子智能体 {unescape(m.group(1))} 已被引用，但其轨迹记录不可用。",
+        ),
+        markup,
+    )
 
 
 def translation_head(head: str) -> str:
@@ -159,8 +198,11 @@ def _plugin_captions(page):
     import gradio as gr
 
     for block in page.blocks.values():
+        if "obs-pattern-accordion" in (block.elem_classes or []):
+            continue
         workflow = "obs-workflow-view" in (block.elem_classes or [])
-        if isinstance(block, (gr.Tab, gr.Accordion)) or workflow or block.elem_id == "obs-step-chart-scope":
+        if (isinstance(block, (gr.Tab, gr.Accordion)) or workflow
+                or block.elem_id in {"obs-step-chart-scope", "obs-token-step-picker"}):
             key = "label"
         elif (block.elem_id or "").startswith(("obs-prompt-", "obs-ab-")):
             key = "value" if isinstance(block, (gr.Button, gr.Markdown)) else "label"
@@ -260,9 +302,9 @@ def dashboard_guide(kind: str) -> str:
 <p><strong>{pair("3 · Comparison", "3 · 对比")}</strong>{pair(
     "Compare runs. Open Patterns for suggested next steps and links to the evidence.",
     "对比不同运行的结果。打开“模式”查看改进建议，点击步骤编号查看证据。")}</p>
-</div><p class="obs-model-note">{pair(
-    "Use /obs analyze or /obs fixes for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
-    "使用 /obs analyze 或 /obs fixes 调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""
+</div><p class="obs-model-note">{pair("Use", "使用")} <code class="obs-cli-cmd">/obs analyze</code> {pair("or", "或")} <code class="obs-cli-cmd">/obs fixes</code> {pair(
+    "for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
+    "调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""
     return f"""<section class="obs-guide" aria-label="Comparison guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
     data-tv-i18n-en="Comparison guide" data-tv-i18n-zh="轨迹对比指南">
 <div class="obs-guide-header"><h1>{pair("Compare trajectories", "轨迹对比")}</h1><p>{pair("Choose a comparison mode below.", "请选择对比方式。")}</p></div>
@@ -279,13 +321,33 @@ def dashboard_guide(kind: str) -> str:
 
 _REPORT_SELECTOR = """
 <style>
+.tv-report {font-family:system-ui,-apple-system,'Segoe UI','Noto Sans SC','PingFang SC',sans-serif;}
 .tv-report h1 {overflow-wrap:anywhere;}
 .tv-report .tv-md, .tv-report .tv-chart {overflow-x:auto;}
 .tv-report .ov-kpi-label[data-help]::after {max-width:min(260px, 100% + 24px);}
+.tv-report .ov-kpi-breakdown {max-height:3.8em;padding-right:12px;scrollbar-gutter:stable;scrollbar-width:thin;}
+.tv-report .ov-kpi-breakdown::-webkit-scrollbar {width:5px;}
+.tv-report .ov-kpi-breakdown-count {flex-shrink:0;font-variant-numeric:tabular-nums;}
+.tv-report .agent-cards-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));}
+.tv-report .agent-card-grid {grid-template-columns:minmax(max-content,1.35fr) repeat(2,minmax(0,1fr));gap:8px 10px;}
+.tv-report .agent-kpi-val {white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums;font-size:14px;}
 #tv-language-selector {display:flex;float:right;align-items:center;gap:8px;}
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}
-#tv-language-selector [aria-pressed=true] {color:#1d4ed8;background:#eef2ff;font-weight:700;}
+#tv-language-selector [aria-pressed=true] {color:var(--ov-accent,#1d4ed8);background:var(--ov-link-hover-bg,#eef2ff);font-weight:700;}
+.obs-report-toc {position:sticky;top:0;z-index:20;display:flex;flex-wrap:nowrap;gap:6px;align-items:center;
+  overflow-x:auto;max-width:100%;box-sizing:border-box;padding:8px 10px;margin:0 0 14px;
+  background:var(--ov-bg,#ffffff);border-bottom:1px solid var(--ov-border,#dce3ef);scrollbar-width:thin;}
+.obs-report-toc a {flex:0 0 auto;white-space:nowrap;font-size:12px;font-weight:550;text-decoration:none;
+  color:var(--ov-text,#0f172a);padding:4px 9px;border-radius:999px;border:1px solid var(--ov-border,#dce3ef);
+  background:var(--ov-card,#f8fafc);}
+.obs-report-toc a:hover {border-color:var(--ov-accent,#1d4ed8);color:var(--ov-accent,#1d4ed8);}
+.obs-report-toc a:focus-visible {outline:2px solid var(--ov-accent,#2563eb);outline-offset:2px;}
+.tv-report .tv-section[id] {scroll-margin-top:64px;}
+html.tv-theme-dark .tv-report .insight-step-index {
+  background:rgba(59,130,246,0.14) !important; border:1px solid rgba(96,165,250,0.34) !important;
+  border-radius:5px; padding:2px 7px !important; }
+@media print {.obs-report-toc {display:none !important;}}
 </style>
 <div id="tv-language-selector" role="group" aria-label="Language / 语言">
   <button type="button" lang="en" aria-label="English">EN</button> |
@@ -293,7 +355,7 @@ _REPORT_SELECTOR = """
 </div>
 """
 
-_REPORT_LANGUAGE = """
+_REPORT_LANGUAGE = r"""
 <script>
 (() => {
   // These headers belong to the report. Leave filenames, cells and evidence untouched.
@@ -302,6 +364,20 @@ _REPORT_LANGUAGE = """
   for (const node of document.querySelectorAll(headings)) {
     const key = node.textContent.trim();
     if (!node.childElementCount && Object.hasOwn(window.__tvTranslations, key)) node.dataset.tvI18n = key;
+    if (key !== 'Tool calls') continue;
+    const suffix = node.nextSibling;
+    const match = suffix?.nodeType === 3 && suffix.textContent.trim().match(
+      /^\(([0-9]+) total, (?:([0-9.]+)% success|success rate unavailable(?:, ([0-9]+)\/[0-9]+ outcomes recorded)?)\)$/
+    );
+    if (!match) continue;
+    const [, count, rate, observed] = match;
+    const text = document.createElement('span');
+    text.textContent = suffix.textContent.trim();
+    text.dataset.tvI18nArgs = JSON.stringify({count, rate, observed});
+    text.dataset.tvI18n = rate ? '({count} total, {rate}% success)' : observed
+      ? '({count} total, success rate unavailable, {observed}/{count} outcomes recorded)'
+      : '({count} total, success rate unavailable)';
+    suffix.replaceWith(document.createTextNode(' '), text);
   }
   const key = 'trajviz-obs-report-language';
   const buttons = document.querySelectorAll('#tv-language-selector button');
@@ -317,6 +393,33 @@ _REPORT_LANGUAGE = """
     select(button.lang);
     try { localStorage.setItem(key, button.lang); } catch {}
   });
+  const polishDarkCharts = () => {
+    if (!document.documentElement.classList.contains('tv-theme-dark') || !window.Plotly?.relayout) return;
+    for (const gd of document.querySelectorAll('.js-plotly-plot')) {
+      if (!gd._fullLayout) continue;
+      const update = {};
+      let changed = false;
+      const anns = gd._fullLayout.annotations;
+      if (Array.isArray(anns)) {
+        anns.forEach((ann, idx) => {
+          const c = String(ann?.font?.color || '').toLowerCase();
+          if (['#64748b', '#475569', '#334155', '#0f172a', '#1e293b', '#000', '#000000', 'black'].includes(c)) {
+            update['annotations[' + idx + '].font.color'] = c === '#64748b' ? '#cbd5e1' : '#e2e8f0';
+            changed = true;
+          }
+        });
+      }
+      const legendTraces = (gd.data || []).filter(t => t && t.showlegend !== false).length;
+      if (legendTraces > 6 && gd._fullLayout.legend?.orientation === 'h' && (gd._fullLayout.legend?.y ?? 0) > 0.95) {
+        update['legend.maxheight'] = 96;
+        update['margin.t'] = Math.max(130, gd._fullLayout.margin?.t || 0);
+        changed = true;
+      }
+      if (changed) { try { window.Plotly.relayout(gd, update); } catch {} }
+    }
+  };
+  polishDarkCharts();
+  setTimeout(polishDarkCharts, 400);
 })();
 </script>
 """
@@ -324,12 +427,26 @@ _REPORT_LANGUAGE = """
 
 def localize_report(markup: str) -> str:
     """Give the self-contained report the dashboard translator without Gradio or a server."""
+    from html import escape
+
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.i18n.ui import presentation
 
     translator = translation_head(presentation({})["head"])
     markup = markup.replace("<html lang='en'", "<html lang='zh-CN'", 1)
     markup = markup.replace("<header>", "<header>" + _REPORT_SELECTOR, 1)
+    sections = re.findall(r"<section class='tv-section' id='([^']+)'><h2>([^<]+)</h2>", markup)
+    if len(sections) >= 2:
+        links = "".join(
+            f"<a href='#{escape(section_id, quote=True)}' data-tv-i18n='{escape(title, quote=True)}'>{escape(title)}</a>"
+            for section_id, title in sections
+        )
+        toc = (
+            "<nav class='obs-report-toc' aria-label='Report sections' data-tv-i18n='' "
+            "data-tv-i18n-attr='aria-label' data-tv-i18n-en='Report sections' data-tv-i18n-zh='报告目录'>"
+            f"{links}</nav>"
+        )
+        markup = markup.replace("</header>", "</header>" + toc, 1)
     markup = markup.replace("&middot; generated ", "&middot; " + paired_text("generated", "生成时间") + " ", 1)
     note = "Overview, charts, and Patterns (not a live Gradio session)"
     markup = markup.replace("&middot; " + note, "&middot; " + paired_text(note, "静态报告，含概览、图表和模式"), 1)

@@ -4,7 +4,8 @@ import { comparisonSummary } from '../shared/comparison-summary.js'
 import { issueLabel, statusIcon } from '../shared/display.js'
 import { duration, failures, issueActions, issueDetails, issueSteps, latestPhaseLabel, metricName, metrics, qualitySummary, quantity, safeText, sections } from '../tui-model.js'
 import type { Issue, Snapshot } from '../types.js'
-import { paneCharts } from './charts.js'
+import { paneCharts, type ChartHover } from './charts.js'
+export type { ChartHover }
 
 /** An unset issue opens the first finding. Null means the user collapsed it. */
 export type PaneDetails = { health?: boolean; issue?: string | null }
@@ -15,6 +16,8 @@ type Options = {
   errorsOnly: boolean
   details?: PaneDetails
   setDetails(change: PaneDetails): void
+  hover?: ChartHover
+  setHover?(hover?: ChartHover): void
   toggleErrors(): void
   run(args: string): void
   openIssues?(): void
@@ -114,9 +117,11 @@ function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
       }, open ? [body()] : []),
     ]))
   })
-  if (!summary || (!opts.openIssues && total)) nodes.push(row([
-    button(opts, 'All issues', 'issues'), button(opts, 'Export JSON', 'issue_export'),
-  ]))
+  if (!summary || (!opts.openIssues && total)) {
+    const footer = [button(opts, 'All issues', 'issues')]
+    if (total) footer.push(button(opts, 'Export JSON', 'issue_export'))
+    nodes.push(row(footer))
+  }
   return nodes
 }
 
@@ -180,11 +185,13 @@ function overview(snap: Snapshot, opts: Options) {
 
 function agents(snap: Snapshot, opts: Options) {
   return snap.agents.map(agent => {
+    const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     const tone = agentFailureTone(agent)
     const body = [heading(agent.label + (agent.type ? ' · ' + agent.type : '')),
-      text([quantity(agent.steps, 'step'), quantity(agent.tokens, 'token'), quantity(agent.tool_calls, 'tool'), duration(agent.duration_s)].join(' · ')),
-      text([statusIcon(tone), failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors,
-        agent.unknown_outcomes)].filter(Boolean).join(' '), { size: 12, color: ink[tone] })]
+      text([quantity(agent.steps, 'step'), quantity(agent.tokens, 'token'), quantity(agent.tool_calls, 'tool'), duration(agent.duration_s)].join(' · '))]
+    if (failed !== 0 || agent.unknown_outcomes) {
+      body.push(text([statusIcon(tone), failures(failed, agent.unknown_outcomes)].filter(Boolean).join(' '), { size: 12, color: ink[tone] }))
+    }
     if (agent.description) body.push(detail(agent.description))
     const step = agent.spawned_by_step
     if (step != null && Number.isSafeInteger(step) && step >= 0) body.push(button(opts, 'Spawned at step ' + step, 'step ' + step))
@@ -212,6 +219,7 @@ export function renderPane(snap: Snapshot, tab: number, opts: Options): UiNode[]
       }, [text(line, { color: ink[section.stepTone?.[index] ?? 'info'], weight: 'medium' })])
     })
     if (section.citations?.length) lines.push(row(section.citations.map(step => button(opts, 'Step ' + step, 'step ' + step))))
+    if (section.actions?.length) lines.push(row(section.actions.map(action => button(opts, action.label, action.command))))
     nodes.push(ui.col({ w: 'full', gap: 6 }, [heading(section.title), ...lines]))
   }
   return nodes

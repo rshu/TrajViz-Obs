@@ -171,7 +171,7 @@ const INSTALL = 'Install'
 async function confirmExtra($: EngineInterface, extra: Extra): Promise<boolean> {
   if (!(await readFlags($)).isInteractive) return true
   try {
-    return (await $.ui.ask(`Install TrajViz's ${extra} extra (${EXTRA_WHAT[extra]}, ${EXTRA_COST})?`, [INSTALL, 'Not now'])) === INSTALL
+    return (await $.ui.ask(`Install TrajViz's ${extra} extra (${EXTRA_WHAT[extra]}, ${EXTRA_COST})?`, ['Not now', INSTALL])) === INSTALL
   } catch {
     return false
   }

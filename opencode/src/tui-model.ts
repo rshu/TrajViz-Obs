@@ -7,7 +7,7 @@ import { costText, liveStatus } from './shared/statusline.js'
 import { qualitySummary } from './shared/quality.js'
 export { duration, watchLabel, qualitySummary }
 import type { EmptySnapshot, Issue, Snapshot } from './types.js'
-import { parseArgs } from './shared/args.js'
+import { parseArgs, quoteOption, sessionOptions } from './shared/args.js'
 import type { Page } from './shared/result-page.js'
 export { PAGED_COMMANDS, resultPage, resultNavigation, type Page, type PageRequest } from './shared/result-page.js'
 
@@ -54,13 +54,79 @@ export function issueActions(issue: Issue, index: number, step: number | undefin
   }
 }
 
+export type SessionPickItem = {
+  id: string
+  title: string
+  meta: string
+  current: boolean
+  command: string
+}
+
+/** Build validated, clickable session rows from `/obs sessions` command data. */
+export function sessionPickerItems(data: unknown, args: string, currentSessionID?: string): SessionPickItem[] {
+  const cleanId = (value: unknown): string =>
+    typeof value === 'string' && value.trim() && !/[\0\r\n]/.test(value) ? value.trim() : ''
+  const formatMeta = (row: Record<string, unknown>, id: string, title: string): string => {
+    const parts: string[] = []
+    if (title !== id) parts.push(id.length > 18 ? id.slice(0, 18) + '…' : id)
+    const time = row.time as { updated?: number; created?: number } | undefined
+    const stamp = typeof time?.updated === 'number' ? time.updated : typeof time?.created === 'number' ? time.created
+      : typeof row.updated === 'number' ? row.updated : undefined
+    if (stamp && Number.isFinite(stamp)) parts.push(fmtTime(new Date(stamp)))
+    else if (typeof row.updated_at === 'string' && row.updated_at.trim()) parts.push(safeText(row.updated_at.trim()))
+    const steps = typeof row.steps === 'number' && Number.isFinite(row.steps) ? row.steps : undefined
+    if (steps !== undefined) parts.push(quantity(steps, 'step'))
+    const tokens = typeof row.tokens === 'number' && Number.isFinite(row.tokens) ? row.tokens : undefined
+    if (tokens !== undefined && tokens > 0) parts.push(`${compact(tokens)} tok`)
+    return parts.join(' · ')
+  }
+  if (Array.isArray(data)) {
+    const items: SessionPickItem[] = []
+    for (const entry of data) {
+      if (!entry || typeof entry !== 'object') continue
+      const row = entry as Record<string, unknown>
+      const id = cleanId(row.id)
+      if (!id) continue
+      const current = Boolean(currentSessionID && id === currentSessionID)
+      const title = safeText(typeof row.title === 'string' && row.title.trim() ? row.title.trim() : id)
+      items.push({
+        id, title, meta: formatMeta(row, id, title), current,
+        command: current ? '' : `pane ${quoteOption('session', id)}`,
+      })
+    }
+    return items
+  }
+  if (data && typeof data === 'object' && Array.isArray((data as { sessions?: unknown }).sessions)) {
+    const doc = data as { path?: unknown; sessions: unknown[] }
+    const flagSession = parseArgs(args).flags.session
+    const capturePath = cleanId(doc.path) || cleanId(flagSession)
+    if (!capturePath) return []
+    const items: SessionPickItem[] = []
+    for (const entry of doc.sessions) {
+      if (!entry || typeof entry !== 'object') continue
+      const row = entry as Record<string, unknown>
+      const id = cleanId(row.session_id) || cleanId(row.id)
+      if (!id) continue
+      const title = safeText(typeof row.title === 'string' && row.title.trim() ? row.title.trim()
+        : typeof row.label === 'string' && row.label.trim() ? row.label.trim() : id)
+      items.push({
+        id, title, meta: formatMeta(row, id, title), current: false,
+        command: `pane ${sessionOptions(capturePath, id)}`,
+      })
+    }
+    return items
+  }
+  return []
+}
+
 export function privateRetry(args: string) {
   const { sub, flags } = parseArgs(args)
   return sub === 'auto_fix' && !!flags.retry
 }
 
-/** Reopen final results, never a retry prompt or a fix approval command. */
-export function canReopen(args: string, data?: unknown) {
+/** Reopen final results, never errors, retry prompts, or fix approval commands. */
+export function canReopen(args: string, data?: unknown, error?: boolean) {
+  if (error === true) return false
   const { sub, flags } = parseArgs(args)
   return sub !== 'auto_fix' || flags.finish === true ||
     (!flags.retry && !flags.cleanup && !!data && typeof data === 'object' && 'applied' in data && data.applied === true)
@@ -118,8 +184,9 @@ export function overviewMetrics(snap: Snapshot) {
 
 /** Row cards can exceed the UI text cap even when the original table fit the bridge.
  * Advance only through complete visible rows. Keep the original view file intact. */
-export type DisplayResult = { text: string; data?: unknown; tableSource?: string }
+export type DisplayResult = { text: string; data?: unknown; tableSource?: string; error?: boolean }
 export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'desktop' = 'terminal'): DisplayResult {
+  const err = result.error ? { error: true as const } : {}
   const data = result.data
   if (!data || typeof data !== 'object') return result
   const { inline, page } = data as { inline?: { table?: string; series?: string }; page?: Page }
@@ -128,13 +195,13 @@ export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'des
   // Desktop renders real tables. Count rows before any terminal-only reflow.
   const format = (text: string, columns?: number) => surface === 'desktop' ? text : commandText({ text, data }, columns)
   const text = format(result.text, page ? 0 : undefined)
-  if (!page && text !== result.text && result.text.length <= 64_000) return { text, data, tableSource: safeText(result.text) }
-  if (text.length <= 64_000) return { text, data }
+  if (!page && text !== result.text && result.text.length <= 64_000) return { text, data, tableSource: safeText(result.text), ...err }
+  if (text.length <= 64_000) return { text, data, ...err }
   const source = inline?.table ?? inline?.series
   if (typeof source !== 'string' || !page || !Number.isSafeInteger(page.count) || page.count < 2 ||
-      !result.text.includes(source)) return { text, data }
+      !result.text.includes(source)) return { text, data, ...err }
   const lines = source.split('\n'), header = inline?.table ? 2 : 0
-  if (lines.length < header + page.count) return { text, data }
+  if (lines.length < header + page.count) return { text, data, ...err }
   // The bridge emits one line per record, plus an optional table header and a range footer.
   const render = (count: number) => {
     const body = lines.slice(0, header + count).join('\n')
@@ -147,7 +214,7 @@ export function commandDisplay(result: DisplayResult, surface: 'terminal' | 'des
     if (render(mid).length <= 64_000) low = mid
     else high = mid - 1
   }
-  return { text: render(low), data: { ...data, page: { ...page, count: low } } }
+  return { text: render(low), data: { ...data, page: { ...page, count: low } }, ...err }
 }
 
 export function resultText(result: DisplayResult | undefined, columns: number, measure?: Measure): string {
@@ -315,7 +382,22 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
           ...(snap.availability?.file_interactions?.status === 'partial' ? ['Partial evidence: counts reflect recorded activity.'] : []),
           [quantity(snap.files.unique, 'file'), quantity(snap.files.reads, 'read'), quantity(snap.files.writes, 'write'),
             quantity(snap.files.searches, 'search', 'searches')].join(' · '),
-          ...snap.files.top.map(row => `${row.file}: ${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`),
+          ...snap.files.top.map(row => {
+            const counts = `${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`
+            const budget = Math.max(16, columns - counts.length - 4)
+            let file = row.file
+            if (file.length > budget && file.includes('/')) {
+              const parts = file.split('/')
+              let tail = parts.at(-1) ?? file
+              for (let i = parts.length - 2; i >= 0; i--) {
+                const candidate = parts[i] + '/' + tail
+                if (candidate.length + 2 > budget) break
+                tail = candidate
+              }
+              file = tail.length + 2 <= budget ? '…/' + tail : '…' + file.slice(-(budget - 1))
+            }
+            return `${file}: ${counts}`
+          }),
         ] },
         { title: 'Skills', lines: snap.skills.length ? snap.skills.map(row => `${row.skill}: ${quantity(row.calls, 'call')}`) : [unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.'] },
       ]
@@ -336,14 +418,28 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
       result = patternSections(snap)
       break
     case 4:
-      result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => [
-        `${row.label}${row.type ? ` (${row.type})` : ''}`,
-        ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`Spawned at step #${row.spawned_by_step}`] : []),
-        `${quantity(row.steps, 'step')} · ${quantity(row.tokens, 'token')} · ${quantity(row.tool_calls, 'tool')} · ${failures(row.unknown_outcomes ? row.observed_errors ?? row.errors : row.errors, row.unknown_outcomes)} · ${duration(row.duration_s)}`,
-        ...(row.description ? [row.description] : []),
-      ]) : ['No agent activity recorded.'] }]
+      result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => {
+        const failed = row.unknown_outcomes ? row.observed_errors ?? row.errors : row.errors
+        const stats = [
+          quantity(row.steps, 'step'),
+          quantity(row.tokens, 'token'),
+          quantity(row.tool_calls, 'tool'),
+          ...(failed !== 0 || row.unknown_outcomes ? [failures(failed, row.unknown_outcomes)] : []),
+          duration(row.duration_s),
+        ]
+        return [
+          `${row.label}${row.type ? ` (${row.type})` : ''}`,
+          ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`Spawned at step #${row.spawned_by_step}`] : []),
+          stats.join(' · '),
+          ...(row.description ? [row.description] : []),
+        ]
+      }) : ['No agent activity recorded.'] }]
       if (snap.tools.unknown && !snap.agents.some(row => row.unknown_outcomes)) result.push({ title: 'Tool outcomes', lines: [`${compact(snap.tools.unknown)} outcomes unknown; agent error counts show observed failures.`] })
-      if (layout === 'text') result.push({ title: 'Activity by step', lines: ['/obs view agent_swimlane for the full agent activity view.'] })
+      if (layout === 'text') result.push({
+        title: 'Activity by step',
+        lines: ['/obs view agent_swimlane for the full agent activity view.'],
+        actions: [{ label: 'Agent swimlane', command: 'view agent_swimlane' }],
+      })
       break
     case 5:
       result = [{ title: 'Context', lines: [
@@ -398,7 +494,11 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
         ] },
       ]
       const quality = qualitySummary(snap)
-      if (quality) result.splice(2, 0, { title: 'Data quality', lines: [quality] })
+      if (quality) result.splice(2, 0, {
+        title: 'Data quality',
+        lines: [quality],
+        actions: [{ label: 'Data quality', command: 'view data_quality' }],
+      })
       if (snap.auto_fix_comparison) result.unshift({ title: 'Before and after', lines: comparisonSummary(snap.auto_fix_comparison).split('\n') })
     }
   }

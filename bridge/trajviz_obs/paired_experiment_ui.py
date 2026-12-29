@@ -64,10 +64,10 @@ _STYLE = """
 }
 #obs-paired-experiments .ab-body pre > code { color: inherit; }
 #obs-paired-experiments .ab-diff .ab-add {
-  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  background: color-mix(in srgb, var(--ov-success, #059669) 16%, transparent);
 }
 #obs-paired-experiments .ab-diff .ab-remove {
-  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  background: color-mix(in srgb, var(--ov-bad, #dc2626) 16%, transparent);
 }
 @media (max-width: 600px) {
   #obs-paired-experiments .ab-columns { grid-template-columns: 1fr; gap: .5rem; }
@@ -113,7 +113,7 @@ def _evaluation(baseline: dict, variant: dict) -> str:
                  [_checks(arm.get("checks")) for arm in (baseline, variant)], ""))
     for english, chinese, key, spec, suffix in (
         ("Model requests", "模型请求", "requests", ",", ""),
-        ("Total tokens", "词元总数", "tokens", ",", ""),
+        ("Total tokens", "Token 总数", "tokens", ",", ""),
         ("Elapsed time", "用时", "elapsed_seconds", ",.2f", " s"),
         ("Cost (USD)", "费用（美元）", "cost_usd", ",.4f", ""),
     ):
@@ -282,7 +282,7 @@ def _prompt_diff(before: str | None, after: str | None) -> str:
         return _muted(p("The recorded prompt texts are identical.", "已记录的提示词文本一致。"))
     if len(before) + len(after) > _DIFF_INPUT_LIMIT or max(before.count("\n"), after.count("\n")) >= _DIFF_LINES_LIMIT:
         return _muted(p("The prompt texts exceed the dashboard diff limit.",
-                        "提示词文本超出了仪表板的差异比较上限。"))
+                        "提示词文本超出了面板的差异比较上限。"))
     def split(text):
         *complete, final = text.split("\n")
         return [line + "\n" for line in complete] + ([final] if final else [])
@@ -295,7 +295,8 @@ def _prompt_diff(before: str | None, after: str | None) -> str:
             clipped = True
             break
         length += len(line)
-        kind = "ab-add" if line.startswith("+") else "ab-remove" if line.startswith("-") else ""
+        kind = ("ab-add" if line.startswith("+") and not line.startswith("+++")
+                else "ab-remove" if line.startswith("-") and not line.startswith("---") else "")
         rendered = f'<span class="{kind}">{escape(line)}</span>'
         if not line.endswith("\n"):
             rendered += "\n\\ No newline at end of file\n"
@@ -363,8 +364,9 @@ def mount_paired_experiments(app, study: dict | None = None) -> None:
     first = pairs[0] if pairs else None
     initial_revision = uuid4().hex
     initial_choices = [_pair_choice(pair, initial_revision) for pair in pairs]
-    with app, tab, gr.Column(elem_id="obs-paired-experiments") as panel:
-        gr.HTML(_STYLE + "<h3>" + p("Paired A/B experiments", "配对 A/B 实验") + "</h3>")
+    with app, tab, gr.Accordion("Paired A/B experiments", open=bool(study), elem_id="obs-paired-experiments",
+                                elem_classes=["per-message-acc"]) as panel:
+        gr.HTML(_STYLE)
         state = gr.State(study)
         revision = gr.State(initial_revision)
         with gr.Row():

@@ -8,6 +8,16 @@ export function autoFixApproval(doc: Record<string, unknown>, requestedIssue?: s
   return { preview, flags: { issue: String(issue), apply: token } }
 }
 
+/** Build the cleanup confirmation command from distinct typed fields, never from apply fields. */
+export function autoFixCleanupApproval(doc: Record<string, unknown>, requestedId?: string | true) {
+  const { cleanup_id: id, cleanup_token: token, cleanup_preview: preview } = doc
+  if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)
+    || typeof token !== 'string' || !/^[a-f0-9]{24}$/.test(token)
+    || (typeof requestedId === 'string' && requestedId !== 'current' && requestedId !== id)
+    || typeof preview !== 'string' || !preview.trim()) return
+  return { preview, flags: { cleanup: id, confirm: token } }
+}
+
 /** The bridge creates a clean detached copy, then waits for a native session fork
  * before it writes the reviewed instruction. Release only copies the host never used. */
 export async function autoFix(

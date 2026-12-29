@@ -206,5 +206,5 @@ export async function runModel(backend: Backend, input: RunInput, signal: AbortS
     }
   }
   const result = { text: lines.filter(Boolean).join('\n'), data: doc, ...(typeof doc.path === 'string' ? {path:doc.path} : {}) }
-  return errors.length ? usageOutcome(result, 'error') : result
+  return errors.length ? usageOutcome({ ...result, error: true }, 'error') : result
 }

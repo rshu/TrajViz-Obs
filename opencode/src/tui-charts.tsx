@@ -76,7 +76,7 @@ const level = (value: number | null, max: number | null, ascii: boolean): string
 }
 
 /** Compact charts share actual work-step bins; no horizontal position implies wall time. */
-export function TerminalCharts(props: { snapshot: Snapshot; width: number; palette: TerminalPalette; mode: 'overview'|'tools'|'agents'|'context'; compact?: boolean }) {
+export function TerminalCharts(props: { snapshot: Snapshot; width: number; palette: TerminalPalette; mode: 'overview'|'tools'|'agents'|'context'; compact?: boolean; onRun?(args: string): void }) {
   const width = () => Math.max(8, Math.floor(props.width))
   const margin = () => Math.min(12, Math.max(5, Math.floor(width() * 0.4)))
   // Keep all six Overview traces on one step axis. A peak column belongs to
@@ -166,19 +166,26 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
         const glyph = state === 'neutral' ? missing() : state === 'danger' ? (props.palette.ascii ? 'x' : '×') : (props.palette.ascii ? '#' : '█')
         return {text:glyph,color:props.palette.tone(state)}
       })
-      return <box flexDirection="column" flexShrink={0}><Row label={tool.name} cells={cells}/><TerminalText palette={props.palette} fragments={[
-        {text:`${quantity(tool.calls, 'call')} · `},
-        {text:`${compact(tool.errors)} failed`,tone:tool.errors!==null && tool.errors>0?'danger':'neutral'},
-        {text:` · ${compact(tool.unknown)} unknown`},
-      ]}/></box>
+      const frags: Fragment[] = [{ text: quantity(tool.calls, 'call') }]
+      if (tool.errors === null || tool.errors > 0) {
+        frags.push({ text: ' · ' }, { text: `${compact(tool.errors)} failed`, tone: tool.errors !== null && tool.errors > 0 ? 'danger' : 'neutral' })
+      }
+      if (tool.unknown === null || tool.unknown > 0) frags.push({ text: ` · ${compact(tool.unknown)} unknown` })
+      return <box flexDirection="column" flexShrink={0}><Row label={tool.name} cells={cells}/><TerminalText palette={props.palette} fragments={frags}/></box>
     }}</For>
-    {text('/obs view tool_usage for the full ranking.')}
+    <Show when={props.onRun} fallback={text('/obs view tool_usage for the full ranking.')}>{run =>
+      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[Full tool ranking · /obs view tool_usage]</text>
+    }</Show>
   </box>
   const Agents = () => <box flexDirection="column" flexShrink={0}>
     {text('Agent work-step activity', 'info')}
     <For each={model().agents} fallback={text('No recorded activity lanes.')} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
     {text('Active work steps; blank means no recorded activity.')}
-    {text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}
+    <Show when={props.onRun} fallback={text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}>{run =>
+      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>
+        {`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}[v Agent swimlane]`}
+      </text>
+    }</Show>
   </box>
   return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={props.compact ? 0 : 1} flexShrink={0}>
     <Show when={props.mode!=='tools'}>{axis()}</Show>

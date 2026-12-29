@@ -146,7 +146,7 @@ def test_selector_names_native_steps_physical_attempts_and_unknown_child_without
     assert 'Attempt 2/2' in result[1][0]
     assert 'Unlinked request' in result[2][0] and 'Unidentified subagent' in result[2][0]
     chinese = request_choices(catalog, choices, 'zh-CN')
-    assert '步骤 7' in chinese[0][0] and '尝试 2/2' in chinese[1][0] and '未知子代理' in chinese[2][0]
+    assert '步骤 7' in chinese[0][0] and '尝试 2/2' in chinese[1][0] and '未标识的子智能体' in chinese[2][0]
 
 
 def test_actual_captured_output_panels_use_inventory_delta_and_keep_original_json():
@@ -196,3 +196,110 @@ def test_untrusted_long_names_and_paths_cannot_expand_metadata_without_bound():
     assert oversized not in rendered
     assert 'Compact labels and metadata can be shortened' in rendered
     assert selected['component_inventory'][0]['json_pointer'] == '/' + oversized
+
+
+def test_forensic_metadata_is_collapsed_and_clipped_components_can_be_loaded_lazily(monkeypatch):
+    import trajviz_obs.deveco_prompt_inspector as inspector
+    from trajviz_obs.deveco_prompt_inspector import resolve_component_content
+
+    monkeypatch.setattr(inspector, 'MAX_VALUE_CHARACTERS', 40)
+    selected = inspected({'instructions': 'OLD_FULL_' * 20}, {'instructions': 'NEW_FULL_' * 20})
+    inventory = render_inventory(selected)
+    assert '<details class="dpi-forensic"><summary>' in inventory
+    assert 'class="dpi-load-component"' in inventory and 'data-obs-dpi-load="' in inventory
+    changes = render_changes(selected)
+    assert '<details class="dpi-forensic"><summary>' in changes
+    assert 'delta_before' in changes
+    inv_text, inv_capped = resolve_component_content(selected, {'kind': 'inventory', 'pointer': '/instructions'})
+    assert inv_text == 'NEW_FULL_' * 20 and inv_capped is False
+    before_text, before_capped = resolve_component_content(selected, {'kind': 'delta_before', 'row': 0})
+    assert before_text == 'OLD_FULL_' * 20 and before_capped is False
+    assert resolve_component_content(selected, {'kind': 'inventory', 'pointer': '/missing'}) is None
+
+
+def test_component_loader_injects_gradio_request_guards_stale_runs_and_handles_concurrent_clicks(fixture_session):
+    import json
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    import gradio as gr
+    from gradio.helpers import special_args
+
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+    from trajviz_obs.deveco_prompt_inspector import COMPONENT_LOAD_JS
+
+    app = build_preloaded_insight(str(fixture_session))
+    dep = next(d for d in app.fns.values() if d.api_name == "obs_deveco_load_component")
+    assert getattr(dep.fn, "__tv_safe__", False) is True
+    sentinel = SimpleNamespace(session_hash="sess-123")
+    resolved_inputs, _, _, _ = special_args(dep.fn, inputs=["run", "req", "{}"], request=sentinel)
+    assert resolved_inputs[3] is sentinel
+    # Stale / non-latest run is rejected with gr.skip() once session_hash is injected.
+    stale_run = SimpleNamespace(format="deveco")
+    assert dep.fn(stale_run, "req-1", json.dumps({"token": 1, "request_id": "req-1"}), sentinel) == gr.skip()
+
+    node = shutil.which("node")
+    if not node:
+        return
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const docListeners = [];
+const timers = [];
+const observers = [];
+const makeButton = (payload, text) => {
+  const wrap = {
+    className: 'dpi-load-wrap',
+    previousElementSibling: null,
+    parentElement: {insertBefore() {}},
+    removed: false,
+    remove() { this.removed = true; },
+  };
+  const btn = {
+    disabled: false, textContent: text, isConnected: true,
+    dataset: {obsDpiLoad: JSON.stringify(payload)},
+    closest: sel => sel === '.dpi-load-component' ? btn : (sel === '.dpi-load-wrap' ? wrap : null),
+  };
+  return {btn, wrap};
+};
+class Element {}
+const b1 = makeButton({kind: 'inventory', pointer: '/a', request_id: 'r1'}, 'Load A');
+const b2 = makeButton({kind: 'inventory', pointer: '/b', request_id: 'r1'}, 'Load B');
+Object.setPrototypeOf(b1.btn, Element.prototype);
+Object.setPrototypeOf(b2.btn, Element.prototype);
+let tpl = null;
+const delivery = {querySelector: () => tpl};
+const trigger = {clicks: 0, click() { this.clicks++; }};
+class Observer { constructor(cb) { this.cb = cb; observers.push(this); } observe() {} }
+const document = {
+  documentElement: {lang: 'en'},
+  body: {},
+  addEventListener: (t, fn) => { if (t === 'click') docListeners.push(fn); },
+  getElementById: id => id === 'obs-dpi-load-delivery' ? delivery : null,
+  querySelector: sel => sel.includes('#obs-dpi-load-btn') ? trigger : {},
+  createElement: () => ({textContent: ''}),
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, Element,
+  window: {tvSetGradioText: () => true},
+  MutationObserver: Observer,
+  queueMicrotask: fn => fn(),
+  setTimeout: (fn) => { timers.push(fn); return timers.length; },
+  clearTimeout: (id) => { timers[id - 1] = null; },
+});
+// Click two buttons concurrently; respond only to token 1, timeout token 2.
+docListeners[0]({target: b1.btn});
+docListeners[0]({target: b2.btn});
+assert.equal(b1.btn.disabled, true);
+assert.equal(b2.btn.disabled, true);
+tpl = {dataset: {obsDpiResponse: JSON.stringify({token: 1, status: 'ready', text: 'FULL_A', capped: false})}};
+observers[0].cb();
+assert.equal(b1.wrap.removed, true);
+assert.equal(b2.btn.disabled, true);
+// Token 2 timeout restores original text and re-enables button instead of sticking forever.
+timers[1]();
+assert.equal(b2.btn.disabled, false);
+assert.equal(b2.btn.textContent, 'Load B');
+"""
+    subprocess.run([node, "-e", harness, json.dumps(COMPONENT_LOAD_JS)], check=True, capture_output=True, text=True, timeout=10)

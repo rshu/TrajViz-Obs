@@ -81,8 +81,11 @@ def test_verified_changes_include_added_removed_modified_and_moved_components():
     after = record("after", [component("a", "new", position=1), component("new", "added")],
                    baseline_record_id="before", baseline_selection_id="before", comparison_status="compared",
                    changes={"added": ["new"], "removed": ["gone"], "modified": ["a"], "moved": ["a"], "unchanged": []})
-    doc = Document(render_explorer(dataset(before, after), "after", component_token("a")))
+    rendered = render_explorer(dataset(before, after), "after", component_token("a"))
+    doc = Document(rendered)
     assert all(value in doc.text for value in ["1 added", "1 changed", "1 removed", "1 moved", "Before", "After", "-old", "+new"])
+    assert 'data-tv-i18n-zh="变化前"' in rendered and 'data-tv-i18n-zh="变化后"' in rendered
+    assert "干预前" not in rendered and "干预后" not in rendered
     assert "Changes from baseline" in doc.text
     removed = Document(render_explorer(dataset(before, after), "after", component_token("gone")))
     assert "-removed" in removed.text and "Not present in this snapshot" in removed.text
@@ -391,3 +394,23 @@ def test_css_uses_dashboard_theme_tokens_and_reflows_narrow_layouts():
     assert "@media (max-width:560px)" in EXPLORER_CSS
     assert "grid-template-columns:minmax(0,1fr)" in EXPLORER_CSS
     assert "url(" not in EXPLORER_CSS and "@import" not in EXPLORER_CSS
+
+
+def test_authored_chrome_carries_zh_translations_while_captured_content_stays_untranslated():
+    before = record("before", [component("item:1", "RAW_CAPTURED_BEFORE")])
+    after = record(
+        "after",
+        [component("item:1", "RAW_CAPTURED_AFTER")],
+        baseline_selection_id="before",
+        baseline_record_id="before",
+        comparison_status="compared",
+        changes={"modified": ["item:1"]},
+    )
+    rendered = render_explorer(dataset(before, after), "after")
+    assert 'data-tv-i18n-zh="已捕获的提示词组成"' in rendered
+    assert 'data-tv-i18n-zh="与基线的差异"' in rendered
+    assert 'data-tv-i18n-zh="变化前"' in rendered
+    assert 'data-tv-i18n-zh="变化后"' in rendered
+    assert 'data-tv-i18n="Changed"' in rendered
+    assert 'data-tv-i18n-en="RAW_CAPTURED_AFTER"' not in rendered
+    assert 'data-tv-i18n-zh="RAW_CAPTURED_AFTER"' not in rendered

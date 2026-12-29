@@ -83,3 +83,27 @@ test('diagnostics and raw evidence preserve aligned text, literal Markdown, and 
   const preview = '⚠ Check attachments.\n+ - Read <file> first.'
   expect(render('auto_fix', preview, { text: preview, dirty: true, instruction: 'Read <file> first.' })).toContain('obs-tone-success')
 })
+
+test('sessions picker validates IDs for native and capture lists and renders clickable buttons when enabled', async () => {
+  const { sessionPickerItems } = await server.ssrLoadModule('/src/tui-model.ts')
+  const { DesktopResult } = await server.ssrLoadModule('/src/gui-result.tsx')
+  const native = sessionPickerItems([
+    { id: 'ses_cur', title: 'Live work', tokens: 1200 },
+    { id: 'ses_old', title: 'Earlier run', steps: 14 },
+    { id: 'bad\0id', title: 'Rejected' },
+  ], 'sessions', 'ses_cur')
+  expect(native).toHaveLength(2)
+  expect(native[0]).toMatchObject({ id: 'ses_cur', current: true, command: '' })
+  expect(native[1]).toMatchObject({ id: 'ses_old', current: false, command: 'pane --session "ses_old"' })
+  const capture = sessionPickerItems({ path: '/tmp/cap.jsonl', sessions: [{ session_id: 'cap_1', title: 'Captured' }] }, 'sessions --session /tmp/cap.jsonl')
+  expect(capture).toHaveLength(1)
+  expect(capture[0]!.command).toBe('pane --session "/tmp/cap.jsonl" --session-id "cap_1"')
+  const html = renderToString(() => DesktopResult({
+    args: 'sessions', text: 'OpenCode sessions', currentSessionID: 'ses_cur',
+    data: [{ id: 'ses_cur', title: 'Live work' }, { id: 'ses_old', title: 'Earlier run' }],
+    onOpenSession: () => {},
+  }))
+  expect(html).toContain('obs-session-pick')
+  expect(html).toContain('Live work')
+  expect(html).toContain('Earlier run')
+})

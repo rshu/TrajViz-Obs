@@ -1,7 +1,7 @@
 import { followTarget } from './gui-target.js'
 import type { OpenCodeClient, LocationRef } from '@opencode/client'
 import { captureSession } from './collect.js'
-import { fixReview, listenForFork } from './fork.js'
+import { cleanupReview, fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs } from './shared/args.js'
@@ -24,7 +24,7 @@ export type GuiOrigin = {
   server?: string
 }
 export type GuiTarget = { id: string; selector?: string; captureSessionID?: string }
-export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; keepCurrent?: boolean; text: string; tab?: number; unread?: boolean; started: number; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
+export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; keepCurrent?: boolean; error?: boolean; text: string; tab?: number; unread?: boolean; started: number; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
 type Refresh = { controller: AbortController; progressID: string; client: OpenCodeClient; location?: LocationRef; started: number; text?: string }
 export type GuiView = { selected?: GuiTarget; errorsOnly?: boolean; tab: number; snapshots: Record<string, Snapshot | EmptySnapshot>; errors: Record<string, string>; running?: string; latest?: string }
 export type GuiHooks = {
@@ -288,7 +288,7 @@ export class GuiController {
           if (!resolved.path) await this.sync(origin, client, resolved.sessionID, signal)
         }
       }
-      const input = { sessionID: origin.id, args, runID: job.id, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
+      const input = { sessionID: origin.id, args, runID: job.id, surface: 'desktop' as const, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
       if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
         stopFork = listenForFork(client, origin.id, job.id, options,
           () => !this.closed && origin.client() === client && job.pending)
@@ -330,21 +330,36 @@ export class GuiController {
           stopFork = listenForFork(client, origin.id, job.id, options, current)
           result = await this.remote(job, client, review.apply, options)
         } else result = { text: 'Cancelled. No fix was applied.' }
-      } else if (result.confirmation) {
-        let accepted = false
-        try {
-          // Dismissing the progress dialog does not cancel planning. Never
-          // present its approval in a different session on the same server.
-          if (active) active.reviewing = true
-          job.text = display(result.text); this.hooks.changed()
-          const answer = current() && await this.confirm(result.confirmation, signal)
-          this.checkClient(origin, client, signal)
-          accepted = answer && current()
-        } finally {
-          if (active) active.reviewing = false
-          if (!accepted) this.cancelRemote(client, job.id, location)
+      } else {
+        const cleanup = cleanupReview(input, result)
+        if (cleanup) {
+          let accepted = false
+          try {
+            if (active) active.reviewing = true
+            job.text = display(result.text); this.hooks.changed()
+            const answer = current() && await this.confirm(cleanup.question, signal)
+            this.checkClient(origin, client, signal)
+            accepted = answer && current()
+          } finally { if (active) active.reviewing = false }
+          result = accepted ? await this.remote(job, client, cleanup.remove, options) : { text: 'Cancelled. Detached copy was not removed.' }
+        } else if (result.confirmation) {
+          const kind = result.confirmation.kind ?? 'model'
+          let accepted = false
+          try {
+            // Dismissing the progress dialog does not cancel planning. Never
+            // present its approval in a different session on the same server.
+            if (active) active.reviewing = true
+            job.text = display(result.text); this.hooks.changed()
+            const answer = current() && await this.confirm(result.confirmation, signal)
+            this.checkClient(origin, client, signal)
+            accepted = answer && current()
+          } finally {
+            if (active) active.reviewing = false
+            if (!accepted) this.cancelRemote(client, job.id, location)
+          }
+          result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options)
+            : { text: kind === 'install' ? 'Cancelled. Dashboard extra was not installed.' : kind === 'cleanup' ? 'Cancelled. Detached copy was not removed.' : `${result.text}\nCancelled: no model call was made.` }
         }
-        result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options) : { text: `${result.text}\nCancelled: no model call was made.` }
       }
       signal.throwIfAborted()
       if (this.closed) return
@@ -361,6 +376,7 @@ export class GuiController {
       // A modal is a one-off inspection until the user chooses Open in pane.
       const tab = TABS.findIndex(name => name.toLowerCase() === (result.tab ?? parsed.sub).toLowerCase())
       if (tab >= 0) job.tab = tab
+      job.error = result.error ? true : undefined
       job.text = display(visible.text, !!modelCopyAction({ args, data: visible.data }))
       job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
       if (this.target(origin).id === target.id && !job.keepCurrent) {
@@ -370,14 +386,17 @@ export class GuiController {
       if (!dispatched && feature) {
         finishUsage?.(feature, signal.aborted ? 'cancelled' : preflightOutcome)
       }
-      if (!this.closed) job.text = signal.aborted ? 'Obs command cancelled.' : message(error)
+      if (!this.closed) {
+        job.text = signal.aborted ? 'Obs command cancelled.' : message(error)
+        if (!signal.aborted) job.error = true
+      }
     } finally {
       stopFork?.()
       this.active.delete(job.id); job.pending = false
       if (view.running === job.id) delete view.running
       const dismissed = this.dismissed.delete(job.id)
       if (!this.closed) {
-        if (!paneSnapshot && canReopen(args, job.data)) {
+        if (!paneSnapshot && canReopen(args, job.data, job.error)) {
           view.latest = job.id
           if (dismissed) {
             job.unread = true

@@ -81,14 +81,14 @@ export class CommandJobs {
       if (this.closed || this.records.get(id) !== record) return
       clearTimeout(record.timer)
       record.bytes = Buffer.byteLength(JSON.stringify(result))
-      record.result = record.bytes <= this.resultBytes ? result : { text: 'Obs result exceeds retained size. Use a smaller view limit or open its exported file.', ...(result.path ? { path: result.path } : {}) }
+      record.result = record.bytes <= this.resultBytes ? result : { text: 'Obs result exceeds retained size. Use a smaller view limit or open its exported file.', error: true, ...(result.path ? { path: result.path } : {}) }
       if (record.bytes > this.resultBytes) record.bytes = Buffer.byteLength(JSON.stringify(record.result))
       record.finished = this.now(); delete record.progress
       this.records.delete(id); this.records.set(id, record)
       this.trim()
     }
     void Promise.resolve().then(() => this.closed || this.records.get(id) !== record ? { text: 'Cancelled.' } : work(fixed))
-      .then(finish, error => finish({ text: `obs: ${errorMessage(error)}` }))
+      .then(finish, error => finish({ text: `obs: ${errorMessage(error)}`, error: true }))
     return { accepted: true }
   }
   poll(input: { sessionID: string; runID: string; confirmationID?: string }): JobPoll {

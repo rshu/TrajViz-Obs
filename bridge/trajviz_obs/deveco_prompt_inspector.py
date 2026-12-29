@@ -17,6 +17,7 @@ MAX_RENDER_CHARACTERS = 160_000
 MAX_DIFF_LINES = 200
 MAX_LABEL_CHARACTERS = 240
 MAX_METADATA_CHARACTERS = 1024
+MAX_LAZY_COMPONENT_CHARACTERS = 500_000
 
 _GROUPS = (("system", "System / developer instructions", "系统 / 开发者指令"),
            ("tools", "Tool definitions", "工具定义"),
@@ -47,6 +48,13 @@ _CSS = """<style>
 .obs-prompt-inspector .dpi-meta{display:grid;grid-template-columns:minmax(100px,max-content) minmax(0,1fr);gap:5px 12px;font-size:12px;margin:12px 0}
 .obs-prompt-inspector .dpi-meta dt{color:var(--ov-muted,#526a77)}
 .obs-prompt-inspector .dpi-meta dd{margin:0;min-width:0}
+.obs-prompt-inspector .dpi-forensic{font-size:12px;color:var(--ov-muted,#526a77);margin:6px 0 10px}
+.obs-prompt-inspector .dpi-forensic>summary{font-weight:500;color:var(--ov-muted,#526a77)}
+.obs-prompt-inspector .dpi-load-wrap{margin:6px 0 10px}
+.obs-prompt-inspector .dpi-load-component{background:var(--button-secondary-background-fill,#fff);border:1px solid var(--ov-border,#dbe6e9);border-radius:5px;color:var(--ov-accent,#1d4ed8);cursor:pointer;font:inherit;font-size:12px;font-weight:550;padding:4px 10px}
+.obs-prompt-inspector .dpi-load-component:hover:not(:disabled){border-color:var(--ov-accent,#1d4ed8)}
+.obs-prompt-inspector .dpi-load-component:disabled{cursor:wait;opacity:.6}
+.obs-prompt-inspector .dpi-load-component:focus-visible{outline:2px solid var(--ov-accent,#2563eb);outline-offset:2px}
 .obs-prompt-inspector .dpi-note{font-size:12px;color:var(--ov-muted,#526a77)}
 .obs-prompt-inspector .dpi-warning{padding:9px 12px;border-left:3px solid var(--ov-warn,#92600c);background:var(--background-fill-secondary,#f1f5f9)}
 .obs-prompt-inspector .dpi-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin:12px 0}
@@ -117,25 +125,37 @@ class _Budget:
         return shown, len(shown) < len(content)
 
 
-def _preview(component: dict | None, budget: _Budget, *, missing: str = "", locator: str | None = None) -> str:
+def _preview(component: dict | None, budget: _Budget, *, missing: str = "", locator: str | None = None,
+             request_id: str | None = None, row_index: int | None = None) -> str:
     if component is None:
         return '<p class="dpi-note">' + (missing or _p("Not present in this snapshot", "此快照中不存在")) + '</p>'
     value, clipped = budget.preview(component.get("content"))
     rendered = '<pre>' + _esc(value) + '</pre>' if value else '<pre>""</pre>' if not clipped else ''
     if clipped:
+        load_payload: dict | None = None
         if locator:
             rendered += ('<p class="dpi-warning">' + _p(
                 "Preview limited. The complete baseline value is available in Evidence JSON at:",
-                "预览已达到上限。完整基线值可在 Evidence JSON 的以下位置查看：") + ' ' + _code(locator)
+                "预览已达到上限。完整基线值可在证据 JSON 的以下位置查看：") + ' ' + _code(locator)
                 + '. ' + _p("This JSON pointer belongs to the baseline request, not the selected request:",
                              "以下 JSON Pointer 属于基线请求，并非所选请求：")
                 + ' ' + _code(component.get("json_pointer")) + ' · '
                 + _code(_mapping(component.get("source")).get("request_id")) + '</p>')
+            if type(row_index) is int and request_id:
+                load_payload = {"kind": "delta_before", "row": row_index, "request_id": str(request_id)}
         else:
             rendered += ('<p class="dpi-warning">' + _p(
                 "Preview limited. The complete component is available in Evidence JSON → request_body at this JSON pointer:",
-                "预览已达到上限。完整组件可在 Evidence JSON → request_body 中通过以下 JSON Pointer 查看：")
+                "预览已达到上限。完整组件可在证据 JSON → request_body 中通过以下 JSON Pointer 查看：")
                 + ' ' + _code(component.get("json_pointer")) + '</p>')
+            pointer = component.get("json_pointer")
+            req = request_id or _mapping(component.get("source")).get("request_id")
+            if isinstance(pointer, str) and pointer and req:
+                load_payload = {"kind": "inventory", "pointer": pointer, "request_id": str(req)}
+        if load_payload is not None:
+            encoded = _esc(json.dumps(load_payload, ensure_ascii=False, separators=(",", ":")))
+            rendered += ('<div class="dpi-load-wrap"><button type="button" class="dpi-load-component" '
+                         f'data-obs-dpi-load="{encoded}">' + _p("Load full component", "加载完整组件") + '</button></div>')
     return rendered
 
 
@@ -160,7 +180,10 @@ def _meta(component: dict) -> str:
              (_p("Component SHA-256", "组件 SHA-256"), _code(component.get("content_sha256"))),
              (_p("Capture source", "捕获来源"), _code(source.get("kind", "outbound_http_body"))),
              (_p("Source request", "来源请求"), _code(source.get("request_id")))]
-    return '<dl class="dpi-meta">' + ''.join('<dt>' + key + '</dt><dd>' + value + '</dd>' for key, value in pairs) + '</dl>'
+    return ('<details class="dpi-forensic"><summary>' + _p("Metadata & hash", "元数据与哈希")
+            + '</summary><dl class="dpi-meta">'
+            + ''.join('<dt>' + key + '</dt><dd>' + value + '</dd>' for key, value in pairs)
+            + '</dl></details>')
 
 
 def _coverage_note(detail: dict) -> str:
@@ -168,19 +191,19 @@ def _coverage_note(detail: dict) -> str:
     if _mapping(detail.get("derived_analysis_coverage")).get("complete") is False:
         return ('<p class="dpi-warning">' + _p(
             "Component analysis is unavailable because the captured JSON exceeds the analysis budget. This is not an empty prompt. The complete request_body, serialized_body and body SHA-256 remain available in Evidence JSON; JSON pointers still locate values within request_body. No component counts or step-to-step changes are inferred.",
-            "捕获的 JSON 超出分析预算，组件分析不可用。这不表示提示词为空。完整的 request_body、serialized_body 和请求体 SHA-256 仍保留在 Evidence JSON 中；仍可通过 JSON Pointer 定位 request_body 中的值。不推断组件数量或步骤间变化。") + '</p>')
+            "捕获的 JSON 超出分析预算，组件分析不可用。这不表示提示词为空。完整的 request_body、serialized_body 和请求体 SHA-256 仍保留在证据 JSON 中；仍可通过 JSON Pointer 定位 request_body 中的值。不推断组件数量或步骤间变化。") + '</p>')
     if coverage.get("complete") is not False:
         return ""
     return ('<p class="dpi-warning">' + _p(
         "The component inventory is partial because its limit was reached. Unlisted fields are still present in the complete Evidence JSON → request_body and serialized_body. Step-to-step changes are unavailable for a partial inventory.",
-        "组件列表已达到上限，因此仅展示部分组件。未列出的字段仍完整保留在 Evidence JSON → request_body 与 serialized_body 中。组件列表不完整时，不提供步骤间变化推断。")
+        "组件列表已达到上限，因此仅展示部分组件。未列出的字段仍完整保留在证据 JSON → request_body 与 serialized_body 中。组件列表不完整时，不提供步骤间变化推断。")
         + ' ' + _code(coverage.get("loaded_components")) + ' / ' + _code(coverage.get("total_components")) + '</p>')
 
 
 def _size_note() -> str:
     return '<p class="dpi-note">' + _p(
         "Component sizes and hashes use canonical JSON UTF-8 values, not slices of the original HTTP bytes. String values are displayed decoded; structured values are formatted for reading. Compact labels and metadata can be shortened; complete values remain in Evidence JSON, including the original request_body and serialized_body.",
-        "组件大小与哈希基于规范 JSON 的 UTF-8 值，并非原始 HTTP 字节切片。字符串按解码后的内容显示，结构化值为便于阅读而排版。紧凑标签与元数据可能缩短；完整值保留在 Evidence JSON 中，包括原始 request_body 与 serialized_body。") + '</p>'
+        "组件大小与哈希基于规范 JSON 的 UTF-8 值，并非原始 HTTP 字节切片。字符串按解码后的内容显示，结构化值为便于阅读而排版。紧凑标签与元数据可能缩短；完整值保留在证据 JSON 中，包括原始 request_body 与 serialized_body。") + '</p>'
 
 
 def _baseline(detail: dict, delta: dict) -> str:
@@ -232,14 +255,15 @@ def render_inventory(detail: dict) -> str:
             identifier = _token(detail, component)
             parts += ['<details class="dpi-component" id="dpi-component-' + identifier + '"><summary>',
                       _label(component.get("label") or component.get("json_pointer")), _statuses(row), '</summary>',
-                      _meta(component), '<h4>', _p("Captured value", "捕获值"), '</h4>', _preview(component, budget), '</details>']
+                      _meta(component), '<h4>', _p("Captured value", "捕获值"), '</h4>',
+                      _preview(component, budget, request_id=detail.get("id")), '</details>']
             rendered += 1
         parts.append('</details>')
     parts.append('</div>')
     if len(components) > rendered:
         parts.append('<p class="dpi-warning">' + _p(
             "The HTML component list is limited. All components remain in Evidence JSON → component_inventory.",
-            "HTML 组件列表已达到上限。所有组件仍保留在 Evidence JSON → component_inventory 中。") + '</p>')
+            "HTML 组件列表已达到上限。所有组件仍保留在证据 JSON → component_inventory 中。") + '</p>')
     if delta.get("available") is not True:
         parts.append('<p class="dpi-note">' + _p("Change status is unavailable until a comparable baseline is captured.", "捕获可比较基线后才能显示变化状态。") + '</p>')
     return ''.join(parts) + '</div>'
@@ -262,7 +286,7 @@ def _diff(before: dict | None, after: dict | None, budget: _Budget) -> str:
     if old_clip or new_clip or len(old_lines) > MAX_DIFF_LINES or len(new_lines) > MAX_DIFF_LINES:
         output += '<p class="dpi-warning">' + _p(
             "Diff preview limited to 200 lines and 20,000 characters per value, within the shared HTML budget. Inspect the full before/after values in Evidence JSON → component_delta.rows.",
-            "差异预览受共享 HTML 配额限制，每个值最多 20,000 字符、200 行。完整前后值可在 Evidence JSON → component_delta.rows 中查看。") + '</p>'
+            "差异预览受共享 HTML 配额限制，每个值最多 20,000 字符、200 行。完整前后值可在证据 JSON → component_delta.rows 中查看。") + '</p>'
     return output
 
 
@@ -277,7 +301,7 @@ def render_changes(detail: dict, summary_control: str = "") -> str:
              _p("What changed in this prompt?", "这次提示词改变了什么？"), '</h3>', _coverage_note(detail), _baseline(detail, delta)]
     if delta.get("available") is not True:
         parts += ['<p>', _p("Inspect the captured components in Prompt snapshot; no step-to-step difference is inferred.",
-                           "可在 Prompt snapshot 中检查已捕获组件，此处不推断步骤之间的差异。"), '</p></div>']
+                           "可在提示词快照中检查已捕获组件，此处不推断步骤之间的差异。"), '</p></div>']
         return ''.join(parts)
     parts.append('<div class="dpi-counts">')
     for status in ('added', 'removed', 'updated', 'moved', 'unchanged'):
@@ -310,18 +334,21 @@ def render_changes(detail: dict, summary_control: str = "") -> str:
             parts.append('<p class="dpi-note">' + _p("Captured content is unchanged; only its position changed.", "捕获内容未变，仅位置发生变化。") + '</p>')
         else:
             parts += ['<h4>', _p("Exact-value difference", "捕获值差异"), '</h4>', _diff(before, after, budget)]
-        parts += ['<details><summary>', _p("Before and after captured values", "之前与之后的捕获值"), '</summary><div class="dpi-pair"><section><h4>',
-                  _p("Before", "之前"), '</h4>', _meta(before) if before else '', _preview(before, budget, locator=f'component_delta.rows[{row_positions[id(row)]}].before.content'), '</section><section><h4>', _p("After", "之后"),
-                  '</h4>', _meta(after) if after else '', _preview(after, budget), '</section></div></details></details>']
+        parts += ['<details><summary>', _p("Before and after captured values", "变化前后的捕获值"), '</summary><div class="dpi-pair"><section><h4>',
+                  _p("Before", "变化前"), '</h4>', _meta(before) if before else '',
+                  _preview(before, budget, locator=f'component_delta.rows[{row_positions[id(row)]}].before.content',
+                           request_id=detail.get("id"), row_index=row_positions[id(row)]),
+                  '</section><section><h4>', _p("After", "变化后"), '</h4>', _meta(after) if after else '',
+                  _preview(after, budget, request_id=detail.get("id")), '</section></div></details></details>']
     if len(changed) > MAX_COMPONENT_ROWS:
-        parts.append('<p class="dpi-warning">' + _p("The HTML change list is limited. All changes remain in Evidence JSON → component_delta.rows.", "HTML 变化列表已达到上限。所有变化仍保留在 Evidence JSON → component_delta.rows 中。") + '</p>')
+        parts.append('<p class="dpi-warning">' + _p("The HTML change list is limited. All changes remain in Evidence JSON → component_delta.rows.", "HTML 变化列表已达到上限。所有变化仍保留在证据 JSON → component_delta.rows 中。") + '</p>')
     retained = [row for row in rows if row.get('status') == 'unchanged']
     if retained:
         parts.append('<details class="dpi-retained"><summary>' + _p("Unchanged components", "未变组件") + ' · ' + str(len(retained)) + '</summary><ul>')
         for row in retained[:MAX_COMPONENT_ROWS]:
             component = _mapping(row.get('after') or row.get('before'))
             parts.append('<li>' + _label(component.get('label')) + ' ' + _code(component.get('json_pointer')) + '</li>')
-        parts += ['</ul><p class="dpi-note">', _p("Open Prompt snapshot to inspect retained component content.", "打开 Prompt snapshot 可检查保留组件的内容。"), '</p></details>']
+        parts += ['</ul><p class="dpi-note">', _p("Open Prompt snapshot to inspect retained component content.", "打开提示词快照可检查保留组件的内容。"), '</p></details>']
     return ''.join(parts) + '</div>'
 
 
@@ -352,7 +379,162 @@ def request_choices(catalog: list[dict], choices: list, language: str) -> list:
                     '标题请求' if chinese and row.get('purpose') == 'title' else 'Title request' if row.get('purpose') == 'title' else
                     '未关联请求' if chinese else 'Unlinked request')
         kind = row.get('actor_kind')
-        actor = ('主代理' if chinese else 'Main agent') if kind == 'main' else ('未知子代理' if chinese else 'Unidentified subagent') if kind == 'unknown_child' else str(row.get('actor_name') or row.get('agent_id') or row.get('session_id') or '')
+        actor = ('主智能体' if chinese else 'Main agent') if kind == 'main' else ('未标识的子智能体' if chinese else 'Unidentified subagent') if kind == 'unknown_child' else str(row.get('actor_name') or row.get('agent_id') or row.get('session_id') or '')
         attempt_label = ('尝试 ' if chinese else 'Attempt ') + str(attempt) + '/' + str(len(attempts))
         output.append((' · '.join((boundary, actor, attempt_label, str(identifier)[:8])), identifier))
     return output
+
+
+def resolve_component_content(detail: dict, payload: dict) -> tuple[str, bool] | None:
+    """Resolve a clipped DevEco component's full text from the server-authoritative detail."""
+    if not isinstance(detail, dict) or not isinstance(payload, dict):
+        return None
+    kind = payload.get("kind")
+    component = None
+    if kind == "inventory":
+        pointer = payload.get("pointer")
+        if isinstance(pointer, str) and pointer:
+            component = next((row for row in _rows(detail) if row.get("json_pointer") == pointer), None)
+    elif kind == "delta_before":
+        row_index = payload.get("row")
+        rows = _delta_rows(detail)
+        if type(row_index) is int and 0 <= row_index < len(rows):
+            before = rows[row_index].get("before")
+            component = before if isinstance(before, dict) else None
+    if component is None:
+        return None
+    full = _text(component.get("content"))
+    if len(full) > MAX_LAZY_COMPONENT_CHARACTERS:
+        return full[:MAX_LAZY_COMPONENT_CHARACTERS], True
+    return full, False
+
+
+def mount_deveco_component_loader(app) -> None:
+    """Mount an on-demand server bridge for clipped DevEco prompt components."""
+    import gradio as gr
+    from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
+
+    if getattr(app, "_obs_deveco_component_loader", False):
+        return
+    selection = next((entry for entry in app.fns.values()
+                      if getattr(entry.fn, "__name__", "") == "on_prompt_select" and len(entry.inputs) == 3
+                      and getattr(entry.inputs[1], "elem_id", None) == "prompt-request-selector"), None)
+    if selection is None:
+        return
+    state_run, selector = selection.inputs[0], selection.inputs[1]
+
+    @safe_callback("Prompt component")
+    def load_component(run, selected_request, raw_intent, request: gr.Request | None = None):
+        client = getattr(request, "session_hash", None)
+        if (run is None or getattr(run, "format", None) != "deveco" or not is_latest_run(client, run)
+                or not isinstance(raw_intent, str) or len(raw_intent) > 4096):
+            return gr.skip()
+        try:
+            intent = json.loads(raw_intent)
+        except (ValueError, TypeError):
+            return gr.skip()
+        if not isinstance(intent, dict) or type(intent.get("token")) is not int:
+            return gr.skip()
+        req_id = intent.get("request_id")
+        if not isinstance(selected_request, str) or not selected_request or req_id != selected_request:
+            payload = {"token": intent["token"], "status": "unavailable"}
+            return '<template data-obs-dpi-response="' + _esc(json.dumps(payload, separators=(",", ":"))) + '"></template>'
+        result = selection.fn(run, selected_request, "en")
+        detail = result[5] if isinstance(result, (tuple, list)) and len(result) > 5 else None
+        resolved = resolve_component_content(detail, intent)
+        if not is_latest_run(client, run):
+            return gr.skip()
+        if resolved is None:
+            payload = {"token": intent["token"], "status": "unavailable"}
+        else:
+            text, capped = resolved
+            payload = {"token": intent["token"], "status": "ready", "text": text, "capped": capped}
+        return '<template data-obs-dpi-response="' + _esc(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) + '"></template>'
+
+    # Postponed annotations cannot resolve a local `gr` import via get_type_hints();
+    # set the concrete gr.Request annotation explicitly so Gradio injects request.session_hash.
+    load_component.__annotations__ = {"request": gr.Request | None}
+    if hasattr(load_component, "__wrapped__"):
+        load_component.__wrapped__.__annotations__ = {"request": gr.Request | None}
+
+    with app:
+        intent_input = gr.Textbox(elem_id="obs-dpi-load-input", elem_classes=["obs-token-control"])
+        trigger = gr.Button("Load captured component", elem_id="obs-dpi-load-btn", elem_classes=["obs-token-control"])
+        delivery = gr.HTML(elem_id="obs-dpi-load-delivery", elem_classes=["obs-token-control"])
+        trigger.click(fn=load_component, inputs=[state_run, selector, intent_input], outputs=[delivery],
+                      api_name="obs_deveco_load_component", api_visibility="private",
+                      show_progress="hidden", trigger_mode="multiple")
+    app._obs_deveco_component_loader = True
+
+
+COMPONENT_LOAD_JS = r"""() => {
+  if (window.__obsDpiComponentLoadBound) return [];
+  window.__obsDpiComponentLoadBound = true;
+  let token = 0;
+  const pending = new Map();
+  const isEn = () => document.documentElement.lang === 'en';
+  document.addEventListener('click', event => {
+    const btn = event.target instanceof Element ? event.target.closest('.dpi-load-component') : null;
+    if (!btn || btn.disabled) return;
+    let payload;
+    try { payload = JSON.parse(btn.dataset.obsDpiLoad || ''); } catch { return; }
+    const trigger = document.querySelector('#obs-dpi-load-btn button, button#obs-dpi-load-btn');
+    if (!trigger || !window.tvSetGradioText) return;
+    const id = ++token;
+    const intent = {...payload, token: id};
+    if (!window.tvSetGradioText('#obs-dpi-load-input', JSON.stringify(intent))) return;
+    const prevText = btn.textContent || '';
+    btn.disabled = true;
+    btn.textContent = isEn() ? 'Loading…' : '正在加载…';
+    const timer = typeof setTimeout === 'function' ? setTimeout(() => {
+      const entry = pending.get(id);
+      if (!entry) return;
+      pending.delete(id);
+      if (entry.button.isConnected) {
+        entry.button.disabled = false;
+        entry.button.textContent = entry.prevText;
+      }
+    }, 15000) : null;
+    pending.set(id, {button: btn, prevText, timer});
+    queueMicrotask(() => trigger.click());
+  });
+  const apply = () => {
+    if (!pending.size) return;
+    const delivery = document.getElementById('obs-dpi-load-delivery');
+    const tpl = delivery?.querySelector('template[data-obs-dpi-response]');
+    if (!tpl) return;
+    let data;
+    try { data = JSON.parse(tpl.dataset.obsDpiResponse || ''); } catch { return; }
+    const entry = pending.get(data.token);
+    if (!entry) return;
+    pending.delete(data.token);
+    if (entry.timer !== null && typeof clearTimeout === 'function') clearTimeout(entry.timer);
+    const {button} = entry;
+    if (!button.isConnected) return;
+    const wrap = button.closest('.dpi-load-wrap');
+    const container = wrap?.parentElement;
+    if (data.status !== 'ready' || typeof data.text !== 'string' || !container) {
+      button.disabled = false;
+      button.textContent = isEn() ? 'Unavailable — inspect Evidence JSON' : '暂不可用，请查看证据 JSON';
+      return;
+    }
+    const warning = wrap.previousElementSibling?.classList.contains('dpi-warning') ? wrap.previousElementSibling : null;
+    const prevPre = (warning || wrap).previousElementSibling?.tagName === 'PRE' ? (warning || wrap).previousElementSibling : null;
+    const pre = prevPre || document.createElement('pre');
+    pre.textContent = data.text;
+    if (!prevPre) container.insertBefore(pre, warning || wrap);
+    if (warning) {
+      if (data.capped) {
+        warning.textContent = isEn()
+          ? 'Showing first 500,000 characters. Inspect the complete value in Evidence JSON.'
+          : '已显示前 500,000 个字符，完整值请查看证据 JSON。';
+      } else {
+        warning.remove();
+      }
+    }
+    wrap.remove();
+  };
+  const root = document.querySelector('.gradio-container') || document.body;
+  if (root) new MutationObserver(apply).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-obs-dpi-response']});
+  return [];
+}"""

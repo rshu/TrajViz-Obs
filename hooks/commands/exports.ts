@@ -1,5 +1,5 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
-import { autoFixApproval } from '../../shared/auto-fix'
+import { autoFixApproval, autoFixCleanupApproval } from '../../shared/auto-fix'
 import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
 import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
@@ -20,7 +20,7 @@ type Written = { path: string; bytes: number }
 type JsonDoc = Empty | (Written & { files: string[] })
 type BundleDoc = Written & { members: string[]; members_total: number; note?: string }
 type SchemasDoc = Written & { files: string[] }
-type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string }
+type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string; cleanup_id?: string; cleanup_token?: string; cleanup_preview?: string }
 
 /** Both apply paths pass the preview's exact issue and token to the bridge.
  * It checks the Git state and transcript again before creating a copy. */
@@ -38,6 +38,16 @@ async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], 
   if (flags.retry) {
     if (id !== await $.session.id()) return changed
     return ctx.interactiveSession ? reviewRetry($, id, doc.text) : doc.text
+  }
+  if (flags.cleanup && !flags.confirm) {
+    const cleanup = ctx.interactiveSession && autoFixCleanupApproval(doc, flags.cleanup)
+    if (!cleanup) return doc.text
+    const approved = await confirmAction($, cleanup.preview, 'Remove copy', (ctx.presentation?.columns ?? 0) < 110)
+    if (approved === undefined) return doc.text
+    if (!approved) return 'Cancelled. Detached copy was not removed.'
+    if (id !== await $.session.id()) return changed
+    const result = await run(cleanup.flags)
+    return 'empty' in result ? EMPTY_TEXT : result.text
   }
   if (flags.finish || flags.cleanup || flags.confirm) return doc.text
   if (ctx.interactiveSession && !flags.apply && doc.dirty === true && typeof doc.instruction === 'string'

@@ -386,3 +386,10 @@ test('Desktop refuses to forward an unexpected artifact path to chat', async () 
   expect(JSON.stringify(parts)).not.toContain(dir)
   expect(JSON.stringify(parts)).not.toContain('private findings')
 })
+
+test('Desktop /obs help overview is self-contained without dangling back-references', async () => {
+  await hooks.config!({})
+  const parts = await command('help overview')
+  expect(parts[1]?.text).toContain('/obs overview for session health, metrics and top issues')
+  expect(parts[1]?.text).not.toContain('same summary')
+})

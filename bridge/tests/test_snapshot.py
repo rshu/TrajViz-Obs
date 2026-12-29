@@ -436,3 +436,16 @@ def test_issue_actions_follow_export_order_and_require_exact_match(fixture_run, 
     matched, missing = issue_guidance.issue_actions(fixture_run, rows, live=True)
     assert matched["issue_id"] == matched["auto_fix_id"] == 2 and matched["suggestion"]
     assert missing["issue_id"] is missing["auto_fix_id"] is None
+
+
+def test_snapshot_window_note_uses_terminal_cli_guidance(fixture_run, monkeypatch):
+    from trajviz_obs import snapshot as snap_mod
+
+    monkeypatch.setattr(snap_mod, "window_info", lambda _run: {
+        "window": None,
+        "window_source": "unknown",
+        "window_note": "No pressure percentage is shown. Enter the model's window to compute one.",
+    })
+    ctx, _ = snap_mod._context(fixture_run, fixture_run.view("context_pressure").data, 10)
+    assert "Pass --window <tokens> to compute pressure." in ctx["window_note"]
+    assert "Enter the model's window" not in ctx["window_note"]

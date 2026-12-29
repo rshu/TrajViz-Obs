@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .native_quality import _clone_native_function, dashboard_field_observed
 
 METRIC_TRANSLATIONS = {
@@ -15,6 +17,7 @@ METRIC_TRANSLATIONS = {
     "({count} total, success rate unavailable)": "（共 {count} 次，成功率不可用）",
     "({count} total, success rate unavailable, {observed}/{count} outcomes recorded)":
         "（共 {count} 次，已记录 {observed}/{count} 次结果，成功率不可用）",
+    "wall-clock in {count} sub-agent call(s)": "共 {count} 次子智能体调用的墙钟时间",
 }
 
 _TOKEN_LABELS = {
@@ -46,16 +49,40 @@ def metric_strip(markup: str) -> str:
     )
 
 
+def _metric_text(value):
+    """Add obs-metric-text markers so Gradio Markdown sanitization preserves i18n."""
+    from agent_trajviz.insight import formatting
+
+    if match := re.fullmatch(r"Partial coverage: (\d+)/(\d+) recorded", value):
+        rendered = formatting.ui_text(
+            "Partial coverage: {observed}/{total} recorded",
+            observed=int(match.group(1)),
+            total=int(match.group(2)),
+        )
+    elif match := re.fullmatch(r"wall-clock in (\d+) sub-agent call\(s\)", value):
+        rendered = formatting.ui_text(
+            "wall-clock in {count} sub-agent call(s)",
+            count=int(match.group(1)),
+        )
+    else:
+        rendered = formatting.ui_text(value)
+    return rendered.replace("<span ", '<span class="obs-metric-text" ', 1)
+
+
+def format_behavioral_metrics(metrics, diag_metrics=None):
+    """Keep Behavioral Diagnostics chips localizable after Gradio Markdown sanitization."""
+    from agent_trajviz.insight import formatting
+
+    native_chip = _clone_native_function(formatting._metric_chip, {"ui_text": _metric_text})
+    native = _clone_native_function(formatting.format_behavioral_md, {"_metric_chip": native_chip})
+    return native(metrics, diag_metrics=diag_metrics)
+
+
 def format_deep_dive_metrics(metrics, wall_clock, rows):
     """Keep native card groups while displaying the evidence behind their values."""
     from agent_trajviz.insight import formatting
 
-    def metric_text(value):
-        # Gradio strips data attributes from Markdown. This class lets the
-        # dashboard restore localization for authored labels and hints only.
-        return formatting.ui_text(value).replace("<span ", '<span class="obs-metric-text" ', 1)
-
-    native_chip = _clone_native_function(formatting._metric_chip, {"ui_text": metric_text})
+    native_chip = _clone_native_function(formatting._metric_chip, {"ui_text": _metric_text})
     tokens = metrics["tokens"]
     quality = metrics.get("data_quality", {})
     fields = quality.get("fields", {})

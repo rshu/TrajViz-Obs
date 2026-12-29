@@ -1,4 +1,6 @@
 import { fmtSecs, statusIcon, UNKNOWN } from '../../hooks/lib/display.js'
+import { RuntimeUnavailable } from '../../opencode/src/runtime.js'
+import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import type { EmptySnapshot, Snapshot } from '../../types/index.js'
 import type { Backend } from './backend.js'
 import type { HostClient, HostResponse } from './host.js'
@@ -59,7 +61,56 @@ function patterns(snap: Snapshot): string {
   ].join('\n')
 }
 
-export type Diagnostic = 'obs' | 'obs-patterns' | 'obs-dashboard' | 'obs-dashboard-stop'
+function issues(snap: Snapshot): string {
+  const total = snap.counts.issues ?? snap.issues.length
+  if (!snap.issues.length) {
+    return snap.availability?.issues?.status === 'unavailable'
+      ? '— Issues unavailable: required evidence was not recorded.'
+      : '✓ No observed issues in this session.'
+  }
+  const rows = snap.issues.slice(0, 3).map((issue, idx) => {
+    const icon = statusIcon(issue.kind === 'error' ? 'error' : 'warning')
+    const step = issue.steps[0]
+    return `${icon} ${idx + 1}. ${clip(issue.title, 76)}${step == null ? '' : ' (step ' + step + ')'}`
+  })
+  const tip = snap.issues[0]?.suggestion || snap.issues[0]?.why
+  return [
+    `Issues · ${total} total`,
+    ...rows,
+    ...(tip ? ['', 'Try · ' + clip(tip, 132)] : []),
+    '',
+    'Full evidence · /obs-dashboard',
+  ].join('\n')
+}
+
+export const TUI_HELP = [
+  'TrajViz Obs · DevEco TUI commands (read-only, no model turn)',
+  '',
+  '  /obs                Session overview and top issue',
+  '  /obs-issues         Ranked issues and top suggestion',
+  '  /obs-patterns       Top recurring pattern and next action',
+  '  /obs-dashboard      Launch local browser dashboard',
+  '  /obs-dashboard-stop Stop this session’s dashboard',
+  '  /obs-doctor         Runtime and optional-feature health',
+  '  /obs-cancel         Cancel a running inspection',
+  '  /obs-update-check   Check for plugin updates',
+  '  /obs-update         Review and apply a local update',
+  '  /obs-help           Show this command list',
+].join('\n')
+
+export async function doctor(backend: Backend, signal: AbortSignal): Promise<string> {
+  try {
+    const doc = await backend.runtime.run<DoctorDoc>(doctorArgs('off'), signal)
+    return doctorText(doc, { host: 'DevEco Code', llmMode: 'off', dashboard: '/obs-dashboard' })
+  } catch (error) {
+    if (error instanceof RuntimeUnavailable) {
+      return doctorUnavailable({ host: 'DevEco Code', setup: 'Run /obs in the terminal to prepare the runtime.' })
+    }
+    throw error
+  }
+}
+
+export type Diagnostic = 'obs' | 'obs-issues' | 'obs-patterns' | 'obs-dashboard' | 'obs-dashboard-stop'
 
 export async function diagnose(backend: Backend, sessionID: string, action: Diagnostic, signal: AbortSignal) {
   if (action === 'obs-dashboard-stop') {
@@ -70,6 +121,9 @@ export async function diagnose(backend: Backend, sessionID: string, action: Diag
     return `Open ${url}\n\nUse Load to refresh this session.\nNext: /obs-dashboard-stop`
   }
   const snapshot = await backend.inspect(sessionID, 'snapshot', [], signal) as Snapshot | EmptySnapshot
-  if (action === 'obs-patterns' && !snapshot.empty && snapshot.counts.assistant_steps) return patterns(snapshot)
+  if (!snapshot.empty && snapshot.counts.assistant_steps) {
+    if (action === 'obs-issues') return issues(snapshot)
+    if (action === 'obs-patterns') return patterns(snapshot)
+  }
   return overview(snapshot)
 }

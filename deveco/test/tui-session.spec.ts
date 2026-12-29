@@ -152,3 +152,27 @@ test.each([true, false])('agent tool shows setup via metadata when supported (%s
   expect((metadata ? toasts : titles).join(' ')).not.toContain('Installing agent-trajviz')
   expect([...titles, ...toasts].join(' ')).not.toContain('secret')
 })
+
+test('read-only /obs-issues, /obs-doctor (without session or install), and /obs-help work in TUI', async () => {
+  const h = await fixture()
+  // /obs-help works instantaneously without a session or bridge call.
+  h.api.route.current = { name: 'home' }
+  h.run('obs-help')
+  expect(h.dialogs).toHaveLength(1)
+  expect(h.dialogs[0]).toContain('/obs-issues')
+  expect(h.dialogs[0]).toContain('/obs-doctor')
+  expect(h.reads).toEqual([])
+  // /obs-doctor works from home without triggering package installation.
+  h.run('obs-doctor')
+  await until(() => h.dialogs.length === 2)
+  expect(h.dialogs[1]).toContain('Core · Setup needed')
+  expect(h.dialogs[1]).toContain('No packages were installed.')
+  expect(h.notifications.filter(n => n.includes('Installing'))).toHaveLength(0)
+  // /obs-issues displays ranked issues and suggestion for an open session.
+  h.api.route.current = { name: 'session', params: { sessionID: 'ses_fixture' } }
+  h.run('obs-issues')
+  await until(() => h.dialogs.length === 3)
+  expect(h.dialogs[2]).toContain('Issues · 1 total')
+  expect(h.dialogs[2]).toContain('Large output')
+  expect(h.dialogs[2]).toContain('Try · Limit the output.')
+})

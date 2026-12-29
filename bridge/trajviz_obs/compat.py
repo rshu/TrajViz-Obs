@@ -389,7 +389,7 @@ def _dashboard_overview_presenter():
 
     from .dashboard_issues import guided_issues_renderer
     from .dashboard_language import localize_kpis
-    from .dashboard_metrics import format_deep_dive_metrics, metric_strip
+    from .dashboard_metrics import format_behavioral_metrics, format_deep_dive_metrics, metric_strip
     from .native_quality import project_hotspots
 
     def rank_hotspots(rows, *, steps=None):
@@ -421,10 +421,14 @@ def _dashboard_overview_presenter():
         native = _clone_native_function(overview.build_overview_outputs, {
             "build_overview_issues_html": guided_issues_renderer(),
             "_build_hotspots_md": render_hotspots, "_build_per_message_md": render_per_message,
+            "format_behavioral_md": format_behavioral_metrics,
             "format_performance_md": lambda metrics, clock: format_deep_dive_metrics(metrics, clock, session.message_rows),
         })
         result = native(session, **options)
         result["kpi_html"] = localize_kpis(result["kpi_html"])
+        for key in ("diag_pressure_html", "metrics_text"):
+            if isinstance(result.get(key), str):
+                result[key] = result[key].replace(">n/a</span>", ">—</span>")
         if options.get("workflow_links", True):
             result["kpi_html"] = metric_strip(result["kpi_html"])
         return result
@@ -439,6 +443,7 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
     from .dashboard_language import localize_report, localized_warnings
     from .dashboard_metrics import token_summary_html
     from .dashboard_patterns import PATTERNS_CSS, render_patterns
+    from .dashboard_ui import dark_mode_css
 
     def localized(session, **kwargs):
         def section(title, inner):
@@ -449,9 +454,13 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
                 inner = render_patterns(session.shown, workflow_links=False) + inner
             return report._section(title, inner)
 
+        def embedded_css():
+            native = report._embedded_css().replace("@media (prefers-color-scheme: dark)", "@media not all")
+            return native + "\n" + PATTERNS_CSS + "\n" + dark_mode_css()
+
         render = _clone_native_function(report.build_report_html, {
             "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
-            "_section": section, "_embedded_css": lambda: report._embedded_css() + PATTERNS_CSS,
+            "_section": section, "_embedded_css": embedded_css,
         })
         return localize_report(render(session, **kwargs))
 

@@ -15,7 +15,7 @@ const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [] }
 const NOW = 1_761_150_000_000
-const LINE = '🔴 × ctx 24% · cost — · 7 failed · ! edit loop · 4.8M tok · 196 tools'
+const LINE = '🔴 ctx 24% · cost — · 7 failed · ! edit loop · 4.8M tok · 196 tools'
 
 /** A second snapshot, told from the fixture by its step count. */
 const SECOND = { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: 350 } }
@@ -66,7 +66,10 @@ test('the live summary uses current usage, recorded cost and a safe issue catego
   const clean = { ...snap, tools: { ...snap.tools, failed: 0 }, context: { ...snap.context, current_pct: 80 } }
   expect(liveStatus(clean).tone).toBe('normal')
   const high = { ...clean, context: { ...clean.context, current_pct: 81 } }
-  expect(statusLine(high, null)).toContain('🟠 ! ctx 81%')
+  expect(statusLine(high, null)).toContain('🟠 ctx 81%')
+  expect(statusLine(high, null)).not.toContain('🟠 !')
+  expect(statusLine(SNAPSHOT, USAGE)).not.toContain('🔴 ×')
+  expect(statusLine(high, null, 80, false)).toContain('! ctx 81%')
   expect(statusLine(high, null, 80, false)).not.toContain('🟠')
   expect(liveStatus({ ...clean, context: { ...clean.context, current_pct: 80.1 } }).tone).toBe('warning')
   for (const width of [0, 8, 16, 22, 42, 56, 80]) expect(liveStatus(snap, width).text.length).toBeLessThanOrEqual(width)

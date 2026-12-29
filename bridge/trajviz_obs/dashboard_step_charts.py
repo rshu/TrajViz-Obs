@@ -11,7 +11,9 @@ import gradio as gr
 
 from .native_quality import distinct_lane_labels, project_dashboard_session
 
-MAX_AGENT_PANELS = 12
+# More than 3 stacked agent subplots exceed the chart viewport height and crush y-axes;
+# the agent scope dropdown above the charts isolates any individual agent cleanly.
+MAX_AGENT_PANELS = 3
 _VIEWS = ("token_usage", "step_durations")
 _SEGMENT_VIEWS = {"tool_durations", "agent_swimlane"}
 _ALL_AGENTS = "all"
@@ -22,16 +24,18 @@ def step_chart(view, *, dark: bool = False, scope: str = _ALL_AGENTS):
     from agent_trajviz.figures import figure
 
     data = view.data
-    if not isinstance(data, dict) or len(data.get("agents", ())) <= MAX_AGENT_PANELS:
+    if not isinstance(data, dict):
         return figure(view, dark=dark)
-    rows = data["steps"]
     if scope.startswith(_AGENT):
         agent = scope.removeprefix(_AGENT)
-        rows = [row for row in rows if row["agent"] == agent]
+        rows = [row for row in data["steps"] if row["agent"] == agent]
+        return figure(replace(view, data={**data, "agents": [], "steps": rows}), dark=dark)
+    if len(data.get("agents", ())) <= MAX_AGENT_PANELS:
+        return figure(view, dark=dark)
     # TrajViz uses one subplot per agent when agent metadata is present. A
     # single panel keeps the same disjoint token totals, global step indices,
     # durations and click-to-Workflow data without building hundreds of axes.
-    return figure(replace(view, data={**data, "agents": [], "steps": rows}), dark=dark)
+    return figure(replace(view, data={**data, "agents": [], "steps": data["steps"]}), dark=dark)
 
 
 def overview_figure(session, view_id, *, dark: bool = False, **options):
@@ -51,7 +55,7 @@ def _scope_choices(steps):
     from agent_trajviz.insight.timeline_agents import bind_timeline_agents
 
     _, labels, identity = bind_timeline_agents(steps)
-    if len(labels) <= MAX_AGENT_PANELS:
+    if len(labels) <= min(1, MAX_AGENT_PANELS):
         return []
     first_steps = {}
     for row in steps:
@@ -74,6 +78,7 @@ def mount_step_chart_scope(app: gr.Blocks) -> gr.State:
     slots = inspect.getclosurevars(inspect.unwrap(original_load)).nonlocals["slots"]
     token = slots["token_chart"]
     duration = slots["duration_chart"]
+    token_step_html = slots["token_step_html"]
     state_steps = slots["state_steps"]
     state_run = slots["state_run"]
     state_dark = loader.inputs[1]
@@ -105,19 +110,23 @@ def mount_step_chart_scope(app: gr.Blocks) -> gr.State:
 
     @safe_callback("Chart agent filter")
     def chart_scope(run, steps, dark, revision, selected, request: gr.Request | None = None):
+        from .dashboard_tokens import reset_token_panel
+
         session_hash = getattr(request, "session_hash", None)
         if run is None or not is_latest_run(session_hash, run) or not isinstance(selected, str):
-            return gr.skip(), gr.skip()
+            return gr.skip(), gr.skip(), gr.skip()
         source, _, scope_value = selected.partition(":")
         if source != revision or scope_value not in {value for _, value in _scope_choices(steps)}:
-            return gr.skip(), gr.skip()
+            return gr.skip(), gr.skip(), gr.skip()
         shown = project_dashboard_session(session_from_run(run)).shown
         figures = tuple(step_chart(shown.view(view_id), dark=dark, scope=scope_value) for view_id in _VIEWS)
         _stamp_token_chart(figures[0], revision)
-        return figures if is_latest_run(session_hash, run) else (gr.skip(), gr.skip())
+        if not is_latest_run(session_hash, run):
+            return gr.skip(), gr.skip(), gr.skip()
+        return (*figures, reset_token_panel(steps, revision))
 
     with app:
         # A queued input can contain an option from before the latest load.
-        scope.input(chart_scope, [state_run, state_steps, state_dark, state_revision, scope], [token, duration],
+        scope.input(chart_scope, [state_run, state_steps, state_dark, state_revision, scope], [token, duration, token_step_html],
                     api_name="obs_step_chart_scope", api_visibility="private", trigger_mode="always_last", preprocess=False)
     return state_revision

@@ -195,9 +195,10 @@ def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | No
     return "\n".join(lines) + f"\n\nrows {offset + 1}–{offset + len(page)} of {len(rows)}"
 
 
-def render_series(values: list[float | None], *, width: int = 60) -> str:
-    """A text sparkline of at most *width* glyphs (each the maximum of its bucket), scaled from the lowest value
-    to the highest. ``—`` marks a bucket with no value."""
+def render_series(values: list[float | None], *, width: int = 60, capacity: float | None = None) -> str:
+    """A text sparkline of at most *width* glyphs (each the maximum of its bucket), anchored at zero for
+    non-negative series (and scaled to *capacity* when larger than the peak) so flat or high plateaus are
+    not exaggerated. ``—`` marks a bucket with no value."""
     from .snapshot import downsample  # snapshot imports this module
 
     clean = [v if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else None
@@ -206,6 +207,12 @@ def render_series(values: list[float | None], *, width: int = 60) -> str:
     present = [v for v in clean if v is not None]
     if not present:
         return NULL_GLYPH * len(clean)
-    low, span = min(present), max(present) - min(present)
+    min_val, max_val = min(present), max(present)
+    low = 0.0 if min_val >= 0 else min_val
+    high = max(max_val, capacity) if capacity is not None and math.isfinite(capacity) and capacity > 0 else max_val
+    span = high - low
     top = len(GLYPHS) - 1
-    return "".join(NULL_GLYPH if v is None else GLYPHS[round((v - low) / span * top) if span else 0] for v in clean)
+    return "".join(
+        NULL_GLYPH if v is None else GLYPHS[max(0, min(top, round((v - low) / span * top))) if span else 0]
+        for v in clean
+    )

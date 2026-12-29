@@ -70,6 +70,7 @@ describe('Desktop command coordination', () => {
     try {
       const prior = ui.start(h.origin, 'help')
       await prior.done
+      expect(h.rpc.run.mock.calls[0]?.[0]).toMatchObject({ args: 'help', surface: 'desktop' })
       const run = ui.start(h.origin, 'issues')
       const dismiss = ui.observeResult(run.id)
       dismiss()
@@ -745,7 +746,7 @@ describe('Desktop command coordination', () => {
       await job.done
       expect(hooks.confirm).toHaveBeenCalledTimes(1)
       expect(h.rpc.start).toHaveBeenCalledTimes(2)
-      expect(h.rpc.start.mock.calls[0]?.[0]).toEqual({ sessionID: h.origin.id, args: 'label --max-steps 5', runID: job.id, model, useSynced: true })
+      expect(h.rpc.start.mock.calls[0]?.[0]).toEqual({ sessionID: h.origin.id, args: 'label --max-steps 5', runID: job.id, surface: 'desktop', model, useSynced: true })
       expect(h.rpc.start.mock.calls[1]?.[0]).toEqual({ ...h.rpc.start.mock.calls[0]![0], confirmationID: 'plan-five' })
       expect(h.rpc.poll.mock.calls.map(([input]) => input.confirmationID)).toEqual([undefined, 'plan-five'])
       expect(h.rpc.run).toHaveBeenCalledTimes(0)

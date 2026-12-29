@@ -10,13 +10,26 @@ import functools
 import inspect
 import json
 import re
+from typing import get_type_hints
 
 from .compat import attribution_defaults, attribution_identity_message, attribution_message
 
 _STATUS = {"on_awe_apply": 3, "on_awe_restore": -2, "on_awe_reset": -2}
-_WORKER_NOTE = ("For reference-based OpenCode subagent diagnoses, use "
-                "`/obs attribution --reference-root DIR --agent opencode --instance ID` for session-accurate child evidence. "
-                "The bundled evaluation workers can group child evidence by agent role.")
+_WORKER_CMD = "/obs attribution --reference-root DIR --agent opencode --instance ID"
+
+
+def _worker_note_html() -> str:
+    from agent_trajviz.i18n import paired_text
+
+    prefix = paired_text(
+        "For reference-based OpenCode subagent diagnoses, use ",
+        "如需对 OpenCode 子智能体进行基于参考结果的归因诊断，请使用 ",
+    )
+    suffix = paired_text(
+        " for session-accurate child evidence. The bundled evaluation workers can group child evidence by agent role.",
+        " 获取精确到会话的子智能体证据。内置评估工作器可按智能体角色对子证据分组。",
+    )
+    return f"<p class='obs-worker-note-text'>{prefix}<code class='obs-cli-cmd'>{_WORKER_CMD}</code>{suffix}</p>"
 _GRAPH_LABEL = ("aria-label='Numbered AWE provenance graph'", "aria-label='Numbered attribution provenance graph'")
 _LOCALIZED_ENGINE = re.compile(r"\b(?:AWE|DECAF)\b", re.IGNORECASE)
 
@@ -135,13 +148,39 @@ def adapt_attribution_workspace(app) -> None:
 
     workspaces = [component for component in app.blocks.values()
                   if isinstance(component, gr.Tab) and component.label in {"AWE", "Attribution workspace"}]
+    notes = []
     for component in workspaces:
         component.label = "Attribution workspace"
-        if not any("obs-attribution-worker-note" in (child.elem_classes or []) for child in component.children):
+        existing = next((child for child in component.children
+                         if "obs-attribution-worker-note" in (child.elem_classes or [])), None)
+        if existing is None:
             with app:
-                note = gr.Markdown(_WORKER_NOTE, elem_classes=["obs-attribution-worker-note"])
+                note = gr.HTML(_worker_note_html(), elem_classes=["obs-attribution-worker-note"], visible=False)
             app.children.remove(note)
             component.children.insert(1, note)
+            notes.append(note)
+        else:
+            notes.append(existing)
+    if notes:
+        loader = next((entry for entry in app.fns.values() if getattr(entry.fn, "__name__", "") == "_do_load"), None)
+        if loader is not None and not getattr(loader.fn, "_obs_attribution_worker_note", False):
+            original_load = loader.fn
+            slots = inspect.getclosurevars(inspect.unwrap(original_load)).nonlocals.get("slots")
+            if isinstance(slots, dict) and "state_run" in slots:
+                @functools.wraps(original_load)
+                def load_with_worker_note(*args, **kwargs):
+                    outputs = original_load(*args, **kwargs)
+                    if isinstance(outputs, dict):
+                        run = outputs.get(slots["state_run"])
+                        is_opencode = bool(run is not None and getattr(run, "format", None) == "opencode")
+                        for note in notes:
+                            outputs[note] = gr.update(visible=is_opencode)
+                    return outputs
+
+                load_with_worker_note.__annotations__ = get_type_hints(inspect.unwrap(original_load))
+                load_with_worker_note._obs_attribution_worker_note = True
+                loader.fn = load_with_worker_note
+                loader.outputs = [*loader.outputs, *(n for n in notes if n not in loader.outputs)]
     for entry in app.fns.values():
         original = entry.fn
         if (getattr(original, "__module__", "") == "agent_trajviz.i18n.ui"

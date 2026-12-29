@@ -65,10 +65,10 @@ export function issueNavigation(input: {
     if (input.tab() === 6 && key === 't') { input.run('timeline'); return true }
     const row = current()
     if (!row || ![0, 2].includes(input.tab())) return false
-    if (key === 'j' || key === 'k') {
+    if (input.tab() === 2 && (key === 'j' || key === 'k')) {
       const count = rows().length
       choose((row.index + count + (key === 'j' ? 1 : -1)) % count)
-    } else if ((key === 'left' || key === 'right') && row.step !== undefined) {
+    } else if (input.tab() === 2 && (key === 'left' || key === 'right') && row.step !== undefined) {
       const count = row.steps.length
       choose(row.index, row.steps[(row.steps.indexOf(row.step) + count + (key === 'right' ? 1 : -1)) % count])
     } else if (key === 'e' && row.actions.evidence) input.run(row.actions.evidence)
@@ -132,9 +132,9 @@ export function TerminalIssues(props: TerminalActions & { overview: boolean; tot
       <Show when={row().step !== undefined}>
         <text fg={props.color('info')} onMouseDown={() => nav.handle('e')}>{`[e Step ${row().step}]`}</text>
       </Show>
-      <text fg={props.color('info')} onMouseDown={() => nav.handle('i')}>[i AI fixes]</text>
+      <text fg={props.color('info')} onMouseDown={() => nav.handle('i')}>[i Ask AI]</text>
       <Show when={row().actions.preview}>
-        <text fg={props.color('info')} onMouseDown={() => nav.handle('a')}>[a Preview fix]</text>
+        <text fg={props.color('info')} onMouseDown={() => nav.handle('a')}>{nav.manual ? '[a Review guide]' : '[a Preview fix]'}</text>
       </Show>
       <Show when={props.overview}>
         <text fg={props.color('info')} onMouseDown={() => nav.choose(row().index, row().step)}>[3 Details]</text>

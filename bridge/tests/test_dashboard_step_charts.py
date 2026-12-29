@@ -8,6 +8,10 @@ from agent_trajviz.views import View
 from trajviz_obs.dashboard_step_charts import MAX_AGENT_PANELS, step_chart
 
 
+def test_max_agent_panels_keeps_many_agent_charts_legible():
+    assert MAX_AGENT_PANELS == 3
+
+
 @pytest.mark.parametrize("view_id", ["token_usage", "step_durations"])
 def test_large_agent_charts_keep_global_step_positions_and_allow_single_agent(view_id):
     count = MAX_AGENT_PANELS + 1
@@ -47,6 +51,10 @@ def test_agent_choices_are_bound_to_the_loaded_chart(fixture_session, monkeypatc
     assert old_choice != new_choice
     assert old_choice.partition(":")[2] == new_choice.partition(":")[2]
     args = (after[run], after[steps], False, after[revision])
-    assert callback.fn(*args, old_choice) == ({"__type__": "update"},) * 2
-    filtered, _ = callback.fn(*args, new_choice)
+    assert callback.fn(*args, old_choice) == ({"__type__": "update"},) * 3
+    filtered, _, reset_html = callback.fn(*args, new_choice)
     assert filtered.layout.meta["obsChartRevision"] == after[revision]
+    assert f'data-obs-chart-revision="{after[revision]}"' in reset_html
+    assert "data-obs-chart-reset=" in reset_html
+    _, _, second_reset_html = callback.fn(*args, new_choice)
+    assert second_reset_html != reset_html

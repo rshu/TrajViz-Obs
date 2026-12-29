@@ -40,8 +40,8 @@ _JS = r"""(actions, insight) => {
     if (target.closest(':disabled, [aria-disabled="true"]')) return;
     const action = actions.find(name => target.closest(`.obs-track-${name}`));
     if (action) send(action);
-    // Issue cards use a visible HTML button that forwards to a hidden Gradio control.
-    else if (insight && target.closest('.overview-issue-analyze')) send('analyze');
+    // Issue cards use a visible confirmation button before forwarding to the hidden Gradio control.
+    else if (insight && target.closest('.obs-analyze-confirm-send')) send('analyze');
     else if (insight && target.closest(stepSelector)) send('inspect');
     else {
       const tab = target.closest(selector);

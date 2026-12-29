@@ -152,7 +152,9 @@ def test_manifest_aggregates_exclude_unknown_costs_and_show_coverage(controls):
     assert "No comparable metric observations are available" in intervention
     assert "Cost evidence: 1 of 2 comparisons complete" in intervention
     assert "Metric Deltas" not in intervention
-    assert "Before: task" in intervention and "After: task" in intervention
+    assert any(row[0] == "Before: task" for row in rows(intervention))
+    assert any(row[0] == "After: task" for row in rows(intervention))
+    assert 'data-tv-i18n-zh="调整前"' in intervention and 'data-tv-i18n-zh="调整后"' in intervention
     assert before == {path: path.read_bytes() for path in paths.values()}
 
 
@@ -166,7 +168,9 @@ def test_failed_after_manifest_clears_partial_results_and_recovers(controls):
     assert "failed" in result and "Cost evidence:" not in result
     assert not rows(result)
     recovered = run(str(paths["before_manifest"]), str(paths["after_manifest"]), 50, False)
-    assert "Cost evidence: 1 of 2" in recovered and "Before: task" in recovered and "After: task" in recovered
+    assert "Cost evidence: 1 of 2" in recovered
+    assert any(row[0] == "Before: task" for row in rows(recovered))
+    assert any(row[0] == "After: task" for row in rows(recovered))
 
 
 def test_changed_callback_contract_fails_instead_of_showing_native_zeros():

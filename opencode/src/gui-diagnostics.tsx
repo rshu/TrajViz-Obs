@@ -188,7 +188,7 @@ function Issues(props: OverviewProps & { overview?: boolean }) {
   </section>
 }
 
-function Agents(props: { snapshot: Snapshot }) {
+function Agents(props: Actions & { snapshot: Snapshot }) {
   return <section class="obs-section">
     <h3 class="obs-tone-info">Agents</h3>
     <For each={props.snapshot.agents} fallback={<p class="obs-line">No agent activity recorded.</p>}>{agent =>
@@ -198,12 +198,18 @@ function Agents(props: { snapshot: Snapshot }) {
           <Show when={agent.type}> <span class="obs-muted">({safeText(agent.type!)})</span></Show>
         </p>
         <Show when={typeof agent.spawned_by_step === 'number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step >= 0}>
-          <p class="obs-line obs-small obs-tone-info">Spawned at step #{agent.spawned_by_step}</p>
+          <Show when={props.actions} fallback={<p class="obs-line obs-small obs-tone-info">Spawned at step #{agent.spawned_by_step}</p>}>{run =>
+            <button type="button" class="obs-button obs-tone-info" onClick={() => run()('step ' + agent.spawned_by_step)}>
+              Spawned at step #{agent.spawned_by_step}
+            </button>
+          }</Show>
         </Show>
-        <p class="obs-line">{quantity(agent.steps, 'step')} · {quantity(agent.tokens, 'token')} · {quantity(agent.tool_calls, 'tool')} ·{' '}
-          <span class={`obs-emphasis obs-tone-${agentFailureTone(agent)}`}>
-            {failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)}
-          </span> · {duration(agent.duration_s)}
+        <p class="obs-line">{quantity(agent.steps, 'step')} · {quantity(agent.tokens, 'token')} · {quantity(agent.tool_calls, 'tool')}
+          <Show when={(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors) !== 0 || agent.unknown_outcomes}>
+            {' · '}<span class={`obs-emphasis obs-tone-${agentFailureTone(agent)}`}>
+              {failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)}
+            </span>
+          </Show> · {duration(agent.duration_s)}
         </p>
         <Show when={agent.description}><p class="obs-line obs-muted">{safeText(agent.description!)}</p></Show>
       </section>
@@ -230,7 +236,7 @@ export function DesktopDiagnostics(props: Actions & { snapshot?: Snapshot | Empt
         </div>
       </Show>
       <Show when={[0, 1, 4, 5].includes(props.tab)}><DesktopCharts snapshot={snapshot()} tab={props.tab} actions={props.actions} /></Show>
-      <Show when={props.tab === 4}><Agents snapshot={snapshot()} /></Show>
+      <Show when={props.tab === 4}><Agents snapshot={snapshot()} actions={props.actions} /></Show>
     </>}</Show>
     <For each={sections(props.snapshot, props.tab, 0, 'desktop', props.errorsOnly)}>{section =>
       <section class="obs-section">
@@ -244,6 +250,13 @@ export function DesktopDiagnostics(props: Actions & { snapshot?: Snapshot | Empt
           <div class="obs-row">
             <For each={section.citations}>{step =>
               <button class="obs-button obs-tone-info" type="button" disabled={!props.actions} onClick={() => props.actions?.('step ' + step)}>Step {step}</button>
+            }</For>
+          </div>
+        </Show>
+        <Show when={section.actions?.length}>
+          <div class="obs-row">
+            <For each={section.actions}>{action =>
+              <button class="obs-button obs-tone-info" type="button" disabled={!props.actions} onClick={() => props.actions?.(action.command)}>{action.label}</button>
             }</For>
           </div>
         </Show>

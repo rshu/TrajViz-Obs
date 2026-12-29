@@ -10,8 +10,8 @@ import { describeDevEcoUpdate, UPDATE_COMMAND } from './update-notice.js'
 
 export const HELP = `TrajViz Obs for DevEco Code
 Start here:
-  Use /obs, /obs-patterns or /obs-dashboard in the TUI without a model turn.
-  Stop a TUI dashboard with /obs-dashboard-stop. Cancel setup with /obs-cancel.
+  Use /obs, /obs-issues, /obs-patterns or /obs-dashboard without a model turn.
+  Run /obs-doctor or /obs-help anytime; /obs-dashboard-stop, /obs-cancel stop.
   Or ask DevEco Code to run obs with {"command":"dashboard"}.
 
 Agent tool commands
@@ -80,7 +80,12 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
     throw new Error('Usage: update --check. ' + UPDATE_COMMAND)
   }
   const allowed = sub === 'view' ? ['limit', 'offset', 'json', 'request-id'] : sub === 'patterns' ? ['limit', 'offset', 'json'] : sub === 'dashboard' ? ['port'] : []
-  if (Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Unsupported option. ${HELP}`)
+  const invalid = Object.keys(flags).filter(key => !allowed.includes(key))
+  if (invalid.length) {
+    const shown = invalid.map(key => `--${key}`).join(', ')
+    const hint = allowed.length ? ` Supported options for ${sub}: ${allowed.map(key => `--${key}`).join(', ')}.` : ''
+    throw new Error(`Unsupported option${invalid.length === 1 ? '' : 's'} for ${sub}: ${shown}.${hint} Run help for usage.`)
+  }
   if (sub === 'help') {
     if (positional.length) throw new Error('Use help for the supported DevEco obs commands.')
     return HELP

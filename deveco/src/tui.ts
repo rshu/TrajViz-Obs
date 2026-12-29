@@ -4,7 +4,7 @@ import { LocalCheckoutUpdater, type LocalUpdatePlan, type LocalUpdateResult } fr
 import manifest from '../package.json' with { type: 'json' }
 import { Backend } from './backend.js'
 import { optionsSchema } from './options.js'
-import { diagnose, terminalClient, type Diagnostic, type TuiSession } from './tui-session.js'
+import { diagnose, doctor, terminalClient, TUI_HELP, type Diagnostic, type TuiSession } from './tui-session.js'
 
 type Dialog = { title: string; message: string; onConfirm: () => void }
 type TuiCommand = { name: string; namespace: 'palette'; title: string; slashName: string; run: () => void }
@@ -70,7 +70,10 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   }
 
   function inspect(action: Diagnostic) {
-    const title = action === 'obs' ? 'TrajViz Obs · Session' : action === 'obs-patterns' ? 'TrajViz Obs · Patterns' : 'TrajViz Obs · Dashboard'
+    const title = action === 'obs' ? 'TrajViz Obs · Session'
+      : action === 'obs-issues' ? 'TrajViz Obs · Issues'
+      : action === 'obs-patterns' ? 'TrajViz Obs · Patterns'
+      : 'TrajViz Obs · Dashboard'
     perform(async () => {
       const id = current(), directory = api.state.path.directory
       if (!id || !directory) return show(title, 'Open a session and complete a response first.')
@@ -97,6 +100,26 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
         if (visible()) throw error
       } finally { inspection = undefined }
     }, title)
+  }
+
+  function checkDoctor() {
+    perform(async () => {
+      const directory = api.state.path.directory || process.cwd()
+      const host = backend ?? new Backend(terminalClient(api.client.session, directory), directory, settings)
+      if (!backend && api.state.path.directory) backend = host
+      const controller = new AbortController()
+      inspection = controller
+      const signal = AbortSignal.any([lifetime.signal, controller.signal])
+      try {
+        const message = await doctor(host, signal)
+        if (!signal.aborted) show('TrajViz Obs · Doctor', message)
+      } catch (error) {
+        if (!signal.aborted) throw error
+      } finally {
+        if (host !== backend) void host.close()
+        inspection = undefined
+      }
+    }, 'TrajViz Obs · Doctor')
   }
 
   function confirm(plan: LocalUpdatePlan) {
@@ -162,9 +185,12 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
 
   const unregister = api.keymap.registerLayer({ commands: [
     { name: 'trajviz.obs', namespace: 'palette', title: 'TrajViz Obs: Session overview', slashName: 'obs', run: () => inspect('obs') },
+    { name: 'trajviz.obs.issues', namespace: 'palette', title: 'TrajViz Obs: Session issues', slashName: 'obs-issues', run: () => inspect('obs-issues') },
     { name: 'trajviz.obs.patterns', namespace: 'palette', title: 'TrajViz Obs: Session patterns', slashName: 'obs-patterns', run: () => inspect('obs-patterns') },
     { name: 'trajviz.obs.dashboard', namespace: 'palette', title: 'TrajViz Obs: Open dashboard', slashName: 'obs-dashboard', run: () => inspect('obs-dashboard') },
     { name: 'trajviz.obs.dashboard-stop', namespace: 'palette', title: 'TrajViz Obs: Stop dashboard', slashName: 'obs-dashboard-stop', run: () => inspect('obs-dashboard-stop') },
+    { name: 'trajviz.obs.doctor', namespace: 'palette', title: 'TrajViz Obs: Runtime health', slashName: 'obs-doctor', run: () => checkDoctor() },
+    { name: 'trajviz.obs.help', namespace: 'palette', title: 'TrajViz Obs: Help', slashName: 'obs-help', run: () => show('TrajViz Obs · Help', TUI_HELP) },
     { name: 'trajviz.obs.cancel', namespace: 'palette', title: 'TrajViz Obs: Cancel inspection', slashName: 'obs-cancel', run: () => {
       api.ui.toast({ message: inspection ? 'Cancelling Obs inspection…' : 'No Obs inspection is running.' })
       inspection?.abort()

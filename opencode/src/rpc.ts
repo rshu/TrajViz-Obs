@@ -6,8 +6,16 @@ import { USAGE_FEATURES } from './usage-features.js'
 import type { LocalUpdateResult } from './shared/local-update.js'
 import type { UpdateNotice } from './shared/update-notice.js'
 
+export type ConfirmationSpec = {
+  id: string
+  title: string
+  message: string
+  kind?: 'model' | 'install' | 'cleanup'
+  confirmLabel?: string
+}
 export type CommandResult = {
   text: string
+  error?: boolean
   snapshot?: Snapshot | EmptySnapshot
   data?: unknown
   url?: string
@@ -16,9 +24,9 @@ export type CommandResult = {
   path?: string
   sessionID?: string
   tab?: string
-  confirmation?: { id: string; title: string; message: string }
+  confirmation?: ConfirmationSpec
 }
-export type RunInput = { sessionID: string; args: string; runID: string; useSynced?: boolean; paneSnapshot?: true; prefetchView?: true; confirmationID?: string; model?: { providerID: string; id: string; variant?: string } }
+export type RunInput = { sessionID: string; args: string; runID: string; surface?: 'desktop' | 'rune' | 'terminal'; useSynced?: boolean; paneSnapshot?: true; prefetchView?: true; confirmationID?: string; model?: { providerID: string; id: string; variant?: string } }
 export type JobPoll = { state: 'pending'; progress?: string } | { state: 'finished'; result: CommandResult } | { state: 'expired' }
 
 const interaction = z.strictObject({
@@ -32,12 +40,16 @@ export type UsageInteraction = z.infer<typeof interaction>
 const sessionID = z.string().min(1).max(256)
 const snapshot = z.custom<Snapshot | EmptySnapshot>(v => typeof v === 'object' && v !== null)
 const result = z.object({
-  text: z.string(), snapshot: snapshot.optional(), data: z.unknown().optional(),
+  text: z.string(), error: z.boolean().optional(), snapshot: snapshot.optional(), data: z.unknown().optional(),
   url: z.string().optional(), preloaded: z.boolean().optional(), labelsPreloaded: z.boolean().optional(),
   path: z.string().optional(), sessionID: sessionID.optional(), tab: z.string().optional(),
-  confirmation: z.object({ id: z.string(), title: z.string(), message: z.string() }).optional(),
+  confirmation: z.object({
+    id: z.string(), title: z.string(), message: z.string(),
+    kind: z.enum(['model', 'install', 'cleanup']).optional(),
+    confirmLabel: z.string().optional(),
+  }).optional(),
 })
-const runInput = z.object({ sessionID, args: z.string().max(32768), runID: z.string().min(1).max(256), useSynced: z.boolean().optional(), paneSnapshot: z.literal(true).optional(), prefetchView: z.literal(true).optional(), confirmationID: z.string().optional(), model: z.object({ providerID: z.string(), id: z.string(), variant: z.string().optional() }).optional() })
+const runInput = z.object({ sessionID, args: z.string().max(32768), runID: z.string().min(1).max(256), surface: z.enum(['desktop', 'rune', 'terminal']).optional(), useSynced: z.boolean().optional(), paneSnapshot: z.literal(true).optional(), prefetchView: z.literal(true).optional(), confirmationID: z.string().optional(), model: z.object({ providerID: z.string(), id: z.string(), variant: z.string().optional() }).optional() })
 const localSource = z.string().min(1).max(8192)
 const localResult = z.custom<LocalUpdateResult>(value => {
   if (!value || typeof value !== 'object') return false

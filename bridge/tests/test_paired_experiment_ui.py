@@ -5,7 +5,7 @@ import json
 import gradio as gr
 import pytest
 
-from trajviz_obs.paired_experiment_ui import mount_paired_experiments, render_evidence, render_pair
+from trajviz_obs.paired_experiment_ui import _STYLE, mount_paired_experiments, render_evidence, render_pair
 
 
 def _event(step, action, status, target=None):
@@ -45,7 +45,9 @@ def test_request_pair_evidence_keeps_prompt_and_each_response_inspectable():
     assert "data-ab-first-divergence" not in render_pair(pair)
     evidence = render_evidence(pair)
     assert "Prompt difference" in evidence and "Recorded responses" in evidence
-    assert "+Check &lt;edge&gt;" in evidence and "No newline at end of file" in evidence
+    assert '<span class="ab-add">+Check &lt;edge&gt;</span>' in evidence and "No newline at end of file" in evidence
+    assert '<span class="">--- A · Baseline\n</span>' in evidence and '<span class="">+++ B · Variant\n</span>' in evidence
+    assert "--ov-success" in _STYLE and "--ov-bad" in _STYLE
     assert "&lt;script&gt;x&lt;/script&gt;" in evidence and "<script>" not in evidence
     assert "Unavailable" in evidence and "private prompt\r\n" in evidence
     pair["variant"]["prompt"] = "x" * 200_000

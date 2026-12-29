@@ -12,7 +12,7 @@ let sequence = 0
 
 /** Cancel has focus on open. Tab advances to the adjacent action. */
 export function confirmKeys(action: string): string {
-  const verb = action === 'Apply fix' ? 'apply' : action === 'Update' ? 'update' : 'run'
+  const verb = action === 'Apply fix' ? 'apply' : action === 'Update' ? 'update' : action === 'Remove copy' ? 'remove' : 'run'
   return `y or Tab then Enter to ${verb} · Esc/n cancel`
 }
 

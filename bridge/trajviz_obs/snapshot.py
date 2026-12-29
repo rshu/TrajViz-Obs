@@ -256,6 +256,11 @@ def _context(run: Trajectory, pressure: dict, n: int) -> tuple[dict, dict]:
         main = next((a for a in agents if a.get("agent_id") == root_session), None)
     points = main["points"] if main else []
     window = window_info(run)
+    if isinstance(window.get("window_note"), str):
+        window["window_note"] = window["window_note"].replace(
+            "Enter the model's window to compute one.",
+            "Pass --window <tokens> to compute pressure.",
+        )
     current = points[-1]["occupancy"] if points else None
     from .pi import CAPTURE_KEY
 

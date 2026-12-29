@@ -1,12 +1,58 @@
 import ui from '@opencode/ui'
 import { tableBlocks, displayWidth } from '../shared/terminal-tables.js'
-import { safeText } from '../tui-model.js'
+import { safeText, sessionPickerItems } from '../tui-model.js'
 
-const plain = (text: string) => ui.text(text, { size: 13, mono: true, wrap: true, selectable: true, w: 'full' })
+const plain = (text: string, color?: ui.Color) =>
+  ui.text(text, { size: 13, mono: true, wrap: true, selectable: true, w: 'full', ...(color ? { color } : {}) })
+
+function hasDiff(text: string): boolean {
+  return /^(?:--- |\+\+\+ |@@ |\+[^+]|-[^-]|⚠)/m.test(text)
+}
+
+export function diffNodes(text: string): UiNode[] {
+  return text.split('\n').map(line => {
+    const color: ui.Color | undefined =
+      line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('@@ ') ? 'text-interactive'
+        : line.startsWith('+') ? 'status-success'
+          : line.startsWith('-') ? 'status-danger-strong'
+            : line.startsWith('⚠') ? 'status-warning'
+              : undefined
+    return plain(line || ' ', color)
+  })
+}
+
+export type ResultBodyOptions = {
+  error?: boolean
+  data?: unknown
+  args?: string
+  currentSessionID?: string
+  onSelectSession?(command: string): void
+}
 
 /** Native tables have single-line cells. Use wrapping rows for long commands and evidence. */
-export function resultBody(sub: string, text: string): UiNode[] {
-  if (sub === 'analyze' || sub === 'fixes') return [ui.markdown({ source: text, selectable: true })]
+export function resultBody(sub: string, text: string, opts: ResultBodyOptions = {}): UiNode[] {
+  if (opts.error) return [ui.text(text, { size: 13, color: 'status-danger-strong', wrap: true, selectable: true, w: 'full' })]
+  if (sub === 'sessions' && opts.onSelectSession) {
+    const picks = sessionPickerItems(opts.data, opts.args ?? '', opts.currentSessionID)
+    if (picks.length) {
+      const onSelect = opts.onSelectSession
+      return [
+        ui.text('Select a session to open in the live pane:', { size: 12, color: 'text-weak', w: 'full' }),
+        ...picks.map(item => ui.col({
+          w: 'full', gap: 2, pad: 9, radius: 7, fill: 'surface-1', hover: 'surface-hover', focusable: true,
+          help: item.current ? 'Return to live current session' : `Open ${item.title} in pane`,
+          onPress: () => onSelect(item.command),
+        }, [
+          ui.text((item.current ? '● ' : '') + item.title + (item.current ? ' · current' : ''), {
+            size: 13, weight: 'semibold', color: item.current ? 'text-interactive' : 'text-strong', wrap: true, w: 'full',
+          }),
+          ...(item.meta ? [ui.text(item.meta, { size: 12, color: 'text-weak', wrap: true, w: 'full' })] : []),
+        ])),
+      ]
+    }
+  }
+  if (sub === 'analyze' || sub === 'fixes' || sub === 'brief') return [ui.markdown({ source: text, selectable: true })]
+  if (sub === 'auto_fix' && hasDiff(text)) return diffNodes(text)
   if (!/^\s*\|\s*:?-{3,}/m.test(text)) return [plain(text)]
   return tableBlocks(text).flatMap(block => {
     if (block.kind !== 'table') return [plain(block.text)]
@@ -26,28 +72,31 @@ export function resultBody(sub: string, text: string): UiNode[] {
   })
 }
 
+export type ReviewOptions = { description?: string; badge?: string; danger?: boolean }
+
 // The built-in confirmation focuses the affirmative action. Require deliberate
 // selection for writes and paid calls, and revoke approval when the route changes.
 export function registerReview(ctx: WindowContext) {
   const dialog = ctx.GetService('Dialog')
-  let pending: { title: string; body: string; label: string; finish(approved: boolean): void } | undefined
+  let pending: { title: string; body: string; label: string; opts?: ReviewOptions; finish(approved: boolean): void } | undefined
   ctx.AddDialog({
     id: 'review', title: 'TrajViz Obs', size: 'tall',
     onDismiss: () => pending?.finish(false),
     render: () => {
       if (!pending) return null
-      const { title, body, label, finish } = pending
+      const { title, body, label, opts, finish } = pending
+      const content = hasDiff(body) ? diffNodes(body) : [plain(body)]
       return ui.col({ w: 'full', pad: 16, gap: 14 }, [
-        ui.text(title, { size: 16, weight: 'semibold', wrap: true }),
-        ui.col({ w: 'full', minH: 0, scrollY: true, shrink: true }, [plain(body)]),
+        ui.dialogHeader({ title, ...(opts?.description ? { description: opts.description } : {}), ...(opts?.badge ? { badge: opts.badge } : {}) }),
+        ui.col({ w: 'full', minH: 0, scrollY: true, shrink: true, gap: 2 }, content),
         ui.row({ gap: 8 }, [
           ui.button({ text: 'Cancel', autofocus: true, onPress: () => finish(false) }),
-          ui.button({ text: label, variant: 'primary', onPress: () => finish(true) }),
+          ui.button({ text: label, variant: opts?.danger ? 'danger' : 'primary', onPress: () => finish(true) }),
         ]),
       ])
     },
   })
-  return (signal: AbortSignal, title: string, body: string, label: string) => new Promise<boolean>(resolve => {
+  return (signal: AbortSignal, title: string, body: string, label: string, opts?: ReviewOptions) => new Promise<boolean>(resolve => {
     if (signal.aborted || pending || dialog.AnyOpen()) { resolve(false); return }
     const cancel = () => finish(false)
     function finish(approved: boolean) {
@@ -57,7 +106,7 @@ export function registerReview(ctx: WindowContext) {
       if (dialog.IsOpen('review')) dialog.Close()
       resolve(approved && !signal.aborted)
     }
-    pending = { title, body: safeText(body), label, finish }
+    pending = { title, body: safeText(body), label, opts, finish }
     signal.addEventListener('abort', cancel, { once: true })
     dialog.Open('review')
   })

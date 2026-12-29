@@ -53,11 +53,11 @@ def _contexts(rows: list[dict], language: str) -> tuple[dict, list[dict]]:
     for key, row in representatives.items():
         name = row.get("actor_name") or row.get("agent_id")
         if row.get("actor_kind") == "main":
-            base = _text("Main agent", "主代理", language)
+            base = _text("Main agent", "主智能体", language)
         elif isinstance(name, str) and name.strip():
             base = name.strip()[:40]
         else:
-            base = _text("Unidentified subagent", "未识别子代理", language)
+            base = _text("Unidentified subagent", "未标识的子智能体", language)
         used[base] += 1
         label = base if used[base] == 1 else f"{base} · {used[base]}"
         owners[key] = {"label": label, "color": _context_color(len(owners))}
@@ -143,7 +143,7 @@ def evolution_chart(data: dict, selected_id: str, language: str = "en"):
             trace.customdata = [[item[0], ("<br>".join(_event_label(event, language, core)
                                  for event in by_id[item[0]].get("prompt_events", [])
                                  if core._lane(event) == "Request sequence") or item[1])
-                                 + "<br>" + _text("Agent context: ", "代理上下文：", language)
+                                 + "<br>" + _text("Agent context: ", "智能体上下文：", language)
                                  + html.escape(owners[_context(by_id[item[0]])]["label"])
                                  + ("<br>" + _text("Native assistant step: ", "原生助手步骤：", language)
                                     + f"#{by_id[item[0]]['step_index']}"
@@ -162,18 +162,19 @@ def evolution_chart(data: dict, selected_id: str, language: str = "en"):
             # Retain chronological/source-order wording, then explain independent contexts.
             first = annotation.text.split("<br>")[0]
             note = _text("Colored request markers identify agent contexts; dotted separators mark switches.",
-                         "请求标记颜色区分代理上下文，虚线表示上下文切换。", language)
+                         "请求标记颜色区分智能体上下文，虚线表示上下文切换。", language)
             legend = " · ".join(f"<span style='color:{owner['color']}'>●</span> "
                                 + html.escape(owner["label"]) for owner in list(owners.values())[:6])
             if len(owners) > 6:
                 legend += _text(f" · +{len(owners) - 6} contexts (see Agent coverage)",
                                 f" · 另有{len(owners) - 6}个上下文（见智能体覆盖情况）", language)
             annotation.text = first + "<br>" + note + "<br>" + legend
-            top = figure.layout.margin.t or 85
+            top = max(figure.layout.margin.t or 85, 96)
+            figure.layout.margin.t = top
             inner = max(1, (figure.layout.height or 520) - top - (figure.layout.margin.b or 0))
-            annotation.y = 1 + (top - 32) / inner
+            annotation.y = 1 + (top - 34) / inner
             annotation.yanchor = "middle"
-            annotation.font.size = 9
+            annotation.font.size = 11
     measured = any(row.get("observed_prompt_tokens") is not None for row in rows)
     composed = any(isinstance(row.get("composition"), dict) for row in rows)
     panel_count = 1 + int(measured) + int(composed)

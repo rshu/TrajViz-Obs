@@ -460,4 +460,71 @@ describe('Pi diagnostics interactions', () => {
     expect(plain(pane.render(80))).toContain('Window source:')
     expect(state.tab).toBe(0)
   })
+
+  test('refreshing state, Ask AI label, and Updated timestamp stay visible even when scrolled', () => {
+    const { pane, state, calls } = harness({ tab: 2, refreshing: true }, 12)
+    const rendered = plain(pane.render(80))
+    expect(rendered).toContain('⏳ Refreshing session…')
+    expect(rendered).toContain('i Ask AI')
+    expect(rendered).not.toContain('i AI fixes')
+    expect(rendered).toMatch(/↑\/↓ 1–\d+\/\d+ · Updated \d\d:\d\d:\d\d/)
+    // Overlapping r presses are ignored while refreshing.
+    pane.handleInput('r')
+    expect(calls).toEqual([])
+    state.refreshing = false
+    pane.handleInput('r')
+    expect(calls).toEqual(['refresh'])
+    const overview = plain(harness({ tab: 0 }, 24).pane.render(80))
+    expect(overview).toContain('i Ask AI')
+    expect(overview).not.toContain('i AI fixes')
+  })
+
+  test('error icons, Other issues index, embedded views, step jump on Agents, and commandError work cleanly', () => {
+    const views: string[] = []
+    const steps: number[] = []
+    const inspected: string[] = []
+    const snap = snapshot()
+    snap.issues = [
+      { kind: 'error', category: 'tool_errors', title: 'Fatal Bash failure', steps: [4, 7], detail: 'exit 1', why: 'Failed command', evidence: 'bash exit 1' },
+      { kind: 'warning', category: 'redundant_reread', title: 'Repeated Read', steps: [9], detail: 're-read', why: 'Duplicate read', evidence: 'Read a.ts' },
+    ]
+    snap.agents = [
+      { id: 'main', label: 'Main', type: null, description: null, steps: 10, tokens: 1000, tool_calls: 5, errors: 0, duration_s: 12, cache_pct: 50, gen_tps: 20 },
+      { id: 'child', label: 'Worker', type: 'subagent', description: null, steps: 4, tokens: 500, tool_calls: 2, errors: 1, duration_s: 5, cache_pct: 40, gen_tps: 15, spawned_by_step: 6 },
+    ]
+    const h = harness({ tab: 2, snapshot: snap, commandError: 'View failed' }, 30)
+    h.actions.view = id => views.push(id)
+    h.actions.step = n => steps.push(n)
+    h.actions.inspect = (kind, _issue, step) => inspected.push(`${kind}:${step}`)
+    const issuesText = plain(h.pane.render(80))
+    expect(issuesText).toContain('× Command failed: View failed')
+    expect(issuesText).toContain('× ')
+    expect(issuesText).toContain('Other issues')
+    expect(issuesText).toContain('Repeated Read')
+    // Move citation to index 1 on Issues tab, switch to Overview, press e -> inspects step 4 (index 0).
+    h.pane.handleInput(']')
+    h.pane.handleInput('1')
+    h.pane.handleInput('e')
+    expect(inspected).toEqual(['evidence:4'])
+    // Patterns tab h triggers view hotspots; Agents tab s triggers agent_swimlane and g opens step jump.
+    h.pane.handleInput('4')
+    h.pane.handleInput('h')
+    expect(views).toEqual(['hotspots'])
+    h.pane.handleInput('5')
+    expect(plain(h.pane.render(80))).toContain('Spawned at step #6 · g Go to step')
+    h.pane.handleInput('s')
+    expect(views).toEqual(['hotspots', 'agent_swimlane'])
+    h.pane.handleInput('g')
+    h.pane.handleInput('6')
+    h.pane.handleInput('\r')
+    expect(steps).toEqual([6])
+    // Wave C: Agents omits 0 failed on clean agents, Overview distinguishes issue count from Tab 3, 40-col header retains x Close.
+    const agentsPlain = plain(h.pane.render(72))
+    expect(agentsPlain).not.toMatch(/\b0 failed\b/)
+    h.pane.handleInput('1')
+    const ov72 = plain(h.pane.render(72))
+    expect(ov72).toContain('2 issues · 3 All')
+    const ov40 = plain(h.pane.render(40))
+    expect(ov40).toContain('x Close')
+  })
 })

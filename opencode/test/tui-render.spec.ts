@@ -148,9 +148,11 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       if(!errors.includes('[e Show all]')||!errors.includes('No recorded errors')||errors.includes('#311'))throw new Error(errors)
       active('1')[0].run();await flush()
       if(active('a').length)throw new Error('No preview action for a manual finding')
-      active('j')[0].run();active('right')[0].run();await flush()
+      active('j')[0].run();await flush()
+      if(!view.captureCharFrame().includes('▸1 Overview'))throw new Error('j on Overview must scroll instead of jumping to Issues')
+      active('3')[0].run();active('j')[0].run();active('right')[0].run();await flush()
       const second=view.captureCharFrame()
-      if(!second.includes('#7 [auto-fix]')||!second.includes('[e Step 143]')||!second.includes('[a Preview fix]'))throw new Error(second)
+      if(!second.includes('#7 [auto-fix]')||!second.includes('[e Step 143]')||!second.includes('[a Preview fix]')||!second.includes('[i Ask AI]'))throw new Error(second)
       for(const key of ['n','escape','native']){
         active('i')[0].run()
         if(!renderDialog||calls.length||active('i').length)throw new Error('AI must wait for confirmation')
@@ -472,7 +474,7 @@ test('native wrapped pane navigation keeps every control above the session body'
     if (frame.tab === 0 && frame.width >= 60) {
       expect(frame.frame).toContain('Issue 1/3')
       expect(frame.frame).toContain('[e Step 140]')
-      expect(frame.frame).toContain('[i AI fixes]')
+      expect(frame.frame).toContain('[i Ask AI]')
       expect(frame.frame.indexOf('Issue 1/3')).toBeLessThan(frame.frame.indexOf('Health'))
     }
     if (frame.tab === 0 && frame.width === 70) {
@@ -489,7 +491,7 @@ test('native wrapped pane navigation keeps every control above the session body'
     expect(frame.frame).toContain('Esc prompt · Tab')
     if (frame.width >= 60) {
       expect(frame.frame).toContain('Tab/Shift+Tab')
-      expect(frame.frame).toContain([0, 2].includes(frame.tab) ? '↑↓ · j/k issues' : '↑↓ j/k scroll')
+      expect(frame.frame).toContain(frame.tab === 2 ? '↑↓ · j/k issues' : '↑↓ j/k scroll')
     }
     expect(frame.frame).not.toContain('Unable to draw')
     expect(frame.end).not.toContain('Unable to draw')

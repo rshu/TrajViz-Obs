@@ -352,6 +352,45 @@ def test_repeated_or_resumed_child_reference_keeps_first_confirmed_spawn(tmp_pat
     assert spawn_origins(run.steps, {}) == {}
 
 
+def test_session_manifest_spawn_origins_supports_camel_case_session_id_and_skips_forks():
+    raw = {
+        "session_manifest": [
+            {"depth": 0, "info": {"id": "ses_root", "parent_id": None}},
+            {"depth": 1, "info": {"id": "ses_sub", "parent_id": "ses_root"}},
+            {"depth": 1, "info": {"id": "ses_fork", "parent_id": "ses_root", "fork": True}},
+        ],
+    }
+    steps = [
+        {"index": 1, "role": "assistant", "session_id": "ses_root", "is_sub_agent": False,
+         "tool_calls": [
+             {"tool_name": "task", "session_id": "ses_root", "metadata": {"sessionId": "ses_sub"}},
+             {"tool_name": "task", "session_id": "ses_root", "metadata": {"sessionId": "ses_fork"}},
+         ]},
+        {"index": 2, "role": "assistant", "session_id": "ses_sub", "parent_session_id": "ses_root", "is_sub_agent": True, "tool_calls": []},
+        {"index": 3, "role": "assistant", "session_id": "ses_fork", "parent_session_id": "ses_root", "is_sub_agent": True, "tool_calls": []},
+    ]
+    assert spawn_origins(steps, raw) == {"ses_sub": 1}
+
+
+def test_session_manifest_spawn_origins_handles_child_before_parent_order():
+    raw = {
+        "session_manifest": [
+            {"depth": 2, "info": {"id": "ses_grandchild", "parent_id": "ses_child"}},
+            {"depth": 1, "info": {"id": "ses_child", "parent_id": "ses_root"}},
+            {"depth": 0, "info": {"id": "ses_root", "parent_id": None}},
+        ],
+    }
+    steps = [
+        {"index": 0, "role": "assistant", "session_id": "ses_root", "is_sub_agent": False,
+         "tool_calls": [{"tool_name": "task", "session_id": "ses_root", "metadata": {"sessionId": "ses_child"}}]},
+        {"index": 1, "role": "assistant", "session_id": "ses_child", "parent_session_id": "ses_root", "is_sub_agent": True,
+         "tool_calls": [{"tool_name": "task", "session_id": "ses_child", "metadata": {"sessionId": "ses_grandchild"}}]},
+        {"index": 2, "role": "assistant", "session_id": "ses_grandchild", "parent_session_id": "ses_child", "is_sub_agent": True,
+         "tool_calls": []},
+    ]
+    assert spawn_origins(steps, raw) == {"ses_child": 0, "ses_grandchild": 1}
+
+
 def _native_dashboard_callback(upload_obj, dark=False, selected_format="", session_id=None):
     return do_load(upload_obj, dark, selected_format, session_id=session_id)  # noqa: F821
 

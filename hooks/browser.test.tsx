@@ -64,6 +64,7 @@ type Host = {
   spawned: { argv: string[]; cwd?: string }[]
   dashboards: () => Dashboards | undefined
   asked: string[]
+  askedOptions: string[][]
   /** The transcript rows `$.ui.log` appended. */
   rows: string[]
   /** What happened, in order: `ask`, `row`, `pip`, `child`, `open`. */
@@ -121,10 +122,14 @@ function host(on: On, world: World = {}): Host {
   })
   // `$.ui.ask` is the engine's AskUserQuestion tool call; the question text is recorded, the answer is the world's.
   const asked: string[] = []
+  const askedOptions: string[][] = []
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     timeline.push('ask')
-    const questions = (e as { questions?: { question: string }[] }).questions ?? []
-    for (const q of questions) asked.push(q.question)
+    const questions = (e as { questions?: { question: string; options?: { label: string }[] }[] }).questions ?? []
+    for (const q of questions) {
+      asked.push(q.question)
+      askedOptions.push((q.options ?? []).map(o => o.label))
+    }
     const answer = world.answer ?? 'Install'
     if (answer === 'dismiss') return { deny: 'the dialog was dismissed' }
     return { result: { questions, answers: Object.fromEntries(questions.map(q => [q.question, answer])) } }
@@ -178,7 +183,7 @@ function host(on: On, world: World = {}): Host {
     if (c.gate) await c.gate
     return { value: { code: c.code, signal: null } }
   })
-  return { ran, spawned, dashboards: () => held.value, asked, rows, timeline, selection: () => session.value.selected }
+  return { ran, spawned, dashboards: () => held.value, asked, askedOptions, rows, timeline, selection: () => session.value.selected }
 }
 
 const DARWIN = { uname: { exitCode: 0, stdout: 'Darwin\n' }, open: { exitCode: 0, stdout: '' } }
@@ -600,12 +605,13 @@ test('a dashboard whose preload could not be wired names the bundle ZIP to drop 
 test('the app install is declined by Not now or a dismissed ask, and not asked of a headless session', async ($, on) => {
   forgetPlatform()
   const world: World = { extras: ['llm', 'charts', 'zstd'], commands: DARWIN, answer: 'Not now' }
-  const { spawned, asked, rows, timeline } = host(on, world)
+  const { spawned, asked, askedOptions, rows, timeline } = host(on, world)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'dashboard')).text).toBe(DECLINED)
   world.answer = 'dismiss'
   expect((await obs($, 'converge')).text).toBe(DECLINED)
   expect(asked).toEqual([ASK_APP, ASK_APP])
+  expect(askedOptions).toEqual([['Not now', 'Install'], ['Not now', 'Install']])
   // Nothing was announced: no install started.
   expect(rows).toEqual([])
   expect(spawned).toEqual([])

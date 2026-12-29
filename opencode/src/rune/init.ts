@@ -1,6 +1,6 @@
 import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
-import { registerReview, resultBody } from './dialogs.js'
+import { registerReview, resultBody, type ReviewOptions } from './dialogs.js'
 import { connectEvents } from './events.js'
 import { validateArguments } from '../command-args.js'
 import { followTarget } from '../gui-target.js'
@@ -8,19 +8,46 @@ import type { CommandResult, RunInput } from '../rpc.js'
 import { parseArgs, SUBCOMMANDS } from '../shared/args.js'
 import { canCheckForUpdates, formatUpdateNotice, type UpdateNotice } from '../shared/update-notice.js'
 import {
-  ASK_ISSUE, canReopen, commandDisplay, errorMessage, fixCopyAction, modelCopyAction, privateRetry,
-  resultNavigation, safeText, statusLine, TABS, type PageRequest,
+  ASK_ISSUE, canReopen, commandDisplay, errorMessage, fixCopyAction, modelCopyAction, PAGED_COMMANDS,
+  privateRetry, resultNavigation, safeText, statusLine, TABS, type PageRequest,
 } from '../tui-model.js'
-import { renderPane, type PaneDetails } from './pane.js'
+import { ViewPages } from '../tui-pages.js'
+import { renderPane, type ChartHover, type PaneDetails } from './pane.js'
 import { execute, keyFor, refreshLive, rpc, update, type Job, type Origin } from './transport.js'
 
 type Result = CommandResult & PageRequest
 type State = {
-  tab: number; errorsOnly: boolean; target?: Parameters<typeof followTarget>[2]; snapshot?: CommandResult['snapshot']
+  tab: number
+  errorsOnly: boolean
+  target?: Parameters<typeof followTarget>[2]
+  snapshot?: CommandResult['snapshot']
   details?: PaneDetails
-  initialized?: boolean; job?: Job; controller?: AbortController; progress?: string; error?: string
-  last?: Result; version?: string; childRevision?: number; timer?: ReturnType<typeof setTimeout>; draft?: string
+  hover?: ChartHover
+  initialized?: boolean
+  job?: Job
+  controller?: AbortController
+  progress?: string
+  jobStartedAt?: number
+  elapsedTimer?: ReturnType<typeof setInterval>
+  error?: string
+  lastFailedArgs?: string
+  last?: Result
+  unreadLast?: boolean
+  updatedAt?: number
+  updateNotice?: string
+  pages: ViewPages
+  version?: string
+  childRevision?: number
+  timer?: ReturnType<typeof setTimeout>
+  draft?: string
+  commandError?: string
+  history: string[]
+  historyIndex: number
+  historyDraft: string
 }
+
+const MUTATING_SUBS = new Set(['auto_fix', 'update', 'setup', 'enable_telemetry', 'disable_telemetry', 'telemetry_destination'])
+const COMMON_FLAGS = ['--session', '--limit', '--offset', '--dark', '--html', '--once', '--new', '--json']
 const snapshotVersion = (s: Session, v: State) => s.messagesVersion + '/' + (v.childRevision ?? 0)
 const button = (text: string, onPress: () => void, props: UiButtonProps = {}) =>
   ui.button({ text, size: 'small', onPress, ...props })
@@ -28,6 +55,56 @@ const row = (children: UiNode[]) => ui.row({ w: 'full', align: 'center', gap: 5,
 const note = (text: string, color: ui.Color = 'text-weak') =>
   ui.text(safeText(text), { w: 'full', color, size: 12, wrap: true, selectable: true })
 const commandText = (raw: string) => raw.trim().replace(/^\/obs(?:\s+|$)/i, '')
+
+function formatClock(timestamp: number): string {
+  const date = new Date(timestamp)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => i)
+  for (let j = 1; j <= b.length; j++) {
+    let prev = dp[0]!
+    dp[0] = j
+    for (let i = 1; i <= a.length; i++) {
+      const next = dp[i]!
+      dp[i] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[i]!, dp[i - 1]!)
+      prev = next
+    }
+  }
+  return dp[a.length]!
+}
+
+const ALL_COMMANDS = [...new Set([...SUBCOMMANDS, ...TABS.map(t => t.toLowerCase())])]
+
+function commandSuggestions(raw: string): string[] {
+  const cleaned = commandText(raw)
+  if (!cleaned) return []
+  const parts = cleaned.split(/\s+/)
+  if (parts.length === 1) {
+    const lower = parts[0]!.toLowerCase()
+    return ALL_COMMANDS.filter(c => c.toLowerCase().startsWith(lower) && c.toLowerCase() !== lower).slice(0, 5)
+  }
+  const tail = parts.at(-1)!
+  if (tail.startsWith('-')) {
+    const lower = tail.toLowerCase()
+    return COMMON_FLAGS.filter(f => f.startsWith(lower) && f !== lower).slice(0, 4)
+  }
+  return []
+}
+
+function typoSuggestions(raw: string): string[] {
+  const cleaned = commandText(raw)
+  const head = cleaned.split(/\s+/)[0]?.toLowerCase()
+  if (!head || head.startsWith('-')) return []
+  return ALL_COMMANDS
+    .map(cmd => ({ cmd, dist: editDistance(head, cmd.toLowerCase()) }))
+    .filter(({ dist }) => dist > 0 && dist <= 2)
+    .sort((a, b) => a.dist - b.dist || a.cmd.localeCompare(b.cmd))
+    .slice(0, 3)
+    .map(({ cmd }) => cmd)
+}
 
 export = plugin.defineWindow(ctx => {
   const sessions = ctx.GetService('Sessions'), server = ctx.GetService('Server')
@@ -46,15 +123,22 @@ export = plugin.defineWindow(ctx => {
   const status = store.Value('statusline', ctx.options.statusline !== false)
   watch.Changed.Connect(() => changed.Fire())
   status.Changed.Connect(() => changed.Fire())
-  let showing: Result | undefined, checking = false, expanded = false
+  let showing: Result | undefined, showingOrigin: Origin | undefined, showingLoading = false
+  let checking = false, expanded = false
+
   const state = (s: Origin): State => {
     const key = keyFor(s)
     let value = states.get(key)
     if (!value) {
-      value = { tab: 0, errorsOnly: false }
+      value = { tab: 0, errorsOnly: false, pages: new ViewPages('desktop'), history: [], historyIndex: -1, historyDraft: '' }
       states.set(key, value)
       if (states.size > 16) for (const [id, old] of states) {
-        if (id !== key && !old.job) { clearTimeout(old.timer); states.delete(id); break }
+        if (id !== key && !old.job) {
+          clearTimeout(old.timer)
+          if (old.elapsedTimer) clearInterval(old.elapsedTimer)
+          states.delete(id)
+          break
+        }
       }
     }
     return value
@@ -93,47 +177,106 @@ export = plugin.defineWindow(ctx => {
     checking = true
     task.spawn(async () => {
       try {
-        const data = await rpc<{ notice?: UpdateNotice }>(server, s, 'updateNotice', {})
-        if (data.notice && current(s)) toast.Info(formatUpdateNotice(data.notice))
+        const data = await rpc<{ notice?: UpdateNotice; package?: { target: string } }>(server, s, 'updateNotice', {})
+        const text = data.notice
+          ? formatUpdateNotice(data.notice)
+          : data.package?.target
+            ? `Package update available (${data.package.target}). Update in Settings → Extensions → Plugins.`
+            : undefined
+        if (text && current(s)) {
+          state(s).updateNotice = text
+          toast.Info(text)
+          changed.Fire()
+        }
       } catch { checking = false }
     })
   }
-  function show(result: Result) {
+  function show(result: Result, origin?: Origin) {
     showing = result
+    showingOrigin = origin ?? routed() ?? undefined
+    showingLoading = false
+    if (showingOrigin) {
+      const v = state(showingOrigin)
+      if (v.last === result) v.unreadLast = false
+    }
     if (!dialog.IsOpen('result')) dialog.Open('result')
     changed.Fire()
   }
   function copy(text: string) { system.CopyText(text); toast.Success('Copied') }
+
+  function navigatePage(dest: PageRequest) {
+    const s = routed()
+    if (!s || showingLoading) return
+    const v = state(s)
+    const cached = v.pages.read(dest.args)
+    if (cached) {
+      const visible: Result = { ...showing, ...cached, args: dest.args, back: dest.back }
+      if (canReopen(dest.args, visible.data, visible.error)) v.last = visible
+      showing = visible
+      changed.Fire()
+      return
+    }
+    showingLoading = true
+    changed.Fire()
+    if (!start(dest.args, false, dest.back, false, true)) {
+      showingLoading = false
+      changed.Fire()
+    }
+  }
+
   ctx.AddDialog({
     id: 'result', size: 'large', title: 'TrajViz Obs',
-    onDismiss: () => { showing = undefined },
+    onDismiss: () => { showing = undefined; showingOrigin = undefined; showingLoading = false },
     render: () => {
       const item = showing
       if (!item) return null
       const { sub } = parseArgs(item.args)
-      const page = resultNavigation(item.args, item.data, item.back)
-      const action = modelCopyAction(item) ?? fixCopyAction({ ...item, pending: false })
-      const controls = [button('Copy result', () => copy(item.text))]
+      const page = item.error ? undefined : resultNavigation(item.args, item.data, item.back)
+      const action = item.error ? undefined : modelCopyAction(item) ?? fixCopyAction({ ...item, pending: false })
+      const controls: UiNode[] = []
+      if (item.error) {
+        controls.push(
+          button('Retry', () => { const retryArgs = item.args; dialog.Close(); start(retryArgs) }, { variant: 'primary' }),
+          button('Run /obs doctor', () => { dialog.Close(); start('doctor') }),
+        )
+      }
+      controls.push(button('Copy result', () => copy(item.text)))
       if (action) controls.push(button('Copy ' + action.label.toLowerCase(), () => copy(action.value)))
       const url = item.url
       if (url && /^https?:\/\/[^\s]+$/i.test(url)) {
         controls.unshift(button('Open dashboard', () => system.OpenExternal(url), { variant: 'primary' }),
           button('Copy URL', () => copy(url)))
       }
-      const pageButton = (label: string, dest: PageRequest) => button(label, () => {
-        dialog.Close(); start(dest.args, false, dest.back)
-      })
+      const pageButton = (label: string, dest: PageRequest) =>
+        button(label, () => navigatePage(dest), { disabled: showingLoading })
       if (page?.previous) controls.push(pageButton('Previous', page.previous))
       if (page?.next) controls.push(pageButton('Next', page.next))
       controls.push(button('Close', () => dialog.Close()))
       const text = safeText(item.text).slice(0, 64000)
       return ui.col({ w: 'full', maxH: 620, pad: 16, gap: 12 }, [
-        ui.text('TrajViz Obs  /  ' + sub, { size: 16, weight: 'semibold' }),
-        ui.col({ key: 'result-' + sub, w: 'full', scrollY: true, shrink: true, gap: 8 }, [
-          ...resultBody(sub, text),
+        ui.dialogHeader({
+          title: 'TrajViz Obs',
+          badge: sub,
+          ...(item.error ? { description: 'Command failed' } : page ? { description: page.label } : {}),
+        }),
+        ui.col({ key: 'result-' + sub + '-' + item.args, w: 'full', scrollY: true, shrink: true, gap: 8 }, [
+          ...resultBody(sub, text, {
+            error: item.error,
+            data: item.data,
+            args: item.args,
+            currentSessionID: showingOrigin?.id,
+            onSelectSession: cmd => {
+              const active = routed()
+              if (!active || !showingOrigin || keyFor(active) !== keyFor(showingOrigin) || state(active).job) return
+              dialog.Close()
+              start(cmd)
+            },
+          }),
           ...(item.text.length > 64000 ? [note('Display clipped. Copy result for the complete text.')] : []),
         ]),
-        ...(page ? [note(page.label)] : []), row(controls),
+        ...(showingLoading ? [row([ui.loader({ size: 14 }), note('Loading page…', 'text-interactive')])] : []),
+        ...(page ? [note(page.label)] : []),
+        row(controls),
       ])
     },
   })
@@ -141,8 +284,9 @@ export = plugin.defineWindow(ctx => {
   function select(s: Session, tab: number) {
     const v = state(s)
     v.tab = (tab + TABS.length) % TABS.length
+    v.hover = undefined
     changed.Fire()
-    layout.Focus('obs-tab-' + v.tab)
+    layout.Focus('obs-tabs')
     gesture(s, 'pane.tab')
   }
   function refresh(s: Session) {
@@ -166,9 +310,14 @@ export = plugin.defineWindow(ctx => {
   })
   sessions.RoutedChanged.Connect(() => {
     const s = routed()
-    for (const v of states.values()) if (v.job && (!s || keyFor(v.job.origin) !== keyFor(s))) v.controller?.abort()
+    for (const v of states.values()) {
+      if (v.job && (!s || keyFor(v.job.origin) !== keyFor(s)) && (v.job.mutating || v.job.awaitingConfirm)) {
+        v.controller?.abort()
+      }
+    }
     if (dialog.IsOpen('result')) dialog.Close()
-    editor.SetText(s ? state(s).draft ?? '' : '')
+    const nextState = s ? state(s) : undefined
+    editor.SetText(nextState?.draft ?? '')
     if (s) scheduled(s)
     changed.Fire()
   })
@@ -176,24 +325,35 @@ export = plugin.defineWindow(ctx => {
     if (!connected) for (const v of states.values()) v.controller?.abort()
   })
   task.signal.addEventListener('abort', () => {
-    for (const v of states.values()) { clearTimeout(v.timer); v.controller?.abort() }
+    for (const v of states.values()) {
+      clearTimeout(v.timer)
+      if (v.elapsedTimer) clearInterval(v.elapsedTimer)
+      v.controller?.abort()
+    }
   })
 
-  function start(raw: string, refreshing = false, back?: PageRequest, ask = false) {
+  function start(raw: string, refreshing = false, back?: PageRequest, ask = false, inPlacePage = false) {
     const s = routed()
     if (!s) { toast.Info('Open a session first.'); return false }
     const args = raw || 'overview'
     const parsed = parseArgs(args), { sub, flags, positional } = parsed
     const invalid = validateArguments(args, parsed)
-    if (invalid) { toast.Error(invalid); return false }
+    if (invalid) {
+      const v = state(s)
+      v.commandError = invalid
+      toast.Error(invalid)
+      changed.Fire()
+      return false
+    }
     const v = state(s)
+    v.commandError = undefined
     if (sub === 'cancel') {
       if (v.controller) v.controller.abort()
       else toast.Info('No Obs command is running.')
       return true
     }
     if (sub === 'last') {
-      if (v.last) show(v.last)
+      if (v.last) { v.unreadLast = false; show(v.last, s) }
       else toast.Info('No previous result for this session.')
       return true
     }
@@ -202,7 +362,7 @@ export = plugin.defineWindow(ctx => {
       const pref = sub === 'watch' ? watch : status
       const enabled = positional.length ? positional[0] === 'on' : !pref.Get()
       pref.Set(enabled)
-      toast.Info((sub === 'watch' ? 'Watch' : 'Status line') + (enabled ? ' on' : ' off'))
+      toast.Info((sub === 'watch' ? 'Watch: ' : 'Status line: ') + (enabled ? 'On' : 'Off'))
       changed.Fire(); gesture(s, sub)
       if (watch.Get() && enabled) scheduled(s)
       return true
@@ -210,38 +370,49 @@ export = plugin.defineWindow(ctx => {
     if (v.job) { toast.Info('Obs is working. Cancel it before starting another command.'); return false }
     if (canCheckForUpdates(sub)) notice(s)
     const pane = sub === 'pane' || sub === 'overview'
+    const mutating = MUTATING_SUBS.has(sub) || ask
     const controller = new AbortController(), signal = controller.signal
     const job: Job = {
-      origin: s, runID: system.RandomId(), signal, forking: false,
+      origin: s, runID: system.RandomId(), signal, mutating, awaitingConfirm: false, forking: false,
       current: () => current(s) && v.job === job,
       progress: text => { if (v.job === job) { v.progress = text; changed.Fire() } },
-      confirm: (title, body, label) => review(signal, title, body, label),
+      confirm: (title: string, body: string, label: string, opts?: ReviewOptions) => review(signal, title, body, label, opts),
     }
     clearTimeout(v.timer)
-    v.initialized = true; v.job = job; v.controller = controller; v.error = undefined
-    if (!refreshing) layout.OpenPanel('main', { sessionId: s.id })
+    if (v.elapsedTimer) clearInterval(v.elapsedTimer)
+    v.initialized = true; v.job = job; v.controller = controller; v.error = undefined; v.lastFailedArgs = undefined
+    v.jobStartedAt = Date.now()
+    v.elapsedTimer = setInterval(() => { if (v.job === job && current(s)) changed.Fire() }, 1000)
+    if (!refreshing && !inPlacePage) layout.OpenPanel('main', { sessionId: s.id })
     job.progress(pane ? 'Analyzing session…' : 'Running /obs ' + sub + '…')
-    const input: RunInput = { sessionID: s.id, args, runID: job.runID }
+    const input: RunInput = { sessionID: s.id, args, runID: job.runID, surface: 'rune' }
+    if (PAGED_COMMANDS.includes(sub) && flags.json === undefined) input.prefetchView = true
     if (s.providerId && s.modelId) input.model = { providerID: s.providerId, id: s.modelId, ...(s.variant ? { variant: s.variant } : {}) }
     if (refreshing) input.paneSnapshot = true
     const version = snapshotVersion(s, v)
     task.spawn(async () => {
       try {
-        if (ask && !await job.confirm(ASK_ISSUE.title, ASK_ISSUE.message, 'Ask AI')) {
-          toast.Info('Cancelled. No model call was made.'); return
+        if (ask) {
+          job.awaitingConfirm = true
+          let approved = false
+          try { approved = await job.confirm(ASK_ISSUE.title, ASK_ISSUE.message, 'Ask AI') }
+          finally { job.awaitingConfirm = false }
+          if (!approved) { toast.Info('Cancelled. No model call was made.'); return }
         }
         signal.throwIfAborted()
-        if (!job.current()) return
+        if (job.mutating && !job.current()) return
         // Keep the first load (potentially a long setup) and saved selections
         // on the command path. Subsequent live refreshes need just one read.
         const result: CommandResult = refreshing && v.snapshot && !v.target ? await refreshLive(server, job)
           : sub === 'update' ? { text: await update(ctx, job, !!flags.check) } : await execute(server, job, input)
         signal.throwIfAborted()
-        if (!job.current()) return
+        if (v.job !== job) return
+        const isCurrent = current(s)
         if (result.snapshot) {
-          if (!refreshing) { v.tab = 0; v.errorsOnly = false; v.details = undefined }
+          if (!refreshing) { v.tab = 0; v.errorsOnly = false; v.details = undefined; v.hover = undefined }
           v.snapshot = result.snapshot
           v.version = version
+          v.updatedAt = Date.now()
           // File captures have opaque hashed IDs. Keep their original path,
           // even for a single relative filename. Pin native prefixes to the full ID.
           v.target = typeof flags.session === 'string' ? {
@@ -251,19 +422,48 @@ export = plugin.defineWindow(ctx => {
           } : undefined
           return
         }
-        if (pane) { v.error = result.text; return }
-        const visible = { ...result, ...commandDisplay(result, 'desktop'), args, back }
-        if (canReopen(args, result.data)) v.last = visible
-        if (result.url && ctx.options.openBrowser === true && /^https?:\/\/[^\s]+$/i.test(result.url)) system.OpenExternal(result.url)
+        if (pane || (result.error && !inPlacePage)) {
+          v.error = result.text
+          v.lastFailedArgs = args
+          if (isCurrent) {
+            if (!pane && !dialog.AnyOpen()) show({ ...result, args, back }, s)
+            else toast.Error('TrajViz Obs', v.error)
+          }
+          return
+        }
+        if (PAGED_COMMANDS.includes(sub) && flags.json === undefined) {
+          if (!inPlacePage) v.pages = new ViewPages('desktop')
+          v.pages.add(result)
+        }
+        const paged = PAGED_COMMANDS.includes(sub) && flags.json === undefined ? v.pages.read(args) : undefined
+        const visible: Result = { ...result, ...(paged ?? commandDisplay(result, 'desktop')), args, back }
+        if (canReopen(args, result.data, result.error)) v.last = visible
+        if (result.url && isCurrent && ctx.options.openBrowser === true && /^https?:\/\/[^\s]+$/i.test(result.url)) system.OpenExternal(result.url)
+        if (!isCurrent) {
+          if (v.last === visible) {
+            v.unreadLast = true
+            toast.Info('Obs result ready for another session.')
+          }
+          return
+        }
         if (result.text.startsWith('Cancelled')) toast.Info(result.text)
-        else if (privateRetry(args) || !dialog.AnyOpen()) show(visible)
-        else if (v.last === visible) toast.Info('Result ready. Choose Last result or run /obs last.')
+        else if (inPlacePage && dialog.IsOpen('result')) { showing = visible; showingLoading = false; changed.Fire() }
+        else if (privateRetry(args) || !dialog.AnyOpen()) show(visible, s)
+        else if (v.last === visible) { v.unreadLast = true; toast.Info('Result ready. Choose Last result or run /obs last.') }
       } catch (error) {
-        if (signal.aborted) { if (job.current()) toast.Info(sub === 'update' && !flags.check ? 'Stopped waiting. Run /obs update --check before retrying.' : 'Obs command cancelled.') }
-        else if (job.current()) { v.error = errorMessage(error); toast.Error('TrajViz Obs', v.error) }
+        if (signal.aborted) {
+          if (current(s)) toast.Info(sub === 'update' && !flags.check ? 'Stopped waiting. Run /obs update --check before retrying.' : 'Obs command cancelled.')
+        } else {
+          v.error = errorMessage(error)
+          v.lastFailedArgs = args
+          if (current(s)) toast.Error('TrajViz Obs', v.error)
+        }
       } finally {
         if (v.job === job) {
+          if (v.elapsedTimer) clearInterval(v.elapsedTimer)
+          v.elapsedTimer = undefined; v.jobStartedAt = undefined
           v.job = undefined; v.controller = undefined; v.progress = undefined
+          if (inPlacePage) showingLoading = false
           changed.Fire()
           if (current(s) && !signal.aborted && !v.error) scheduled(routed()!)
         }
@@ -276,6 +476,18 @@ export = plugin.defineWindow(ctx => {
     id: 'obs', title: 'TrajViz Obs', description: 'Inspect this session or run /obs help',
     section: 'session', slash: { name: 'obs', arguments: true }, requiresSession: true, run: raw => { start(commandText(raw ?? '')) },
   })
+  ctx.AddMenuItem?.({
+    menu: 'session.panel', id: 'obs', title: 'TrajViz Obs', icon: 'window-analytics',
+    description: 'Inspect session health, issues, and charts',
+    opened: sessionId => layout.PanelState('main') === 'visible' && routed()?.id === sessionId,
+    run: sessionId => {
+      const s = routed()
+      const targetId = sessionId ?? s?.id
+      if (!targetId) return
+      layout.OpenPanel('main', { sessionId: targetId })
+      layout.Focus('obs-panel')
+    },
+  })
   ctx.AddComposerPill({
     id: 'status', show: props => {
       const s = routed()
@@ -284,12 +496,56 @@ export = plugin.defineWindow(ctx => {
       if (!v?.snapshot || v.target) return
       const line = statusLine(v.snapshot, 52)
       return { label: line.text, title: 'TrajViz Obs', icon: 'window-analytics', tone: line.tone ?? 'accent' }
-    }, run: () => { start('') },
+    },
+    run: () => {
+      const s = routed()
+      if (!s) return
+      layout.OpenPanel('main', { sessionId: s.id })
+      layout.Focus('obs-panel')
+      const v = state(s)
+      if (!v.snapshot && !v.job && !v.error) refresh(s)
+    },
   })
-  editor.Changed.Connect(text => { const s = routed(); if (s) state(s).draft = text })
+  editor.Changed.Connect(text => {
+    const s = routed()
+    if (!s) return
+    const v = state(s)
+    v.draft = text
+    if (v.commandError) { v.commandError = undefined; changed.Fire() }
+  })
+  editor.KeyPressed?.Connect(keyName => {
+    const s = routed()
+    if (!s) return
+    const v = state(s)
+    if (keyName === 'Tab') {
+      const matches = commandSuggestions(editor.Text())
+      if (!matches.length) return
+      const currentText = commandText(editor.Text())
+      const parts = currentText.split(/\s+/)
+      parts[parts.length - 1] = matches[0]!
+      editor.SetText(parts.join(' ') + (parts.length === 1 ? ' ' : ''))
+      editor.Focus?.()
+    } else if (keyName === 'ArrowUp') {
+      if (!v.history.length) return
+      if (v.historyIndex === -1) v.historyDraft = editor.Text()
+      const next = Math.min(v.history.length - 1, v.historyIndex + 1)
+      v.historyIndex = next
+      editor.SetText(v.history[v.history.length - 1 - next]!)
+    } else if (keyName === 'ArrowDown') {
+      if (v.historyIndex < 0) return
+      const next = v.historyIndex - 1
+      v.historyIndex = next
+      editor.SetText(next < 0 ? v.historyDraft : v.history[v.history.length - 1 - next]!)
+    } else if (keyName === 'Escape') {
+      if (v.commandError) { v.commandError = undefined; changed.Fire() }
+      layout.Focus('obs-panel')
+    }
+  })
+
   ctx.AddPanel({
     id: 'main', title: 'TrajViz Obs', icon: 'window-analytics', width: 460,
     description: 'Session health and recent activity',
+    mobile: { title: 'Obs', order: 40, kind: 'tab', icon: 'window-analytics', cached: true },
     onFocus: props => {
       const s = routed()
       if (s && s.id === props.sessionId && !state(s).snapshot && !state(s).error && !state(s).job) refresh(s)
@@ -312,6 +568,7 @@ export = plugin.defineWindow(ctx => {
         const pick = (tab: number) => select(s, tab)
         const toggleErrors = () => { v.errorsOnly = !v.errorsOnly; changed.Fire() }
         const setDetails = (change: PaneDetails) => { v.details = { ...v.details, ...change }; changed.Fire() }
+        const setHover = (hover?: ChartHover) => { v.hover = hover; changed.Fire() }
         const run = (args: string) => {
           if (!current(s) || !args) return false
           if (v.target && parseArgs(args).sub === 'auto_fix') {
@@ -324,52 +581,162 @@ export = plugin.defineWindow(ctx => {
           expanded = !expanded; layout.ResizeSide(expanded ? 820 : 460); gesture(s, 'pane.expand'); changed.Fire()
         }
         const refreshNow = () => { if (!v.job) { refresh(s); gesture(s, 'pane.refresh') } }
-        const controls = [
+        const watchOn = watch.Get()
+        const controls: UiNode[] = [
           button('Dashboard', () => run('dashboard'), { variant: 'primary', disabled: busy, help: 'Open dashboard · D' }),
-          button('Refresh', refreshNow, { disabled: busy, help: 'Refresh · R' }),
-          button(watch.Get() ? 'Watch on' : 'Watch off', () => start('watch'), { pressed: watch.Get(), disabled: !!v.target, help: 'Toggle watch · W' }),
-          button(expanded ? 'Restore' : 'Expand', expand, { help: 'Resize panel · F' }),
+          ui.iconButton({ icon: 'refresh', label: 'Refresh', help: 'Refresh · R', size: 'small', disabled: busy, onPress: refreshNow }),
+          ui.iconButton({
+            icon: watchOn ? 'eye' : 'outline-eye-slash',
+            label: watchOn ? 'Watch: On' : 'Watch: Off',
+            help: (watchOn ? 'Watch: On' : 'Watch: Off') + ' · W',
+            size: 'small', pressed: watchOn, disabled: !!v.target, onPress: () => start('watch'),
+          }),
+          ui.iconButton({
+            icon: expanded ? 'collapse' : 'expand',
+            label: expanded ? 'Restore' : 'Expand',
+            help: (expanded ? 'Restore' : 'Expand') + ' panel · F',
+            size: 'small', onPress: expand,
+          }),
         ]
-        if (v.last) controls.push(button('Last result', () => start('last')))
-        const tabs = TABS.map((name, i) => button(name, () => pick(i), {
-          key: 'obs-tab-' + i, variant: v.tab === i ? 'contrast' : 'ghost', pressed: v.tab === i, help: (i + 1) + ' · ' + name,
-        }))
+        if (v.last) {
+          controls.push(ui.iconButton({
+            icon: 'clock', label: 'Last result',
+            help: (v.unreadLast ? 'New result ready · ' : '') + 'Last result · L',
+            size: 'small', ...(v.unreadLast ? { color: 'text-interactive' as const } : {}),
+            onPress: () => start('last'),
+          }))
+        }
+        controls.push(ui.iconButton({ icon: 'help', label: 'Help', help: 'Help & shortcuts · ?', size: 'small', disabled: busy, onPress: () => run('help') }))
+
+        const issueCount = v.snapshot && !v.snapshot.empty ? (v.snapshot.counts.issues ?? v.snapshot.issues.length) : 0
+        const tabs = ui.tabs({
+          key: 'obs-tabs', value: String(v.tab), variant: 'underline', size: 'small', w: 'full',
+          items: TABS.map((label, i) => ({
+            id: String(i), label, ...(i === 2 && issueCount > 0 ? { badge: String(issueCount) } : {}),
+          })),
+          onChange: e => { const idx = Number(e.value); if (Number.isInteger(idx)) pick(idx) },
+        })
+
         const submit = () => {
-          const args = commandText(editor.Text())
+          const rawInput = editor.Text()
+          const args = commandText(rawInput)
           const tab = TABS.findIndex(name => name.toLowerCase() === args.toLowerCase())
-          if (tab >= 0) pick(tab)
-          else if (!run(args)) return
+          if (tab >= 0) {
+            v.commandError = undefined
+            pick(tab)
+          } else if (!run(args)) {
+            return
+          } else if (args) {
+            const idx = v.history.lastIndexOf(args)
+            if (idx >= 0) v.history.splice(idx, 1)
+            v.history.push(args)
+            if (v.history.length > 30) v.history.shift()
+          }
+          v.historyIndex = -1
+          v.historyDraft = ''
           editor.SetText('')
         }
+
+        const headerBanners: UiNode[] = []
+        if (v.target) {
+          headerBanners.push(row([
+            note(`Saved: ${v.target.selector} · Watch paused`, 'status-warning'),
+            button('Back to live', () => start(''), { disabled: busy }),
+          ]))
+        }
+        if (v.progress) {
+          const secs = v.jobStartedAt ? Math.max(0, Math.floor((Date.now() - v.jobStartedAt) / 1000)) : 0
+          const timing = secs > 0 ? ` (${secs}s)` : ''
+          headerBanners.push(row([
+            ui.loader({ size: 14 }),
+            ui.text(safeText(v.progress + timing), { color: 'text-interactive', size: 12, wrap: true, grow: 1, minW: 0 }),
+            button('Cancel', () => start('cancel')),
+          ]))
+        }
+        if (v.error) {
+          const errorActions: UiNode[] = []
+          if (v.lastFailedArgs) errorActions.push(button('Retry', () => start(v.lastFailedArgs!), { variant: 'primary', disabled: busy }))
+          errorActions.push(button('Run /obs doctor', () => start('doctor'), { disabled: busy }))
+          errorActions.push(ui.iconButton({ icon: 'close', label: 'Dismiss error', size: 'small', onPress: () => { v.error = undefined; v.lastFailedArgs = undefined; changed.Fire() } }))
+          headerBanners.push(ui.col({ w: 'full', pad: 8, radius: 6, gap: 6, fill: 'status-danger-bg' }, [
+            note(v.error, 'status-danger-strong'),
+            row(errorActions),
+          ]))
+        }
+        if (v.updateNotice) {
+          headerBanners.push(row([
+            ui.text(safeText(v.updateNotice), { color: 'text-interactive', size: 12, wrap: true, grow: 1, minW: 0 }),
+            ui.iconButton({ icon: 'close', label: 'Dismiss update notice', size: 'small', onPress: () => { v.updateNotice = undefined; changed.Fire() } }),
+          ]))
+        }
+        if (v.updatedAt && !v.target) {
+          headerBanners.push(note(`Updated ${formatClock(v.updatedAt)} · ${watchOn ? 'Watch: On' : 'Watch: Off'}`))
+        }
+
         const contents: UiNode[] = []
-        if (v.target) contents.push(row([note('Saved session · Watch paused'), button('Back to live', () => start(''), { disabled: busy })]))
-        if (v.progress) contents.push(row([note(v.progress, 'text-interactive'), button('Cancel', () => start('cancel'))]))
-        if (v.error) contents.push(note(v.error, 'status-danger-strong'))
-        if (v.snapshot && !v.snapshot.empty) contents.push(...renderPane(v.snapshot, v.tab, {
-          width, live: !v.target, busy, errorsOnly: v.errorsOnly, toggleErrors, run,
-          details: v.details, setDetails,
-          openIssues() { v.details = { ...v.details, issue: undefined }; pick(2) },
-        }))
-        else if (!busy && !v.error) contents.push(note(v.snapshot?.empty ? 'Complete a response and refresh to inspect this session.' : 'Choose Refresh to inspect this session.'))
+        if (v.snapshot && !v.snapshot.empty) {
+          try {
+            contents.push(...renderPane(v.snapshot, v.tab, {
+              width, live: !v.target, busy, errorsOnly: v.errorsOnly, toggleErrors, run,
+              details: v.details, setDetails, hover: v.hover, setHover,
+              openIssues() { v.details = { ...v.details, issue: undefined }; pick(2) },
+            }))
+          } catch (renderErr) {
+            contents.push(ui.col({ w: 'full', pad: 10, radius: 8, gap: 6, fill: 'status-danger-bg' }, [
+              note('Panel view failed to render: ' + errorMessage(renderErr), 'status-danger-strong'),
+              row([button('Refresh', refreshNow, { disabled: busy }), button('Run /obs doctor', () => start('doctor'), { disabled: busy })]),
+            ]))
+          }
+        } else if (!busy && !v.error) {
+          contents.push(note(v.snapshot?.empty ? 'Complete a response and refresh to inspect this session.' : 'Choose Refresh to inspect this session.'))
+        }
+
         const shortcuts: Record<string, () => void> = {
           r: refreshNow, d: () => run('dashboard'), f: expand, x: () => layout.ClosePanel('main'),
+          l: () => start('last'), c: () => { if (v.job) start('cancel') }, '?': () => run('help'),
+          '/': () => editor.Focus?.(),
           Escape: () => ctx.GetService('Composer').Focus(), Tab: () => pick(v.tab + 1), 'shift+Tab': () => pick(v.tab - 1),
         }
         if (v.tab === 6) shortcuts.e = toggleErrors
         if (v.target) shortcuts['0'] = () => start('')
         else shortcuts.w = () => start('watch')
         TABS.forEach((_, i) => { shortcuts[String(i + 1)] = () => pick(i) })
-        const needle = commandText(editor.Text())
-        const suggestions = needle && !needle.includes(' ') ? SUBCOMMANDS.filter(c => c.startsWith(needle) && c !== needle).slice(0, 4) : []
+
+        const suggestions = commandSuggestions(editor.Text())
+        const typos = v.commandError ? typoSuggestions(editor.Text()) : []
+
         // Keep focus on a stable parent when the keyed scroll area changes.
         // Native frames leave command-field keystrokes to the editor.
-        return ui.frame({ key: 'obs-panel', direction: 'col', focusable: true, w: 'full', h: 'full', pad: 12, gap: 9,
+        return ui.frame({ key: 'obs-panel', direction: 'col', focusable: true, w: 'full', h: 'full', pad: 12, gap: 8,
           keys: Object.keys(shortcuts), onKey: e => { if (e.keyName) shortcuts[e.keyName]?.() } }, [
-          row(controls), row(tabs),
+          row(controls),
+          tabs,
+          ui.divider(),
+          ...headerBanners,
           ui.frame({ direction: 'col', key: 'obs-' + v.tab, w: 'full', grow: 1, minH: 0, scrollY: true, gap: 10 }, contents),
-          ...(suggestions.length ? [row(suggestions.map(c => button(c, () => { editor.SetText(c + ' '); editor.Focus() })))] : []),
+          ...(v.commandError ? [ui.col({ w: 'full', gap: 4 }, [
+            note(v.commandError, 'status-danger-strong'),
+            ...(typos.length ? [row([note('Did you mean:'), ...typos.map(cmd => button(cmd, () => {
+              const parts = commandText(editor.Text()).split(/\s+/)
+              parts[0] = cmd
+              editor.SetText(parts.join(' '))
+              v.commandError = undefined
+              editor.Focus?.()
+              changed.Fire()
+            }))])] : []),
+          ])] : []),
+          ...(suggestions.length ? [row(suggestions.map(c => button(c, () => {
+            const cleaned = commandText(editor.Text())
+            const parts = cleaned.split(/\s+/)
+            parts[parts.length - 1] = c
+            editor.SetText(parts.join(' ') + (parts.length === 1 ? ' ' : ''))
+            editor.Focus?.()
+          })))] : []),
           ui.row({ w: 'full', gap: 6 }, [
-            ui.field({ editor, grow: 1, minW: 0, label: 'Obs command', placeholder: 'Command or tab name', onSubmit: submit }),
+            ui.field({
+              editor, grow: 1, minW: 0, label: 'Obs command', placeholder: 'Command or tab name',
+              invalid: !!v.commandError, keys: ['Tab', 'ArrowUp', 'ArrowDown', 'Escape'], onSubmit: submit,
+            }),
             button('Run', submit, { disabled: busy }),
           ]),
         ])

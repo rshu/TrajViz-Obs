@@ -142,7 +142,7 @@ On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to in
 
 **4 · Patterns** and `/obs patterns` highlight repeated behavior and unusual jumps in time, tokens or cost. Each finding shows the evidence, the steps to inspect and what to check next. For raw step rankings, use `/obs view hotspots`.
 
-In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **b/n** for timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
+In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **o/n** for older and newer timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
 
 For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). For **DevEco Code**, see [native commands](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 
@@ -198,16 +198,16 @@ In **Claude Code, Pi or OpenCode 2**, try one instruction without changing your 
 
 ### Browser dashboard
 
-The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages. Your browser remembers the selection for that dashboard address.
+The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages and **☾ Dark / ☀ Light** to switch themes (or launch with `--dark`); your browser remembers both selections for that dashboard address. The compact header keeps the loaded session pill, **Export HTML**, **⚙ Settings**, theme, and language controls reachable from every tab.
 
-- **Overview → Summary** opens the top finding. Select a step to see the evidence or expand **Detailed fix suggestions** to see what to change and verify. On narrow screens, **Metric details** reveals the full breakdown.
-- **Chart guide** explains the charts. Click a token bar for its breakdown or a duration bar to jump to the step. Choose **True wall-clock** below the timeline to include idle time.
+- **Overview → Summary** opens the top finding. Select a step to see the evidence, expand **Detailed fix suggestions** to see what to change and verify, or choose **Analyze issue with AI** (confirmed inline before sending excerpts to the configured model). On narrow screens, **Metric details** reveals the full breakdown.
+- **Chart guide** explains the charts. Click a token bar or use the keyboard-accessible **Inspect step tokens** picker for its breakdown, click a duration bar to jump to the step, and use the agent filter above multi-agent charts to isolate any agent. Choose **True wall-clock** below the timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
-- **Patterns** ranks up to six findings. Click a step number to inspect it in Workflow, or expand the tables for the underlying observations.
-- **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
+- **Patterns** ranks up to six findings. Click a step number to inspect it in Workflow, or expand the collapsible tables (labeled with item counts) for the underlying observations.
+- **Workflow** offers **Cards** for scanning, **Expanded** for full step content, `j`/`k` step navigation, and one-click **Reset filters** (clearing both chips and search). In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
 - **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.
 
-The selected session and cached labels load automatically. Run `/obs dashboard stop` when done. In OpenCode, use the stop command shown when the dashboard starts to target a saved session.
+Standalone HTML exports (`--html` or **Export HTML**) include a sticky bilingual section bar, **EN | 中** switching, and full Light/Dark styling. The selected session and cached labels load automatically. Run `/obs dashboard stop` when done. In OpenCode, use the stop command shown when the dashboard starts to target a saved session.
 
 ## Demo
 
@@ -233,13 +233,21 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 ![Pi native pane in light mode with seven tabs, session metrics, health, issues, and trend charts](assets/demo-pi-overview-light.jpg)
 
-**Browser dashboard: Summary**
+**Browser dashboard: Summary (light mode)**
 
-![Summary in light mode with the Chart guide link, session health, and an Analyze issue with AI button](assets/demo-dashboard-light.png)
+![Summary in light mode with the persistent header, session pill, KPI strip, ranked finding, and Analyze issue with AI button](assets/demo-dashboard-light.png)
 
-**Browser dashboard: Deep Dive**
+**Browser dashboard: Deep Dive (light mode)**
 
-![Deep Dive in light mode with metric cards and step links in the latency hotspot table](assets/demo-dashboard-deep-dive-light.png)
+![Deep Dive in light mode with metric cards and clickable step links in the latency hotspot table](assets/demo-dashboard-deep-dive-light.png)
+
+**Browser dashboard: Workflow (dark mode)**
+
+![Workflow in dark mode with role and feature filter chips, step table of contents, cards, and step detail panel](assets/demo-dashboard-workflow-dark.png)
+
+**Browser dashboard: Prompt Evolution (dark mode)**
+
+![Prompt Evolution in dark mode showing observed prompt tokens, estimated visible-content composition, and workflow boundaries](assets/demo-dashboard-prompt-evolution-dark.png)
 
 ## Configure
 

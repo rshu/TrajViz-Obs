@@ -18,68 +18,114 @@ function signal() {
 function windowHost() {
   const ui = {
     text: (text: string, props: object) => ({ kind: 'text', text, ...props }),
-    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'frame', 'field', 'table', 'button', 'markdown', 'collapsible'].map(kind =>
-      [kind, (props: object, children?: unknown[]) => ({ kind, ...props, children })])),
+    ...Object.fromEntries([
+      'canvas', 'row', 'col', 'box', 'frame', 'field', 'table', 'button', 'iconButton',
+      'tabs', 'loader', 'divider', 'dialogHeader', 'markdown', 'collapsible',
+    ].map(kind => [kind, (props: object = {}, children?: unknown[]) => ({ kind, ...props, children })])),
   }
   const module = { exports: {} as Function }
   const jobs: Promise<void>[] = []
   const task = { defer: queueMicrotask, spawn: (fn: () => Promise<void>) => jobs.push(fn()), signal: new AbortController().signal }
-  runInNewContext(source, { AbortController, setTimeout, clearTimeout, task, module, require(id: string) {
+  runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, task, module, require(id: string) {
     if (id === '@opencode/plugin') return { defineWindow: (fn: Function) => fn }
     if (id === '@opencode/ui') return ui
     throw Error('Unexpected module in Desktop bundle: ' + id)
   } })
   let session = { id: 'ses_main', serverId: 'local', directory: '/project', messagesVersion: 5 }
   const results: CommandResult[] = [], requests: RunInput[] = [], methods: string[] = [], notices: string[] = []
-  const dialogs: Record<string, any> = {}, prefs = new Map<string, boolean>()
-  let open = '', text = '', focus = '', panel: any, command: any, pill: any
+  const dialogs: Record<string, any> = {}, prefs = new Map<string, boolean>(), menuItems: any[] = []
+  let open = '', text = '', focus = '', panel: any, command: any, pill: any, closeCount = 0, packageNotice: { target: string } | undefined
+  let deferredResolve: (() => void) | undefined
   const events = signal()
   const sessions = { Routed: () => session, Changed: signal(), RoutedChanged: signal(),
     Get: (id: string) => id === 'ses_child' ? { parentId: 'ses_main' } : undefined }
-  const editor = { Changed: signal(), Version: () => 0, Text: () => text,
-    SetText(value: string) { text = value; editor.Changed.Fire(value) } }
+  const editor = {
+    Changed: signal(), KeyPressed: signal(), Version: () => 0, Text: () => text,
+    Focus() { focus = 'editor' },
+    SetText(value: string) { text = value; editor.Changed.Fire(value) },
+  }
   const services = {
     Sessions: sessions, Dialog: {
       Open: (id: string) => { open = id }, IsOpen: (id: string) => open === id, AnyOpen: () => !!open,
-      Close() { const id = open; open = ''; dialogs[id]?.onDismiss?.() },
+      Close() { closeCount++; const id = open; open = ''; dialogs[id]?.onDismiss?.() },
     },
     Server: {
       Connected: signal(), OnEvent: (type: string) => type === 'rpc.trajviz-obs.' ? events : signal(),
       async RpcAsync(_: string, method: string, input: RunInput) {
         methods.push(method)
         if (method === 'start') requests.push(input)
+        if (method === 'poll' && deferredResolve) {
+          await new Promise<void>(resolve => { const prev = deferredResolve!; deferredResolve = () => { prev(); resolve() } })
+        }
         const output = method === 'poll' ? { state: 'finished', result: results.shift() }
-          : method === 'snapshot' ? results.shift()?.snapshot : {}
+          : method === 'snapshot' ? results.shift()?.snapshot
+            : method === 'updateNotice' ? { enabled: true, ...(packageNotice ? { package: packageNotice } : {}) }
+              : {}
         return { ok: true, json: { output } }
       },
     },
     Store: { Value: (key: string, fallback: boolean) => ({ Changed: signal(), Get: () => prefs.get(key) ?? fallback,
       Set: (value: boolean) => prefs.set(key, value) }) },
-    System: { RandomId: () => 'test' }, Layout: { Focus: (key: string) => { focus = key }, PanelState: () => 'visible', OpenPanel: () => panel.onFocus({ sessionId: session.id }) },
-    Toast: { Info: (s: string) => notices.push(s), Error: (...s: string[]) => notices.push(s.join(' ')) },
+    System: { RandomId: () => 'test', CopyText: () => {} },
+    Composer: { Focus: () => { focus = 'composer' } },
+    Layout: {
+      Focus: (key: string) => { focus = key }, PanelState: () => 'visible',
+      OpenPanel: () => panel.onFocus({ sessionId: session.id }), ClosePanel: () => {}, ResizeSide: () => {},
+    },
+    Toast: {
+      Info: (s: string) => notices.push(s), Success: (s: string) => notices.push(s),
+      Error: (...s: string[]) => notices.push(s.join(' ')),
+    },
   }
   module.exports({
     options: {}, GetService: (name: keyof typeof services) => services[name],
     CreateSignal: signal, CreateEditor: () => editor,
     AddDialog: (spec: any) => { dialogs[spec.id] = spec }, AddPanel: (spec: object) => { panel = spec },
+    AddMenuItem: (spec: object) => { menuItems.push(spec) },
     AddComposerPill: (spec: object) => { pill = spec }, AddCommand: (spec: object) => { command = spec },
   })
   function items() {
     const nodes: any[] = []
-    function visit(node: any) { nodes.push(node); node.children?.forEach(visit) }
+    function visit(node: any) { if (!node) return; nodes.push(node); node.children?.forEach(visit) }
     visit(open ? dialogs[open].render() : panel.render({ Memo: (_: string, __: string, render: Function) => render() },
       { sessionId: session.id, width: 460, height: 720 }))
     return nodes
   }
-  const find = (title: string) => items().find(n => n.text === title)
+  const find = (title: string) => items().find(n => n.text === title || n.label === title)
   return {
-    requests, results, methods, command, prefs, notices, editor, items, find, focus: () => focus,
+    requests, results, methods, command, prefs, notices, editor, items, find, panel: () => panel, menuItems,
+    focus: () => focus, closeCount: () => closeCount,
+    setPackageNotice(target: string) { packageNotice = { target } },
+    holdNextPoll() {
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      deferredResolve = () => {}
+      const orig = services.Server.RpcAsync
+      services.Server.RpcAsync = async (plugin: string, method: string, input: RunInput) => {
+        if (method === 'poll') {
+          services.Server.RpcAsync = orig
+          deferredResolve = undefined
+          await gate
+        }
+        return orig(plugin, method, input)
+      }
+      return release
+    },
     changed(sessionID: string, serverId = 'local') {
       events.Fire({ type: 'rpc.trajviz-obs.changed', serverId, directory: '/project', data: { sessionID } })
     },
-    press: (text: string) => find(text).onPress(),
+    press(title: string) {
+      const node = find(title)
+      if (node?.onPress) return node.onPress()
+      const tabs = items().find(n => n.kind === 'tabs')
+      const tabItem = tabs?.items?.find((it: any) => it.label === title)
+      if (tabItem) return tabs.onChange({ value: tabItem.id })
+      throw new Error('Control not found: ' + title)
+    },
     submit(value: string) { editor.SetText(value); items().find(n => n.kind === 'field').onSubmit() },
-    pill: () => pill.show({ sessionId: session.id }), dialog: () => open,
+    pill: () => pill.show({ sessionId: session.id }),
+    clickPill: () => pill.run(),
+    dialog: () => open,
     turn() {
       session = { ...session, messagesVersion: session.messagesVersion + 1 }
       sessions.Changed.Fire({ id: session.id, directory: session.directory, version: session.messagesVersion })
@@ -92,22 +138,27 @@ function windowHost() {
 test('native /obs opens once, remembers controls and isolates a draft, status and results by route', async () => {
   const h = windowHost()
   expect(h.command.slash).toEqual({ name: 'obs', arguments: true })
+  expect(h.panel().mobile).toMatchObject({ title: 'Obs', kind: 'tab', icon: 'window-analytics' })
+  expect(h.menuItems.find(m => m.menu === 'session.panel' && m.id === 'obs')).toBeDefined()
   h.results.push({ text: 'Ready', snapshot: SNAPSHOT }, { text: 'Local diagnosis' })
   h.command.run()
   await h.settle()
   expect(h.requests.map(r => r.args)).toEqual(['overview'])
+  expect(h.requests[0]?.surface).toBe('rune')
   expect(h.pill().label).toBeTruthy()
-  h.press('Watch on')
+  h.press('Watch: On')
   h.command.run('statusline off')
   expect(h.prefs.get('watch')).toBe(false)
   expect(h.prefs.get('statusline')).toBe(false)
   expect(h.pill()).toBeUndefined()
   h.submit('doctor')
   await h.settle()
+  expect(h.items().find(n => n.kind === 'dialogHeader')).toMatchObject({ title: 'TrajViz Obs', badge: 'doctor' })
   expect(h.find('Local diagnosis')).toBeDefined()
   h.press('Close')
   h.submit('misspelled')
   expect(h.editor.Text()).toBe('misspelled')
+  expect(h.items().find(n => n.kind === 'field').invalid).toBe(true)
   h.route('ses_other')
   expect(h.editor.Text()).toBe('')
   expect(h.find('Last result')).toBeUndefined()
@@ -186,6 +237,7 @@ test.each(['Cancel', 'route', 'Run'])('approval defaults to Cancel and is scoped
   h.command.run('label --max-steps 5')
   await tick()
   expect(h.dialog()).toBe('review')
+  expect(h.items().find(n => n.kind === 'dialogHeader')).toMatchObject({ title: 'Confirm' })
   expect(h.find('Cancel').autofocus).toBe(true)
   const accept = h.find('Run').onPress
   if (action === 'route') h.route('ses_other')
@@ -200,19 +252,88 @@ test.each(['Cancel', 'route', 'Run'])('approval defaults to Cancel and is scoped
   }
 })
 
-test('result paging keeps the selector and renders table data without Markdown delimiters', async () => {
+test('result paging keeps the selector, stays in place without closing dialog, and renders tables', async () => {
   const h = windowHost()
-  const data = { rows_total: 2 }
-  h.results.push({ text: 'Findings\n| Step | Title |\n|---|---|\n| 5 | Retry |', data },
-    { text: '|Step|Title|\n|---|---|\n| 8 | ' + 'Evidence '.repeat(20) + ' |', data })
+  const table = '| Step | Title |\n|---|---|\n| 5 | Retry |\n| 8 | ' + 'Evidence '.repeat(20) + ' |'
+  const data = { rows_total: 2, inline: { table }, page: { unit: 'rows', offset: 0, count: 2, total: 2 } }
+  h.results.push({ text: 'Findings\n' + table, data })
   h.command.run('issues --limit 1 --session ses_saved')
   await h.settle()
+  expect(h.requests[0]?.prefetchView).toBe(true)
   expect(h.items().find(n => n.kind === 'table').rows[0]['0']).toBe('5')
+  const closesBefore = h.closeCount()
   h.press('Next')
   await h.settle()
-  expect(h.requests[1]?.args).toBe('issues --limit 1 --session ses_saved --offset 1')
+  // Served from local ViewPages('desktop') cache without closing dialog or firing another RPC!
+  expect(h.closeCount()).toBe(closesBefore)
+  expect(h.requests).toHaveLength(1)
   expect(h.find('Step · 8')).toBeDefined()
   expect(h.find('Previous')).toBeDefined()
+})
+
+test('ComposerPill opens and focuses panel without resetting active tab or disclosures', async () => {
+  const h = windowHost()
+  h.results.push({ text: '', snapshot: SNAPSHOT })
+  h.command.run()
+  await h.settle()
+  h.press('Issues')
+  expect(h.items().find(n => n.kind === 'tabs').value).toBe('2')
+  h.clickPill()
+  await h.settle()
+  expect(h.requests).toHaveLength(1)
+  expect(h.focus()).toBe('obs-panel')
+  expect(h.items().find(n => n.kind === 'tabs').value).toBe('2')
+})
+
+test('background read-only job survives route change and marks Last result unread', async () => {
+  const h = windowHost()
+  h.results.push({ text: 'Session brief markdown' })
+  const release = h.holdNextPoll()
+  h.command.run('brief')
+  await tick()
+  h.route('ses_other')
+  release()
+  await h.settle()
+  expect(h.dialog()).toBe('')
+  expect(h.notices.some(n => n.includes('another session'))).toBe(true)
+  h.route('ses_main')
+  expect(h.find('Last result')).toMatchObject({ color: 'text-interactive' })
+  h.press('Last result')
+  expect(h.items().find(n => n.kind === 'markdown')?.source).toBe('Session brief markdown')
+})
+
+test('structured error results stay out of Last result and expose Retry and Run /obs doctor', async () => {
+  const h = windowHost()
+  h.results.push({ text: 'obs: bridge timed out', error: true })
+  h.command.run('doctor')
+  await h.settle()
+  expect(h.dialog()).toBe('result')
+  expect(h.items().find(n => n.kind === 'dialogHeader')).toMatchObject({ description: 'Command failed' })
+  expect(h.find('Retry')).toBeDefined()
+  expect(h.find('Run /obs doctor')).toBeDefined()
+  h.press('Close')
+  expect(h.find('Last result')).toBeUndefined()
+  expect(h.find('Retry')).toBeDefined()
+})
+
+test('command field supports Tab completion, history cycling, and clickable typo chips', async () => {
+  const h = windowHost()
+  h.results.push({ text: '', snapshot: SNAPSHOT }, { text: 'OK' })
+  h.command.run()
+  await h.settle()
+  h.editor.SetText('doc')
+  h.editor.KeyPressed.Fire('Tab')
+  expect(h.editor.Text()).toBe('doctor ')
+  h.submit('doctor')
+  await h.settle()
+  h.press('Close')
+  h.editor.KeyPressed.Fire('ArrowUp')
+  expect(h.editor.Text()).toBe('doctor')
+  h.submit('doctro')
+  expect(h.items().find(n => n.kind === 'field').invalid).toBe(true)
+  expect(h.find('Did you mean:')).toBeDefined()
+  h.press('doctor')
+  expect(h.editor.Text()).toBe('doctor')
 })
 
 test('a restored visible panel seeds one snapshot even without an initial focus event', async () => {
@@ -239,7 +360,7 @@ test('Watch coalesces summary events without retaining jobs and stops when disab
   expect(h.requests.map(r => r.paneSnapshot)).toEqual([undefined])
   expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(1)
   expect(h.pill().label).toContain('93%')
-  h.press('Watch on')
+  h.press('Watch: On')
   h.turn()
   await new Promise(resolve => setTimeout(resolve, 550))
   await h.settle()
@@ -274,7 +395,7 @@ test('cross-tab keyboard actions keep a stable focus target outside the command 
   await h.settle()
   const key = (keyName: string) => h.items().find(n => n.key === 'obs-panel').onKey({ keyName })
   key('7')
-  expect(h.focus()).toBe(h.find('Timeline').key)
+  expect(h.focus()).toBe('obs-tabs')
   expect(h.find('Errors only')).toBeDefined()
   key('e')
   expect(h.find('Show all')).toBeDefined()

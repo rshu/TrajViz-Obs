@@ -11,6 +11,7 @@ applying the size limit. A page is at most ``MAX_LIMIT`` rows, and the inline pa
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import math
@@ -83,8 +84,10 @@ def catalog() -> list[dict]:
 def _options_help(view_id: str) -> dict[str, str]:
     load_plugins()
     if view_id not in tv.VIEW_CATALOG:
-        raise BridgeError("unknown_view", f"No view {view_id!r}; `view` with no id lists them.",
-                          views=list(tv.VIEW_CATALOG))
+        match = difflib.get_close_matches(view_id, list(tv.VIEW_CATALOG), n=1, cutoff=0.6)
+        hint = f" Did you mean {match[0]!r}?" if match else ""
+        raise BridgeError("unknown_view", f"No view {view_id!r}.{hint} Run /obs view to list all views.",
+                          views=list(tv.VIEW_CATALOG), **({"suggestion": match[0]} if match else {}))
     return dict(tv.VIEW_CATALOG[view_id]["options"])
 
 
@@ -165,7 +168,7 @@ def _groups(rows: list[dict], group: str | None) -> dict[str, list[dict]]:
 
 
 def _sparklines(rows: list[dict], group: str | None, fields: tuple[str, ...], *, limit: int, offset: int,
-                labels: dict[str, str]) -> str:
+                labels: dict[str, str], capacity: float | None = None) -> str:
     """One sparkline per field (per group), lines ``offset`` to ``offset + limit``, then a points footer."""
     lines = []
     for name, members in _groups(rows, group).items():
@@ -174,7 +177,7 @@ def _sparklines(rows: list[dict], group: str | None, fields: tuple[str, ...], *,
             present = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
             label = " ".join(part for part in (labels.get(name, name), "" if group and len(fields) == 1 else field)
                              if part)
-            lines.append((label, render_series(values), _num(max(present, default=None))))
+            lines.append((label, render_series(values, capacity=capacity), _num(max(present, default=None))))
     page = lines[offset:offset + limit]
     width = max((len(label) for label, _, _ in page), default=0)
     steps = [row["step"] for row in rows if isinstance(row.get("step"), int)]
@@ -304,10 +307,15 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
             if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
                 group = "agent"
                 labels = {agent["id"]: agent["label"] for agent in view.data["agents"]}
+            capacity: float | None = None
+            if view_id == "context_pressure" and isinstance(view.data, dict):
+                raw_limit = (view.data.get("stats") or {}).get("window_limit")
+                if isinstance(raw_limit, int | float) and not isinstance(raw_limit, bool) and raw_limit > 0:
+                    capacity = float(raw_limit)
             unit, total = "line", len(_groups(rows, group)) * len(fields)
 
             def render(n: int) -> str:
-                return _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels)
+                return _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels, capacity=capacity)
         elif view.kind == "chart" and view_id in _BARS:
             def render(n: int) -> str:
                 return _bars(rows, *_BARS[view_id], limit=n, offset=offset)
@@ -470,7 +478,12 @@ def _step(args: argparse.Namespace) -> dict:
     except EmptySession as exc:
         return {"empty": True, "reason": exc.reason}
     if not 0 <= args.step < len(run.steps):
-        raise BridgeError("bad_step", f"No step {args.step}. This session has {len(run.steps)} steps, starting at 0.")
+        if run.steps:
+            noun = "step" if len(run.steps) == 1 else "steps"
+            valid = f"Valid range: 0–{len(run.steps) - 1} ({len(run.steps)} {noun})."
+        else:
+            valid = "This session has no steps."
+        raise BridgeError("bad_step", f"No step {args.step}. {valid}")
     row = run.steps[args.step]
     role = row.get("role") or "unknown"
     lines = [f"Step {args.step} · {role} · {row.get('agent') or 'main'}"]

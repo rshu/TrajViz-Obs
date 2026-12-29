@@ -373,7 +373,7 @@ test('docked pane keys wrap around without taking confirmation focus or overridi
   expect(adjacentTab(1, 'previous')).toBe(7)
   expect(adjacentTab(7, 'next')).toBe(1)
   expect(paneShortcut({ ...pane, key: 'escape' }, 'review')).toBe('cancel')
-  expect(paneShortcut({ ...pane, key: 'escape' }, 'detail')).toBeUndefined()
+  expect(paneShortcut({ ...pane, key: 'escape' }, 'detail')).toBe('back')
   expect(paneShortcut({ ...pane, key: 'tab' }, 'review')).toBeUndefined()
   expect(paneShortcut({ ...pane, key: 'j' }, 'issues')).toBeUndefined()
   expect(paneShortcut({ ...pane, key: 'j' }, 'detail')).toBe('pane:scrollDown')
@@ -537,9 +537,9 @@ test('Timeline prioritizes recent steps, highlights failures and limits previews
     expect(await ui.find({ type: 'Text', text: /^× #0 / })).toBeUndefined()
     expect((await ui.find({ type: 'Text', text: /^× #29 assistant .*3 tools \(1 failed\) · 1\.2s · 6\.1k tok/ }))?.props).toMatchObject({ color: 'error', wrap: 'truncate-end' })
     expect((await ui.find({ type: 'Text', text: /^  Failed command with a very long preview/ }))?.props['wrap']).toBe('truncate-end')
-    expect((await ui.find({ key: 'earlier' }))?.props.hotkey).toBe('n')
+    expect((await ui.find({ key: 'earlier' }))?.props.hotkey).toBe('o')
     await ui.press({ key: 'earlier' })
-    expect((await ui.find({ key: 'newer' }))?.props.hotkey).toBe('b')
+    expect((await ui.find({ key: 'newer' }))?.props.hotkey).toBe('n')
     expect(await ui.find({ type: 'Text', text: /^× #0 / })).toBeDefined()
     await ui.press({ key: 'newer' })
     expect(await ui.find({ type: 'Text', text: /^× #0 / })).toBeUndefined()
@@ -1248,4 +1248,100 @@ test('an open the surface cannot place is said in the row', async ($, on) => {
   host(on, [SNAPSHOT], { isPlaced: false, reason: 'no-surface: none attached' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect(await obs($, 'pane')).toBe('obs pane is open but not drawn: no-surface: none attached')
+})
+
+test('live watch refreshes preserve open AI answers and timeline filters while blocking stale fix apply', { options: { llm: 'env' } }, async ($, on) => {
+  const updated = { ...ACTIONABLE, generated_at: '2026-11-18T00:05:00.000Z', transcript: { ...ACTIONABLE.transcript, sha256: 'updated-sha' } }
+  const h = host(on, [ACTIONABLE, updated, { ...updated, generated_at: '2026-11-18T00:06:00.000Z', transcript: { ...updated.transcript, sha256: 'updated-sha-2' } }])
+  h.responses['llm-prompt'] = { feature: 'analyze', plan: { calls: 1, approx_input_tokens: 20 } }
+  h.responses.ask = { reply: 'Keep reading this paid answer.', history_path: null }
+  h.responses.auto_fix = { text: 'Preview', preview: 'Working copy preview', issue: 3, token: '0123456789abcdef01234567' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'ask-ai' })
+  await ui.press({ key: 'accept' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Keep reading this paid answer/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Esc back/ })).toBeDefined()
+  // Refreshing the same session updates latest without wiping the open AI answer.
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /Keep reading this paid answer/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Session updated while reading/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'ask-ai' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Keep reading this paid answer/ })).toBeUndefined()
+  // Timeline errors-only filter also survives a live refresh of the same session.
+  await ui.press({ key: 'tab:7' })
+  await ui.press({ key: 'timeline-filter' })
+  expect((await ui.find({ key: 'timeline-filter' }))?.props.label).toBe('Show all')
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'timeline-filter' }))?.props.label).toBe('Show all')
+  await ui.unmount()
+})
+
+test('watch refresh during a fix review warns and rejects applying the stale preview', async ($, on) => {
+  const updated = { ...ACTIONABLE, generated_at: '2026-11-18T00:05:00.000Z', transcript: { ...ACTIONABLE.transcript, sha256: 'updated-sha' } }
+  const h = host(on, [ACTIONABLE, updated])
+  h.responses.auto_fix = { text: 'Preview', preview: 'Working copy preview', issue: 3, token: '0123456789abcdef01234567' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'auto-fix' })
+  await h.clock.settle()
+  expect(await ui.find({ key: 'accept' })).toBeDefined()
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /Session updated while reviewing/ })).toBeDefined()
+  await ui.press({ key: 'accept' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Preview the fix again/ })).toBeDefined()
+  expect(h.bridgeCalls.some(call => call.includes('--apply'))).toBe(false)
+  await ui.unmount()
+})
+
+test('overview e/i shortcuts, embedded views, narrow tabs, and 56-col tool success work cleanly', async ($, on) => {
+  const heavy = {
+    ...ACTIONABLE,
+    tools: { ...ACTIONABLE.tools, calls: 1200, failed: 12, success_rate: 99, unknown: 0 },
+    patterns: {
+      ...ACTIONABLE.patterns,
+      insights: [{ title: 'Retry loop', evidence: '3 retries', action: 'Check input', steps: [1] }],
+    },
+    availability: { ...ACTIONABLE.availability, hotspots: { status: 'observed' as const }, token_usage: { status: 'partial' as const, fields: {} } },
+  }
+  const h = host(on, [heavy])
+  h.responses.view = { view: { id: 'hotspots', title: 'Hotspots', kind: 'table', description: '' }, path: '/tmp/hotspots.json', bytes: 100, rows_total: 1, inline: { table: 'View output payload' } }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  // Narrow (<56 cols) tabs use aligned single-letter initials (O/T/I/P/A/C/L).
+  const narrow = await $.ui.mount(pane('terminal', 48))
+  expect((await narrow.find({ key: 'tab:2' }))?.props.label).toBe('T')
+  expect((await narrow.find({ key: 'tab:7' }))?.props.label).toBe('L')
+  await narrow.press({ key: 'tab:2' })
+  expect((await narrow.find({ key: 'tab:1' }))?.props.label).toBe('O')
+  await narrow.press({ key: 'tab:1' })
+  await narrow.unmount()
+  // 56-col dock retains Tool success percentage even with 1.2k calls and 12 failures.
+  const ui = await $.ui.mount({ ...pane('terminal', 56), props: { ...pane('terminal', 56).props, scroll: { offset: 0, bodyRows: 24 } } })
+  expect(await ui.find({ type: 'Text', text: /99%/ })).toBeDefined()
+  // Pressing i from Overview switches to Tab 3 and renders the AI confirmation.
+  expect((await ui.find({ key: 'overview-step' }))?.props.hotkey).toBe('e')
+  expect((await ui.find({ key: 'overview-ai' }))?.props.hotkey).toBe('i')
+  await ui.press({ key: 'overview-ai' })
+  await h.clock.settle()
+  expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ key: 'accept' })).toBeDefined()
+  await ui.press({ key: 'cancel' })
+  // Patterns Hotspots action opens in-place view detail and returns cleanly on Back.
+  await ui.press({ key: 'tab:4' })
+  const hotspotsBtn = await ui.find({ key: 'pattern-action:1:hotspots' })
+  expect(hotspotsBtn?.props.hotkey).toBe('h')
+  await ui.press({ key: 'pattern-action:1:hotspots' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /View output payload/ })).toBeDefined()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'pattern-action:1:hotspots' })).toBeDefined()
+  await ui.unmount()
 })

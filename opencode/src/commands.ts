@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { Backend } from './backend.js'
@@ -30,7 +31,50 @@ const string = (value: unknown) => typeof value === 'string' ? value : String(va
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 const empty = (doc: object): doc is EmptySnapshot => 'empty' in doc && doc.empty === true
 const flag = (value: string | true | undefined): string | undefined => typeof value === 'string' ? value : undefined
-const rejected = (text: string): CommandResult => usageOutcome({ text }, 'rejected')
+const rejected = (text: string): CommandResult => usageOutcome({ text, error: true }, 'rejected')
+
+type PendingConfirmation = { runID: string; sessionID: string; extra: string; expires: number }
+const pendingConfirmations = new Map<string, PendingConfirmation>()
+const CONFIRM_TTL_MS = 10 * 60_000
+
+export function cancelConfirmation(runID?: string): boolean {
+  if (!runID) {
+    const had = pendingConfirmations.size > 0
+    pendingConfirmations.clear()
+    return had
+  }
+  let found = false
+  for (const [id, entry] of pendingConfirmations) {
+    if (entry.runID === runID) { pendingConfirmations.delete(id); found = true }
+  }
+  return found
+}
+
+function consumeExtraConfirmation(input: RunInput, extra: string): boolean {
+  const now = Date.now()
+  for (const [id, entry] of pendingConfirmations) if (entry.expires <= now) pendingConfirmations.delete(id)
+  if (!input.confirmationID) return false
+  const entry = pendingConfirmations.get(input.confirmationID)
+  if (!entry || entry.runID !== input.runID || entry.sessionID !== input.sessionID || entry.extra !== extra) return false
+  pendingConfirmations.delete(input.confirmationID)
+  return true
+}
+
+function requestExtraConfirmation(input: RunInput, extra: string): CommandResult {
+  const id = randomUUID()
+  if (pendingConfirmations.size >= 16) pendingConfirmations.delete(pendingConfirmations.keys().next().value!)
+  pendingConfirmations.set(id, { runID: input.runID, sessionID: input.sessionID, extra, expires: Date.now() + CONFIRM_TTL_MS })
+  return {
+    text: `TrajViz's ${extra} extra (browser dashboards, ~150 MB) is not installed yet.`,
+    confirmation: {
+      id,
+      kind: 'install',
+      confirmLabel: 'Install',
+      title: 'Install dashboard components?',
+      message: `Install TrajViz's ${extra} extra (Gradio browser dashboards, ~150 MB)?\nRun /obs setup --extras ${extra} to install manually.`,
+    },
+  }
+}
 
 function valueOptions(flags: Record<string, string | true>, names: readonly string[], usage: string): string[] | string {
   const args: string[] = []
@@ -94,7 +138,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `${doc.text ?? `${label}: ${doc.path}${doc.bytes === undefined ? '' : ` (${doc.bytes.toLocaleString()} bytes)`}`}${doc.note ? `\n${doc.note}` : ''}`, path: doc.path, data: doc, ...session }
   }
 
-  if (sub === 'help') return { text: commandHelp(backend.isV1 ? 'opencode1' : 'opencode2', positional[0]) }
+  if (sub === 'help') return { text: commandHelp(backend.isV1 ? 'opencode1' : input.surface === 'rune' ? 'opencode2-rune' : input.surface === 'desktop' ? 'opencode2-desktop' : 'opencode2', positional[0]) }
   if (sub === 'update') return rejected('Run /obs update or /obs update --check in the OpenCode terminal or Desktop UI. The server RPC and agent-facing read-only tool cannot update installations. Local checkouts require git pull --ff-only, bun install --frozen-lockfile, and bun run build in their opencode directory, then plugin reload.')
   if (sub === 'telemetry') return { text: await usageDeliveryStatus(backend.runtime, signal) }
   if (sub === 'telemetry_destination') {
@@ -211,6 +255,9 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     }
     const effectivePort = port ?? (sub === 'dashboard' ? await defaultDashboardPort(backend.options.dashboardPort) : 0)
     if (effectivePort) args.push('--port', String(effectivePort))
+    if (!backend.isV1 && backend.runtime.hasExtra && !(await backend.runtime.hasExtra('app')) && !consumeExtraConfirmation(input, 'app')) {
+      return requestExtraConfirmation(input, 'app')
+    }
     const server = await backend.serve(sub, args, signal, target)
     const stop = `/obs ${sub} stop${sub === 'dashboard' && selector ? ` ${quoteOption('session', selector)}${captureSessionID === undefined ? '' : ` ${quoteOption('session-id', captureSessionID)}`}` : ''}`
     const forwarding = backend.isV1 ? '' : ' For a remote server, forward this localhost port to your machine.'
@@ -247,7 +294,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const doc = await run<Doc>([...args, '--', ...pass])
     if (typeof doc.path === 'string') return { text: `Converge report written: ${doc.path}`, path: doc.path, data: doc }
     const reply = { text: [doc.text, doc.stdout, doc.stderr, doc.exit ? `${sub} exited with ${doc.exit}.` : ''].filter(Boolean).map(string).join('\n') || 'Command completed without output.', data: doc }
-    return doc.exit ? usageOutcome(reply, 'error') : reply
+    return doc.exit ? usageOutcome({ ...reply, error: true }, 'error') : reply
   }
   if (sub === 'attribution' || sub === 'brief') {
     const extras = valueOptions(flags, sub === 'attribution' ? ['reference-root', 'agent', 'instance'] : [], 'Usage: /obs attribution [--reference-root DIR] [--agent A] [--instance I]')

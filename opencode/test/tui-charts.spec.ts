@@ -78,7 +78,9 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       if(item.mode==='color')expect(item.colors).toContain('0,0,255,255')
     }
     if(item.chart==='tools') {
-      expect(item.frame.replace(/\s/g,'')).toContain('1call·')
+      expect(item.frame).toMatch(/\b1 call\b/)
+      expect(item.frame).not.toMatch(/\b0 failed\b/)
+      expect(item.frame).not.toMatch(/\b0 unknown\b/)
       expect(item.frame).toMatch(item.mode === 'dumb' ? /mixed +#+x+/ : /mixed +█+×+/)
       expect(item.frame).toMatch(item.mode === 'dumb' ? /rare +#+x\s/ : /rare +█+×\s/)
       expect(item.frame).toMatch(item.mode === 'dumb' ? /partial +x-+/ : /partial +×—+/)

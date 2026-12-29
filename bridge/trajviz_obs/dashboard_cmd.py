@@ -353,6 +353,13 @@ def build_preloaded_insight(transcript_path: str | None, *, window: int | None =
                         block.selected = comparison.id
                         break
         page = decorate_dashboard(app, "insight", dark=dark)
+        if preloaded:
+            # Mark the Summary column so CSS reserves KPI strip height from t=0ms without fighting Gradio visibility toggles.
+            for block in page.blocks.values():
+                if "overview-section-content" in (block.elem_classes or []) and getattr(block, "children", None):
+                    summary = block.children[0]
+                    summary.elem_classes = [*(summary.elem_classes or []), "obs-summary-preloaded"]
+                    break
         page._obs_display_path, page._obs_display_owner = display, temporary
         page._obs_preloaded, page._obs_labels_preloaded = preloaded, labels_preloaded
         return page
