@@ -215,23 +215,23 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 **Claude Code: live pane**
 
-![Claude Code live pane beside the conversation in light mode](assets/demo-terminal-light.png)
+![Claude Code live pane beside the conversation in light mode, showing ranked issue actions, status symbols, trend sparklines, and phase ribbon](assets/demo-terminal-light.png)
 
 **OpenCode 2 terminal: live panel overview**
 
-![OpenCode 2 terminal live panel with session metrics, health, and issues in light mode](assets/demo-opencode-overview-light.png)
+![OpenCode 2 terminal live panel in light mode with top issue actions, status-badged health checks, KPI metrics, and terminal charts](assets/demo-opencode-overview-light.png)
 
 **OpenCode 2 terminal: Agents tab**
 
-![OpenCode 2 Agents tab in light mode with per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
+![OpenCode 2 Agents tab in light mode with agent activity swimlane, subagent spawn step, and per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
 
 **OpenCode 2 Desktop (Electron) · metrics and charts**
 
-![OpenCode 2 Electron Desktop pane in light mode with session metrics, health, token usage, and step timing](assets/demo-opencode-desktop-light.png)
+![OpenCode 2 Electron Desktop pane in light mode with top issue actions, collapsible health summary, KPI cards, token/timing/context charts, and command bar](assets/demo-opencode-desktop-light.png)
 
 **Pi: native pane overview**
 
-![Pi native pane in light mode with seven tabs, session metrics, health, issues, and trend charts](assets/demo-pi-overview-light.jpg)
+![Pi native pane in light mode with seven tabs, top issue actions, KPI metrics, status-badged health checks, and trend sparklines](assets/demo-pi-overview-light.jpg)
 
 **Browser dashboard: Summary (light mode)**
 
