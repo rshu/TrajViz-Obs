@@ -826,7 +826,19 @@ def test_persistent_session_chip_and_global_alert_rail_populate_on_load(fixture_
     # Zero-CLS source-controls CSS rule hides both Gradio 6 sibling body and data-testid fallback.
     css = presentation("insight", dashboard.insight_presentation())["css"]
     assert ':not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *)' in css
-    assert ".obs-alert-rail:not(:has(.obs-alert-item)) { display: none; }" in css
+    assert ".obs-alert-rail:not(:has(.obs-alert-item:not([hidden]))) { display: none; }" in css
+    # Multi-warning banners (>2 notices) collapse into a <details class='obs-alert-group'> summary.
+    from trajviz_obs.dashboard_ui import _alert_rail_html
+    many_warnings = "<div class='summary-banner'><p>⚠ A</p><p>⚠ B</p><p>⚠ C</p></div>"
+    grouped = _alert_rail_html(many_warnings)
+    assert "<details class='obs-alert-group'>" in grouped and "3 session notices" in grouped and "3 条会话提示" in grouped
+    single_warning = "<div class='summary-banner'><p>⚠ A</p></div>"
+    assert "<details class='obs-alert-group'>" not in _alert_rail_html(single_warning)
+    # Steps KPI breakdown scrollbar clearance, Workflow TOC 160px + expanded width, and dark step chips.
+    assert ".ov-kpi-breakdown { max-height: 3.8em; padding-right: 12px; scrollbar-gutter: stable;" in css
+    assert "grid-template-columns: 160px minmax(0, 1fr);" in css
+    assert '[data-wf-expanded="true"] .wf-container { max-width: 980px; margin: 0; }' in css
+    assert "html.tv-theme-dark #overview-issues .insight-step-link" in css
     # Header controls must never stretch via Gradio's default .row > * flex: 1 0 0%.
     assert ":is(#tv-app-header, #tv-converge-header) > *" in css
     assert "order: 0; flex: 1 1 100% !important; margin-left: 0 !important;" in css

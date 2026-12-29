@@ -426,10 +426,15 @@ class _Projection:
                                       {agent: items[0]["index"] for agent, items in grouped.items()})
         for row in rows:
             row["label"] = labels[row["agent_id"]]
-        origins = spawn_origins(self.steps, self._original.raw) if NATIVE_KEY in self._original.raw else None
+        has_native = NATIVE_KEY in self._original.raw
+        has_manifest = isinstance(self._original.raw.get("session_manifest"), list)
+        origins = spawn_origins(self.steps, self._original.raw) if (has_native or has_manifest) else None
         for row in rows:
             if origins is not None:
-                row["spawned_by_step"] = origins.get(row["agent_id"])
+                if has_native:
+                    row["spawned_by_step"] = origins.get(row["agent_id"])
+                elif row["agent_id"] in origins:
+                    row["spawned_by_step"] = origins[row["agent_id"]]
             steps = grouped[row["agent_id"]]
             quality = _coverage(steps)
             row["data_quality"] = quality

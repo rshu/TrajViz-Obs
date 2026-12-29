@@ -110,6 +110,9 @@ PLUGIN_TRANSLATIONS = {
 }
 
 
+_MISSING_SUBAGENT = re.compile(r"Sub-agent ([^\s<]+) was referenced but its transcript is unavailable\.")
+
+
 def localized_warnings(session) -> str:
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.insight.presenters.overview import load_warnings_html
@@ -118,9 +121,15 @@ def localized_warnings(session) -> str:
 
     markup = load_warnings_html(session)
     if session.raw.get("_pi_inherited_timing"):
-        return markup.replace(FORK_NOTICE, paired_text(
+        markup = markup.replace(FORK_NOTICE, paired_text(
             FORK_NOTICE, "此 Pi 分支会话继承了原会话的历史记录。总耗时涵盖当前分支中的全部已记录步骤。"))
-    return markup
+    return _MISSING_SUBAGENT.sub(
+        lambda m: paired_text(
+            m.group(0),
+            f"子智能体 {m.group(1)} 已被引用，但其轨迹记录不可用。",
+        ),
+        markup,
+    )
 
 
 def translation_head(head: str) -> str:
@@ -324,6 +333,9 @@ _REPORT_SELECTOR = """
 .obs-report-toc a:hover {border-color:var(--ov-accent,#1d4ed8);color:var(--ov-accent,#1d4ed8);}
 .obs-report-toc a:focus-visible {outline:2px solid var(--ov-accent,#2563eb);outline-offset:2px;}
 .tv-report .tv-section[id] {scroll-margin-top:64px;}
+html.tv-theme-dark .tv-report .insight-step-index {
+  background:rgba(59,130,246,0.14) !important; border:1px solid rgba(96,165,250,0.34) !important;
+  border-radius:5px; padding:2px 7px !important; }
 @media print {.obs-report-toc {display:none !important;}}
 </style>
 <div id="tv-language-selector" role="group" aria-label="Language / 语言">

@@ -80,17 +80,23 @@ _CSS = """
 .obs-dashboard .obs-header-btn:focus-visible { outline: 2px solid var(--ov-accent, #2563eb); outline-offset: 2px; }
 .obs-dashboard #tv-app-header #obs-header-export { order: -2; }
 .obs-dashboard #tv-app-header #obs-header-settings { order: -1; }
+.obs-dashboard .obs-alert-rail { border: 0 !important; background: transparent !important; box-shadow: none !important; margin: 0 !important; }
 .obs-dashboard .obs-alert-rail, .obs-dashboard .obs-alert-rail .html-container { padding: 0 !important; }
-.obs-dashboard .obs-alert-rail:not(:has(.obs-alert-item)) { display: none; }
-.obs-dashboard .obs-alert-item { padding: 8px 12px; margin: 2px 0 6px; border-radius: 8px;
+.obs-dashboard .obs-alert-rail:not(:has(.obs-alert-item:not([hidden]))) { display: none; }
+.obs-dashboard .obs-alert-item { position: relative; padding: 8px 32px 8px 12px; margin: 2px 0 6px; border-radius: 8px;
   border: 1px solid var(--ov-banner-border, #f59e0b); background: var(--ov-banner-bg, #fffbeb);
   color: var(--ov-text, #0f172a); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .obs-dashboard .obs-alert-item.obs-alert-error,
 .obs-dashboard .obs-alert-item.obs-alert-label {
-  border-color: var(--ov-error-border, #fca5a5); background: var(--ov-error-bg, #fef2f2); }
+  padding-right: 12px; border-color: var(--ov-error-border, #fca5a5); background: var(--ov-error-bg, #fef2f2); }
 .obs-dashboard .obs-alert-item .summary-banner { margin: 0; padding: 0; border: 0; background: transparent; }
 .obs-dashboard .obs-alert-item p { margin: 0 0 4px; }
 .obs-dashboard .obs-alert-item p:last-child { margin-bottom: 0; }
+.obs-dashboard .obs-alert-group > summary { cursor: pointer; font-weight: 550; color: var(--ov-warn, #b45309); }
+.obs-dashboard .obs-alert-group-body { margin-top: 6px; max-height: 180px; overflow-y: auto; padding-right: 6px; }
+.obs-dashboard .obs-alert-dismiss { position: absolute; top: 6px; right: 8px; border: 0; background: transparent;
+  color: var(--ov-muted, #475569); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 4px; }
+.obs-dashboard .obs-alert-dismiss:hover { background: var(--ov-link-hover-bg, rgba(15, 23, 42, 0.08)); color: var(--ov-text, #0f172a); }
 .obs-dashboard:has(#obs-alert-rail .obs-alert-banner) .obs-summary-status { display: none; }
 .obs-dashboard:has(#obs-alert-rail .obs-alert-label) .label-status-badge:has([role="alert"]) { display: none; }
 .obs-dashboard .obs-guide-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
@@ -146,7 +152,9 @@ _CSS = """
 .obs-dashboard .ov-kpi-label { text-transform: none; font-size: 12px; letter-spacing: 0; }
 .obs-dashboard .ov-kpi-card--issues .ov-kpi-value::after { content: " ↓"; font-size: 16px; color: var(--ov-accent); }
 .obs-dashboard .ov-kpi-value { font-size: 22px; font-variant-numeric: tabular-nums; }
-.obs-dashboard .ov-kpi-breakdown { max-height: 3.8em; }
+.obs-dashboard .ov-kpi-breakdown { max-height: 3.8em; padding-right: 12px; scrollbar-gutter: stable; scrollbar-width: thin; }
+.obs-dashboard .ov-kpi-breakdown::-webkit-scrollbar { width: 5px; }
+.obs-dashboard .ov-kpi-breakdown-count { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .obs-dashboard .ov-kpi-card[data-status=bad] .ov-kpi-sub + div[style] { color: var(--ov-bad) !important; }
 .obs-dashboard .ov-kpi-card[data-status=warn] .ov-kpi-sub + div[style] { color: var(--ov-warn) !important; }
 .obs-dashboard .ov-kpi-card[data-status=good] .ov-kpi-sub + div[style] { color: var(--ov-success) !important; }
@@ -281,17 +289,19 @@ _CSS = """
 .obs-dashboard .filter-options { min-width: 0; max-height: 128px; overflow-y: auto; padding: 2px; }
 .obs-dashboard .filter-chip { flex-shrink: 0; }
 .obs-dashboard .obs-workflow-body { display: grid; align-items: start; gap: 16px;
-  grid-template-columns: 140px minmax(0, 1fr) minmax(280px, .9fr); }
+  grid-template-columns: 160px minmax(0, 1fr) minmax(280px, .9fr); }
 .obs-dashboard .obs-workflow-body:has(.toc-hidden) {
   grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr); }
 .obs-dashboard .obs-workflow-body:has(.toc-hidden) > .column:first-child { display: none; }
 .obs-dashboard .obs-workflow-body:has([data-wf-expanded="true"]) {
-  grid-template-columns: 140px minmax(0, 1fr); }
+  grid-template-columns: 160px minmax(0, 1fr); }
 .obs-dashboard .obs-workflow-body:has([data-wf-expanded="true"]):has(.toc-hidden) {
   grid-template-columns: minmax(0, 1fr); }
 .obs-dashboard .obs-workflow-body:has([data-wf-expanded="true"]) > .detail-panel { display: none; }
+.obs-dashboard .obs-workflow-body [data-wf-expanded="true"] .wf-container { max-width: 980px; margin: 0; }
 .obs-dashboard .wf-toc-sidebar { width: 100%; top: 56px; }
-.obs-dashboard .wf-toc-sidebar .toc-entry { gap: 3px; padding-right: 4px; }
+.obs-dashboard .wf-toc-sidebar .toc-entry { gap: 3px; padding: 3px 4px; }
+.obs-dashboard .wf-toc-sidebar .toc-role { padding: 1px 4px; font-size: 9.5px; }
 .obs-dashboard .wf-toc-sidebar .toc-num { min-width: 22px; }
 .obs-dashboard .detail-panel { top: 56px; }
 @media (max-width: 1220px) {
@@ -302,7 +312,7 @@ _CSS = """
     padding-right: calc(var(--obs-sidebar-closed, 0) * 60px) !important; }
 }
 @media (max-width: 1100px) {
-  .obs-dashboard .obs-workflow-body { grid-template-columns: 128px minmax(0, 1fr); }
+  .obs-dashboard .obs-workflow-body { grid-template-columns: 148px minmax(0, 1fr); }
   .obs-dashboard .obs-workflow-body > .column:first-child { grid-row: 1 / span 2; }
   .obs-dashboard .obs-workflow-body > .detail-panel { grid-column: 2; position: relative; top: auto; }
   .obs-dashboard .obs-workflow-body:has(.toc-hidden) { grid-template-columns: minmax(0, 1fr); }
@@ -438,6 +448,14 @@ html.tv-theme-dark .settings-connection-result.is-testing {
 }
 html.tv-theme-dark .overview-issue-analyze {
   background: #1e293b; color: #93c5fd; border-color: #334155;
+}
+html.tv-theme-dark #overview-issues .insight-step-link {
+  background: rgba(59, 130, 246, 0.14) !important;
+  border: 1px solid rgba(96, 165, 250, 0.34) !important;
+  border-radius: 5px; padding: 2px 7px !important; text-decoration: none;
+}
+html.tv-theme-dark #overview-issues .insight-step-link:hover {
+  background: rgba(59, 130, 246, 0.24) !important;
 }
 html.tv-theme-dark .obs-alert-item p[style*="#d97706"] { color: #fde68a !important; }
 html.tv-theme-dark .obs-alert-item p[style*="#dc2626"],
@@ -732,6 +750,25 @@ _HEADER_SHELL_JS = r"""() => {
       if (span.textContent !== next) span.textContent = next;
     });
   };
+  const syncAlertDismiss = () => {
+    const items = document.querySelectorAll?.('#obs-alert-rail .obs-alert-warn') || [];
+    for (const item of items) {
+      if (item.querySelector('.obs-alert-dismiss')) {
+        const existing = item.querySelector('.obs-alert-dismiss');
+        existing.setAttribute('aria-label', label('Dismiss notice', '关闭提示'));
+        existing.title = label('Dismiss notice', '关闭提示');
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'obs-alert-dismiss';
+      btn.textContent = '×';
+      btn.setAttribute('aria-label', label('Dismiss notice', '关闭提示'));
+      btn.title = label('Dismiss notice', '关闭提示');
+      btn.addEventListener('click', () => { item.hidden = true; });
+      item.append(btn);
+    }
+  };
   const sync = () => {
     mount();
     syncExport();
@@ -740,6 +777,7 @@ _HEADER_SHELL_JS = r"""() => {
     syncLabelAlert();
     syncCopyButtons();
     syncPatternCounts();
+    syncAlertDismiss();
   };
   let queued = false;
   const schedule = () => {
@@ -1675,10 +1713,21 @@ def _alert_rail_html(banner_output: Any) -> str:
     value = banner_output.get("value", "") if isinstance(banner_output, dict) else (banner_output or "")
     if not isinstance(value, str) or "summary-banner" not in value:
         return ""
+    from agent_trajviz.i18n import paired_text
+
     is_error = "Error loading trajectory" in value or "#dc2626" in value
     role = "alert" if is_error else "status"
     kind = "obs-alert-error" if is_error else "obs-alert-warn"
-    return f"<div class='obs-alert-item obs-alert-banner {kind}' role='{role}'>{value}</div>"
+    notice_count = len(re.findall(r"<p(?:\s|>)", value))
+    body = value
+    if not is_error and notice_count > 2:
+        heading = paired_text(
+            f"{notice_count} session notices — Show details",
+            f"{notice_count} 条会话提示 — 查看详情",
+        )
+        body = (f"<details class='obs-alert-group'><summary>&#9888; {heading}</summary>"
+                f"<div class='obs-alert-group-body'>{value}</div></details>")
+    return f"<div class='obs-alert-item obs-alert-banner {kind}' role='{role}'>{body}</div>"
 
 
 def _mount_header_shell(page: gr.Blocks, session_chip: gr.HTML, alert_rail: gr.HTML) -> None:

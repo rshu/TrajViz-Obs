@@ -15,9 +15,21 @@ from typing import get_type_hints
 from .compat import attribution_defaults, attribution_identity_message, attribution_message
 
 _STATUS = {"on_awe_apply": 3, "on_awe_restore": -2, "on_awe_reset": -2}
-_WORKER_NOTE = ("For reference-based OpenCode subagent diagnoses, use "
-                "`/obs attribution --reference-root DIR --agent opencode --instance ID` for session-accurate child evidence. "
-                "The bundled evaluation workers can group child evidence by agent role.")
+_WORKER_CMD = "/obs attribution --reference-root DIR --agent opencode --instance ID"
+
+
+def _worker_note_html() -> str:
+    from agent_trajviz.i18n import paired_text
+
+    prefix = paired_text(
+        "For reference-based OpenCode subagent diagnoses, use ",
+        "如需对 OpenCode 子智能体进行基于参考结果的归因诊断，请使用 ",
+    )
+    suffix = paired_text(
+        " for session-accurate child evidence. The bundled evaluation workers can group child evidence by agent role.",
+        " 获取精确到会话的子智能体证据。内置评估工作器可按智能体角色对子证据分组。",
+    )
+    return f"<p class='obs-worker-note-text'>{prefix}<code class='obs-cli-cmd'>{_WORKER_CMD}</code>{suffix}</p>"
 _GRAPH_LABEL = ("aria-label='Numbered AWE provenance graph'", "aria-label='Numbered attribution provenance graph'")
 _LOCALIZED_ENGINE = re.compile(r"\b(?:AWE|DECAF)\b", re.IGNORECASE)
 
@@ -143,7 +155,7 @@ def adapt_attribution_workspace(app) -> None:
                          if "obs-attribution-worker-note" in (child.elem_classes or [])), None)
         if existing is None:
             with app:
-                note = gr.Markdown(_WORKER_NOTE, elem_classes=["obs-attribution-worker-note"], visible=False)
+                note = gr.HTML(_worker_note_html(), elem_classes=["obs-attribution-worker-note"], visible=False)
             app.children.remove(note)
             component.children.insert(1, note)
             notes.append(note)
