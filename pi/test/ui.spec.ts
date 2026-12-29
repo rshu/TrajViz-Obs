@@ -320,7 +320,7 @@ describe('Pi diagnostics presentation', () => {
     expect(result).toContain('\x1b[32m✓ Working:')
     expect(result).toContain('\x1b[33m! Attention:')
     expect(result).toContain('\x1b[31m× Failure:')
-    expect(result).toContain('\x1b[34mTop issues')
+    expect(result).toContain('\x1b[34m── Top issues ')
   })
 
   test('native model-pricing estimates are marked while provider costs retain exact zeroes', () => {
@@ -526,5 +526,77 @@ describe('Pi diagnostics interactions', () => {
     expect(ov72).toContain('2 issues · 3 All')
     const ov40 = plain(h.pane.render(40))
     expect(ov40).toContain('x Close')
+  })
+
+  test('Ratatui callout boxes align on every row, FramedComponent embeds title, and overflowing bodies render a scrollbar', () => {
+    const prevTerm = process.env.TERM
+    process.env.TERM = 'xterm-256color'
+    try {
+      const snap = snapshot()
+      for (const tab of [0, 2]) {
+        const h = harness({ tab, snapshot: snap }, 28)
+        const lines = h.pane.render(80).map(line => stripTerminalSequences(line))
+        const boxLines = lines.filter(line => /^[╭│╰]/.test(line))
+        expect(boxLines.length).toBeGreaterThanOrEqual(3)
+        for (const line of boxLines) expect(visibleWidth(line)).toBe(80)
+      }
+      // Overflowing viewport renders the vertical scrollbar track/thumb on the right edge without exceeding columns.
+      const short = harness({ tab: 0, snapshot: snap }, 14)
+      const shortLines = short.pane.render(76).map(line => stripTerminalSequences(line))
+      expect(shortLines.some(line => /[┃┆]$/.test(line))).toBe(true)
+      for (const line of shortLines) expect(visibleWidth(line)).toBeLessThanOrEqual(76)
+      // FramedComponent embeds its optional title cleanly inside the top border.
+      const framed = new FramedComponent(short.pane, theme, () => 18, 'Esc close', undefined, () => 'TrajViz Obs · Overview')
+      const framedLines = framed.render(84).map(line => stripTerminalSequences(line))
+      expect(framedLines[0]).toContain('╭── TrajViz Obs · Overview ')
+      expect(framedLines[0]).toMatch(/╮$/)
+      expect(visibleWidth(framedLines[0]!)).toBe(84)
+    } finally {
+      if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
+    }
+  })
+
+  test('multiline errors wrap cleanly, injected newlines/controls stay sanitized, and TERM=dumb uses pure ASCII', () => {
+    const snap = snapshot()
+    snap.issues[0]!.title = 'Bad\nTitle\x1b[31mInjected\x1b[0m'
+    snap.issues[0]!.evidence = 'Line1\nLine2\x07'
+    snap.patterns.failure_patterns[0]!.pattern = 'Pattern\nSplit\x1b[2J'
+    snap.agents[0]!.label = 'Main\nAgent'
+    snap.timeline[0]!.preview = 'Turn\nOne\r\nTwo'
+    const prevTerm = process.env.TERM
+    process.env.TERM = 'xterm-256color'
+    try {
+      for (const tab of [0, 1, 2, 3, 4, 5, 6]) {
+        const h = harness({ tab, snapshot: snap, error: 'Bridge failed\nSecond line of failure detail' }, 26)
+        const lines = h.pane.render(76)
+        for (const raw of lines) {
+          expect(raw).not.toContain('\n')
+          expect(raw).not.toContain('\x07')
+          const clean = stripTerminalSequences(raw)
+          expect(visibleWidth(clean)).toBeLessThanOrEqual(76)
+          if (/^[╭│╰]/.test(clean)) expect(visibleWidth(clean)).toBe(76)
+        }
+        const joined = plain(lines)
+        expect(joined).toContain('Bridge failed')
+        expect(joined).toContain('Second line of failure detail')
+      }
+      const cmdErr = harness({ tab: 2, snapshot: snap, commandError: 'Action error\nLine 2 detail' }, 26)
+      const cmdLines = cmdErr.pane.render(76)
+      for (const raw of cmdLines) {
+        expect(raw).not.toContain('\n')
+        expect(visibleWidth(stripTerminalSequences(raw))).toBeLessThanOrEqual(76)
+      }
+      expect(plain(cmdLines)).toContain('Action error')
+      expect(plain(cmdLines)).toContain('Line 2 detail')
+      process.env.TERM = 'dumb'
+      const asciiPane = harness({ tab: 0, snapshot: snap }, 14)
+      const asciiLines = asciiPane.pane.render(76).map(line => stripTerminalSequences(line))
+      for (const line of asciiLines) {
+        expect(line).not.toMatch(/[╭╮╰╯│─━┃┆]/)
+        expect(visibleWidth(line)).toBeLessThanOrEqual(76)
+      }
+    } finally {
+      if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
+    }
   })
 })

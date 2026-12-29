@@ -215,15 +215,15 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 **Claude Code: live pane**
 
-![Claude Code live pane beside the conversation in light mode, showing ranked issue actions, status symbols, trend sparklines, and phase ribbon](assets/demo-terminal-light.png)
+![Claude Code live pane beside the conversation in light mode, showing accent navigation, context and cache line gauges, framed issue callout with quick actions, trend sparklines, and phase ribbon](assets/demo-terminal-light.png)
 
 **OpenCode 2 terminal: live panel overview**
 
-![OpenCode 2 terminal live panel in light mode with top issue actions, status-badged health checks, KPI metrics, and terminal charts](assets/demo-opencode-overview-light.png)
+![OpenCode 2 terminal live panel in light mode with rounded section frames, issue count badge, top issue actions, context and cache line gauges, health checks, KPI metrics, and terminal charts](assets/demo-opencode-overview-light.png)
 
 **OpenCode 2 terminal: Agents tab**
 
-![OpenCode 2 Agents tab in light mode with agent activity swimlane, subagent spawn step, and per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
+![OpenCode 2 Agents tab in light mode with framed agent activity swimlane, left-accent agent cards, subagent spawn step link, and per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
 
 **OpenCode 2 Desktop (Electron) · metrics and charts**
 
@@ -231,7 +231,7 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 **Pi: native pane overview**
 
-![Pi native pane in light mode with seven tabs, top issue actions, KPI metrics, status-badged health checks, and trend sparklines](assets/demo-pi-overview-light.jpg)
+![Pi native pane in light mode with embedded-title frame, seven tabs with issue count badge, framed issue callout, KPI grid, health line gauges, trend sparklines, and pinned footer](assets/demo-pi-overview-light.jpg)
 
 **Browser dashboard: Summary (light mode)**
 

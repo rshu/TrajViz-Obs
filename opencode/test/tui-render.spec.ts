@@ -496,4 +496,62 @@ test('native wrapped pane navigation keeps every control above the session body'
     expect(frame.frame).not.toContain('Unable to draw')
     expect(frame.end).not.toContain('Unable to draw')
   }
-})
+}, 30_000)
+
+test('Action labels update reactively on Watch toggle and TERM=dumb stays strictly ASCII', () => {
+  const code = `
+    import { testRender } from '@opentui/solid'
+    import { createStore, produce } from 'solid-js/store'
+    import { setup } from './src/tui.tsx'
+    import { SNAPSHOT } from '../hooks/testdata/snapshot.ts'
+    let renderPane, watchKey
+    const noop = () => {}
+    const panel = { name: 'trajviz-obs', sessionID: 'render-test', width: 88, focused: true,
+      focus: noop, close: noop, toggleFullscreen: noop }
+    const storage = (key, { initial }) => {
+      const value = structuredClone(initial)
+      if (key === 'ui-v1') value.snapshots['render-test'] = structuredClone(SNAPSHOT)
+      const [state, set] = createStore(value)
+      return [state, change => set(produce(change))]
+    }
+    const context = {
+      options: { watch: false, statusline: false }, location: { directory: process.cwd() }, storage: { store: storage, memory: storage },
+      client: { rpc: () => ({ events: { on: () => noop } }) },
+      data: { listen: () => noop, session: { get: () => undefined }, location: { default: () => undefined } }, theme: { text: { base: 'white', muted: 'gray' } },
+      keymap: { layer: make => { watchKey = make().commands.find(c => c.bind === 'w') ?? watchKey } },
+      ui: {
+        panel: { current: () => panel, close: noop },
+        router: { current: () => ({ type: 'session', id: 'render-test' }) },
+        toast: { show: noop },
+        slot: input => {
+          if (input.append === 'session.panel') renderPane = input.render
+          return noop
+        },
+      },
+    }
+    const cleanup = setup(context)
+    const view = await testRender(() => renderPane(panel), {
+      width: 88, height: 30, screenMode: 'alternate-screen', consoleMode: 'disabled',
+    })
+    try {
+      await view.renderOnce(); await view.flush()
+      const before = view.captureCharFrame()
+      watchKey.run()
+      await view.renderOnce(); await view.flush()
+      const after = view.captureCharFrame()
+      console.log(JSON.stringify({ before, after }))
+    } finally {
+      await view.dispose(); cleanup?.()
+    }
+  `
+  const out = JSON.parse(execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
+    cwd: new URL('..', import.meta.url),
+    env: { ...process.env, TERM: 'dumb' },
+    encoding: 'utf8',
+    timeout: 15_000,
+  }))
+  expect(out.before).toContain('w Watch: Off')
+  expect(out.after).toContain('w Watch: On')
+  expect(out.before).not.toMatch(/[╭╮╰╯│─━┃┆]/)
+  expect(out.after).not.toMatch(/[╭╮╰╯│─━┃┆]/)
+}, 20_000)

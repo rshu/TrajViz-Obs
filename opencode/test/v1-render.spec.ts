@@ -95,8 +95,9 @@ test('1.x keeps evidence indented under the selected issue and colors facts thro
     }
     console.log(JSON.stringify({spans,issues}))
   `, false)
-  expect(view.issues).toContain('\n\n    Edit: hooks/lib/state.ts')
-  expect(view.issues).toContain('\n\n  Other issues\n    2. claude plugin')
+  expect(view.issues).toContain('╭─ Issue 1/3 ─')
+  expect(view.issues).toContain('│   Edit: hooks/lib/state.ts')
+  expect(view.issues).toMatch(/\n\n  ── Other issues ─+\n    › 2\. claude plugin/)
   expect(view.spans['× Bash ' + '━'.repeat(20) + ' 88 · 5 failed']).toBe('255,0,0')
   expect(view.spans['✓ Read ' + '━'.repeat(12) + ' 51']).toBe('0,128,0')
   expect(view.spans['× Bash: validate refused · 4×']).toBe('255,0,0')

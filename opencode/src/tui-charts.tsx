@@ -95,8 +95,10 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
     const range = `#${model().axis.start}–#${model().axis.end}`
     const bins = model().tokens.bins.length
     if (!peakWidth()) return text(`Work steps ${range} · ${bins} bins`, 'info')
-    const label = `Steps ${range}` + (bins < model().axis.end + 1 ? ` · ${bins} bins` : '')
-    return text(`${label.padEnd(margin() + bins)} peak`, 'info')
+    const full = `Steps ${range}` + (bins < model().axis.end + 1 ? ` · ${bins} bins` : '')
+    const span = margin() + bins
+    const label = Bun.stringWidth(full) <= span ? full : chartLabel(`Steps ${range}`, Math.max(4, span), props.palette.ascii)
+    return text(`${label.padEnd(span)} peak`, 'info')
   }
   // Each bin plots a single real step. The four channels share one scale,
   // while their labels show individual peaks among those plotted steps.
@@ -141,7 +143,10 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
   const Context = () => <box flexDirection="column" flexShrink={0}>
     <Show when={!condensed()}>{text(peakWidth() ? 'Context occupancy' : `Context occupancy · peak per bin ${percent(model().context.max)}`, 'info')}</Show>
     <Row label={condensed() ? 'Context' : '% window'} peak={percent(model().context.max)}
-      cells={model().context.bins.map(bin=>({text:level(bin.max,100,props.palette.ascii),color:props.palette.tone('info')}))} />
+      cells={model().context.bins.map(bin => ({
+        text: level(bin.max, 100, props.palette.ascii),
+        color: props.palette.tone(bin.max !== null && bin.max >= 90 ? 'danger' : bin.max !== null && bin.max >= 80 ? 'warning' : 'info'),
+      }))} />
     <Marks cells={model().context.bins.map(bin=>bin.compactions.length?bin.unknown?'*':'C':bin.unknown?missing():' ')}
       kind="Compaction" tone="agent" zero={model().context.bins.some(bin => bin.max === 0)} />
     <Show when={!condensed()}>
@@ -171,20 +176,26 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
         frags.push({ text: ' · ' }, { text: `${compact(tool.errors)} failed`, tone: tool.errors !== null && tool.errors > 0 ? 'danger' : 'neutral' })
       }
       if (tool.unknown === null || tool.unknown > 0) frags.push({ text: ` · ${compact(tool.unknown)} unknown` })
-      return <box flexDirection="column" flexShrink={0}><Row label={tool.name} cells={cells}/><TerminalText palette={props.palette} fragments={frags}/></box>
+      return <box flexDirection="column" flexShrink={0}>
+        <Row label={tool.name} cells={cells}/>
+        <box paddingLeft={width() >= margin() + 18 ? margin() : 0} flexShrink={0}>
+          <TerminalText palette={props.palette} fragments={frags}/>
+        </box>
+      </box>
     }}</For>
     <Show when={props.onRun} fallback={text('/obs view tool_usage for the full ranking.')}>{run =>
-      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[Full tool ranking · /obs view tool_usage]</text>
+      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[v Full tool ranking]</text>
     }</Show>
   </box>
   const Agents = () => <box flexDirection="column" flexShrink={0}>
     {text('Agent work-step activity', 'info')}
     <For each={model().agents} fallback={text('No recorded activity lanes.')} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
-    {text('Active work steps; blank means no recorded activity.')}
+    <TerminalText palette={props.palette} muted>Active work steps; blank means no recorded activity.</TerminalText>
     <Show when={props.onRun} fallback={text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}>{run =>
-      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>
-        {`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}[v Agent swimlane]`}
-      </text>
+      <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
+        <Show when={model().omittedLanes}><TerminalText palette={props.palette} muted>{quantity(model().omittedLanes, 'more lane') + ' ·'}</TerminalText></Show>
+        <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>[v Agent swimlane]</text>
+      </box>
     }</Show>
   </box>
   return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={props.compact ? 0 : 1} flexShrink={0}>

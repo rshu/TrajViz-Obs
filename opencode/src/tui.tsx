@@ -11,9 +11,11 @@ import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/arg
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { CANCELLED, statusIcon, statusLineLabel } from './shared/display.js'
+import { horizontalRule, lineGaugeParts, sectionRule } from './shared/tui-widgets.js'
+import { FrameBox, phaseRatio, scrollbarOptions } from './tui-frame.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, percent, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
@@ -251,7 +253,15 @@ export function setup(context: Plugin.Context): () => void {
   const openURL = (value: string) => openDashboard(value, notice)
 
   const palette = () => terminalPalette(context.theme)
-  const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>
+  const Action = (props: { label: string; run(): void; tone?: Tone | 'muted' }): ReturnType<typeof Text> => {
+    const parts = () => /^(\S+)(\s+.*)?$/.exec(props.label)
+    const key = () => parts()?.[1] ?? props.label
+    const rest = () => parts()?.[2] ?? ''
+    const fg = () => props.tone === 'muted' ? palette().muted : props.tone ? palette().tone(props.tone) : palette().tone('info')
+    return <text fg={palette().muted} onMouseDown={props.run}>
+      [<span style={{ fg: fg() }}><b>{key()}</b></span><span style={{ fg: fg() }}>{rest()}</span>]
+    </text>
+  }
   const Text = (props: { children: string; muted?: boolean; tone?: Tone }) => <TerminalText palette={palette()} muted={props.muted} tone={props.tone}>{props.children}</TerminalText>
 
   let openResult: string | undefined
@@ -312,7 +322,8 @@ export function setup(context: Plugin.Context): () => void {
           createEffect(() => { if (!current()) controls.cancel() })
           const terminal = useTerminalDimensions()
           const fix = action === 'fix'
-          const [width, setWidth] = createSignal(24)
+          const [measured, setMeasured] = createSignal(0)
+          const width = () => Math.max(24, measured() || Math.min(96, terminal().width - 12))
           const rows = createMemo(() => dialogRows(question.message, width(), Math.max(3, Math.floor(terminal().height * 0.75) - 10)))
           // Submit and confirm must be separate key presses. Bind only after
           // this dialog mounts, and ignore repeats from a held Enter key.
@@ -323,28 +334,52 @@ export function setup(context: Plugin.Context): () => void {
           })
           context.keymap.layer(() => ({
             mode: 'global', priority: 10, enabled: () => ready() && confirmation() === controls,
-            commands: ['return', 'y'].map(bind => ({
-              bind, title: 'Accept confirmation',
-              run: (_, event) => {
-                if (!ready() || confirmation() !== controls || (event?.eventType && event.eventType !== 'press') || event?.repeated) return
-                accept()
-              },
-            })),
+            commands: [
+              ...['return', 'y'].map(bind => ({
+                bind, title: 'Accept confirmation',
+                run: (_: unknown, event?: { eventType?: string; repeated?: boolean }) => {
+                  if (!ready() || confirmation() !== controls || (event?.eventType && event.eventType !== 'press') || event?.repeated) return
+                  accept()
+                },
+              })),
+              { bind: 'j', title: 'Scroll confirmation down', run: () => controls.move(1) },
+              { bind: 'k', title: 'Scroll confirmation up', run: () => controls.move(-1) },
+              { bind: 'home', title: 'Top of confirmation', run: () => scroll?.scrollTo(0) },
+              { bind: 'end', title: 'Bottom of confirmation', run: () => scroll?.scrollTo(scroll.scrollHeight) },
+            ],
           }))
-          return <box flexDirection="column" gap={1} padding={1}>
-            <Text tone="info">{safeText(question.title)}</Text>
-            <scrollbox ref={scroll} height={rows()} scrollX={false}
-              onSizeChange={() => setWidth(Math.max(8, (scroll?.width ?? 26) - 2))}>
+          let savedScroll = 0
+          const bindScroll = (el: ScrollBoxRenderable | undefined) => {
+            if (scroll && scroll !== el) savedScroll = scroll.scrollTop
+            scroll = el
+            if (el && savedScroll > 0) queueMicrotask(() => { if (scroll === el) el.scrollTo(savedScroll) })
+          }
+          const bordered = () => terminal().height >= 22 && terminal().width >= 48
+          const tight = () => terminal().height < 24
+          const accentTone = (): Tone => action === 'cleanup' ? 'danger' : fix || action === 'update' ? 'warning' : 'info'
+          const ruleW = () => Math.max(8, width() - (bordered() ? 2 : 0))
+          return <FrameBox mode={bordered() ? 'rounded' : 'none'} color={palette().tone(accentTone())} ascii={palette().ascii}
+            gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
+            <box flexDirection="column" flexShrink={0}>
+              <text fg={palette().tone(accentTone())} wrapMode="word"><b>{safeText(question.title)}</b></text>
+              <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
+            </box>
+            <scrollbox ref={bindScroll} height={rows()} scrollX={false}
+              verticalScrollbarOptions={scrollbarOptions(palette().tone(accentTone()))}
+              onSizeChange={() => setMeasured(Math.max(8, (scroll?.width ?? 26) - 2))}>
               <Show when={fix} fallback={<Text>{safeText(question.message)}</Text>}>
                 <For each={fixPreviewRows(question.message)}>{row => <Text tone={row.tone}>{row.text}</Text>}</For>
               </Show>
             </scrollbox>
-            <box flexDirection="row" flexWrap="wrap" gap={2}>
-              <Action label="x Cancel" run={controls.cancel} />
-              <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'r Run'} run={accept} />
+            <box flexDirection="column" flexShrink={0}>
+              <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
+              <box flexDirection="row" flexWrap="wrap" gap={2}>
+                <Action label="x Cancel" tone="muted" run={controls.cancel} />
+                <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'r Run'} tone={accentTone()} run={accept} />
+              </box>
+              <Text muted>Enter/y accept · Esc/n/x cancel · ↑↓ j/k PgUp/PgDn scroll</Text>
             </box>
-            <Text muted>Enter/y accept · Esc/n/x cancel · ↑↓ scroll</Text>
-          </box>
+          </FrameBox>
         }
         context.ui.dialog.show(() => <Confirmation />, () => finish(false, false))
         context.ui.dialog.set({ size: 'large', centered: true })
@@ -389,15 +424,26 @@ export function setup(context: Plugin.Context): () => void {
     onMount(() => setResultID(props.runID))
     onCleanup(() => { visible = false; if (resultID() === props.runID) setResultID(undefined) })
     const terminal = useTerminalDimensions()
-    const [width, setWidth] = createSignal(24)
+    const [measured, setMeasured] = createSignal(0)
+    const width = () => Math.max(24, measured() || Math.min(96, terminal().width - 12))
     const snapshot = () => { const value = job()?.snapshot; return value && !value.empty ? value : undefined }
     let scroll: ScrollBoxRenderable | undefined
+    let savedScroll = 0
+    const bindScroll = (el: ScrollBoxRenderable | undefined) => {
+      if (scroll && scroll !== el) savedScroll = scroll.scrollTop
+      scroll = el
+      if (el && savedScroll > 0) queueMicrotask(() => { if (scroll === el) el.scrollTo(savedScroll) })
+    }
+    const bordered = () => terminal().height >= 22 && terminal().width >= 48
+    const tight = () => terminal().height < 24
     const bodyText = createMemo(() => resultText(job(), width(), Bun.stringWidth) || 'Loading…')
     const bodyHeight = createMemo(() => {
-      const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - 11)
+      const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - (bordered() ? 13 : 11))
       return snapshot() || page() || props.retry?.() ? maximum : dialogRows(bodyText(), width(), maximum)
     })
+    const ownsModal = () => visible && !disposed && !confirmation() && resultID() === props.runID
     const livePane = () => {
+      if (!ownsModal()) return
       const current = job()
       const base = active()
       if (!base || current?.sessionID !== base) { notice('Return to the result’s session to open its live pane.'); return }
@@ -405,23 +451,33 @@ export function setup(context: Plugin.Context): () => void {
       if (current.targetID) selectPaneTarget(base, current.targetID)
       context.ui.dialog.clear(); void command('pane')
     }
-    const browser = () => { const url = job()?.url; if (url) void openURL(url) }
-    const retryFailed = () => {
-      const args = job()?.args
-      if (!args) return
-      context.ui.dialog.clear(); void command(args)
+    const browser = () => { if (!ownsModal()) return; const url = job()?.url; if (url) void openURL(url) }
+    const cancelPending = () => {
+      if (!ownsModal()) return
+      const current = job()
+      if (!current?.pending) return
+      if (current.sessionID !== (active() ?? 'home')) return notice('Return to the result’s session to cancel it.')
+      void cancel(current.sessionID)
     }
-    const runDoctor = () => { context.ui.dialog.clear(); void command('doctor') }
+    const retryFailed = () => {
+      if (!ownsModal()) return
+      const current = job()
+      if (!current?.args) return
+      if (current.sessionID !== (active() ?? 'home')) return notice('Return to the result’s session to retry it.')
+      context.ui.dialog.clear(); void command(current.args)
+    }
+    const runDoctor = () => { if (!ownsModal()) return; context.ui.dialog.clear(); void command('doctor') }
+    const closeModal = () => { if (!ownsModal()) return; context.ui.dialog.clear() }
     context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => visible && resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel running command or copy result', enabled: () => !!job()?.pending || !!copy(),
-        run: () => job()?.pending ? cancel(job()?.sessionID) : copyResult() },
+        run: () => job()?.pending ? cancelPending() : copyResult() },
       { bind: 'r', title: 'Retry failed command', enabled: () => !job()?.pending && !!job()?.error, run: retryFailed },
       { bind: 'd', title: 'Run /obs doctor', enabled: () => !job()?.pending && !!job()?.error, run: runDoctor },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
       { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
       { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
-      { bind: 'x', title: 'Close result', run: () => context.ui.dialog.clear() },
+      { bind: 'x', title: 'Close result', run: closeModal },
       ...['down', 'j'].map(bind => ({ bind, title: 'Scroll down', run: () => scroll?.scrollBy(1) })),
       ...['up', 'k'].map(bind => ({ bind, title: 'Scroll up', run: () => scroll?.scrollBy(-1) })),
       { bind: 'pagedown', title: 'Next page', run: () => scroll?.scrollBy(Math.max(1, bodyHeight() - 1)) },
@@ -429,32 +485,54 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'home', title: 'Start of result', run: () => scroll?.scrollTo(0) },
       { bind: 'end', title: 'End of result', run: () => scroll?.scrollTo(scroll.scrollHeight) },
     ] }))
-    return <box flexDirection="column" gap={1} padding={1}>
-      <Text tone={job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral'}>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed())) + elapsed()}</Text>
-      <scrollbox ref={scroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}} onSizeChange={() => setWidth(Math.max(8,(scroll?.width ?? 26)-2))}>
+    const ruleW = () => Math.max(8, width() - (bordered() ? 2 : 0))
+    const canOpenPane = () => !job()?.pending && !!active() && job()?.sessionID !== 'home'
+    const progressRatio = () => job()?.pending ? phaseRatio(job()?.text) : null
+    const progressParts = () => lineGaugeParts(progressRatio(), Math.min(28, Math.max(8, width() - 6)), palette().ascii)
+    return <FrameBox mode={bordered() ? 'rounded' : 'none'}
+      color={palette().tone(job()?.error && !job()?.pending ? 'danger' : 'info')} ascii={palette().ascii}
+      gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
+      <box flexDirection="column" flexShrink={0}>
+        <text fg={palette().tone(job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral')} wrapMode="word">
+          <b>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
+        </text>
         <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
+        <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
+      </box>
+      <scrollbox ref={bindScroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}}
+        verticalScrollbarOptions={scrollbarOptions(palette().tone(job()?.error && !job()?.pending ? 'danger' : 'info'))}
+        onSizeChange={() => setMeasured(Math.max(8,(scroll?.width ?? 26)-2))}>
+        <Show when={progressRatio() !== null}>
+          <text wrapMode="none">
+            <span style={{ fg: palette().tone('info') }}>{progressParts().filled}</span>
+            <span style={{ fg: palette().muted }}>{progressParts().unfilled}</span>
+          </text>
+        </Show>
         <Show when={props.retry?.()} fallback={
           <Show when={job()?.error && !job()?.pending} fallback={<TerminalText palette={palette()} fragments={resultFragments(bodyText(),job()?.snapshot,job()?.data)}/>}>
-            <Text tone="danger">{bodyText()}</Text>
+            <Text tone="danger">{bodyText().startsWith('× ') ? bodyText() : '× ' + bodyText()}</Text>
           </Show>
         }>
           {text => <Text>{text()}</Text>}
         </Show>
         <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
-      <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
-        <Show when={job()?.pending}><Action label="c Cancel" run={() => { void cancel(job()?.sessionID) }} /></Show>
-        <Show when={!job()?.pending && job()?.error}><Action label="r Retry" run={retryFailed} /></Show>
-        <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" run={runDoctor} /></Show>
-        <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
-        <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
-        <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
-        <Show when={job()?.url}><Action label="o Open URL" run={browser} /></Show>
-        <Show when={!job()?.pending}><Action label="p Open in pane" run={livePane} /></Show>
-        <Action label="x Close" run={() => context.ui.dialog.clear()} />
+      <box flexDirection="column" flexShrink={0}>
+        <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
+        <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
+          <Show when={job()?.pending}><Action label="c Cancel" tone="warning" run={cancelPending} /></Show>
+          <Show when={!job()?.pending && job()?.error}><Action label="r Retry" tone="info" run={retryFailed} /></Show>
+          <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" tone="info" run={runDoctor} /></Show>
+          <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
+          <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
+          <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
+          <Show when={job()?.url}><Action label="o Open URL" tone="success" run={browser} /></Show>
+          <Show when={canOpenPane()}><Action label="p Open in pane" run={livePane} /></Show>
+          <Action label="x Close" tone="muted" run={closeModal} />
+        </box>
+        <Text muted>↑↓ j/k PgUp/PgDn scroll · Esc close</Text>
       </box>
-      <Text muted>↑↓ j/k PgUp/PgDn scroll · Esc close</Text>
-    </box>
+    </FrameBox>
   }
 
   async function execute(args: string, base: string, presentation: 'dialog' | 'pane', back?: PageRequest, priorPages?: ViewPages): Promise<void> {
@@ -745,7 +823,9 @@ export function setup(context: Plugin.Context): () => void {
   }
 
   function HealthGrid(props: { snapshot: Snapshot; width: number }) {
-    const healthWidth = () => props.width < 48 ? props.width : Math.floor((props.width - 2) / 2)
+    const framed = () => props.width >= 48
+    const innerWidth = () => framed() ? Math.max(12, props.width - 4) : props.width
+    const healthWidth = () => innerWidth() < 44 ? innerWidth() : Math.floor((innerWidth() - 2) / 2)
     const rows = createMemo(() => props.snapshot.health.map(row => {
       const tone = healthRowTone(props.snapshot, row)
       const symbol = statusIcon(tone === 'neutral' ? 'unknown' : tone)
@@ -759,8 +839,25 @@ export function setup(context: Plugin.Context): () => void {
     const legend = createMemo(() => {
       const tones = new Set(rows().map(row => row.tone))
       const title = ['Health', tones.has('success') && '✓ Good', tones.has('warning') && '! Warning',
-        tones.has('danger') && '× Needs attention'].filter(Boolean).join('   ')
-      return Bun.stringWidth(title) <= props.width ? title : 'Health'
+        tones.has('danger') && '× Needs attention'].filter(Boolean).join(' · ')
+      return Bun.stringWidth(title) <= innerWidth() - 2 ? title : 'Health'
+    })
+    const gauges = createMemo(() => {
+      const items: { label: string; pctText: string; ratio: number; tone: Tone }[] = []
+      const ctxPct = props.snapshot.context.current_pct
+      const peakPct = props.snapshot.context.peak_pct
+      if (typeof ctxPct === 'number' && Number.isFinite(ctxPct)) {
+        const cur = percent(ctxPct)
+        const peak = typeof peakPct === 'number' && Number.isFinite(peakPct) && Math.round(peakPct) > Math.round(ctxPct) && innerWidth() >= 64
+          ? ` (peak ${percent(peakPct)})` : ''
+        items.push({ label: 'Context', pctText: cur + peak, ratio: ctxPct / 100, tone: metricTone(props.snapshot, 'Context') })
+      }
+      const cacheRow = props.snapshot.health.find(r => /cache[\s_]*efficien/i.test(r.metric))
+      const cacheMatch = cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
+      if (cacheRow && cacheMatch) {
+        items.push({ label: 'Cache', pctText: cacheRow.label.trim(), ratio: Number(cacheMatch[1]) / 100, tone: healthRowTone(props.snapshot, cacheRow) })
+      }
+      return items
     })
     const stats = createMemo(() => [...overviewMetrics(props.snapshot),
       { label: 'p95', value: duration(props.snapshot.timing.p95_step_s) }].map(item => {
@@ -769,26 +866,43 @@ export function setup(context: Plugin.Context): () => void {
     }))
     const cellWidth = createMemo(() => {
       const longest = Math.max(...stats().map(item => Bun.stringWidth(item.label + ' ' + item.value)))
-      const cols = Math.min(4, Math.max(1, Math.floor((props.width + 2) / (longest + 2))))
-      return Math.floor((props.width + 2) / cols) - 2
+      const cols = Math.min(4, Math.max(1, Math.floor((innerWidth() + 2) / (longest + 2))))
+      return Math.floor((innerWidth() + 2) / cols) - 2
     })
-    return <box flexDirection="column" flexShrink={0}>
-      <Text tone="info">{legend()}</Text>
+    const gaugeBarWidth = () => innerWidth() >= 68 ? 14 : innerWidth() >= 52 ? 10 : 8
+    return <FrameBox mode={framed() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
+      title={framed() ? ` ${legend()} ` : undefined} titleColor={palette().tone('info')}>
+      <Show when={!framed()}><Text tone="info">{legend()}</Text></Show>
       <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
-        <For each={rows()}>{row => <box width={healthWidth()}><Text muted={row.tone === 'neutral'} tone={row.tone}>{row.text}</Text></box>}</For>
+        <For each={rows()}>{row => <box width={healthWidth()}><Text muted={row.tone === 'neutral'} tone={row.tone}>{chartLabel(row.text, healthWidth(), palette().ascii)}</Text></box>}</For>
       </box>
+      <Show when={gauges().length > 0 && innerWidth() >= 26}>
+        <box flexDirection="row" flexWrap="wrap" columnGap={3} flexShrink={0}>
+          <For each={gauges()}>{g => {
+            const parts = () => lineGaugeParts(g.ratio, gaugeBarWidth(), palette().ascii)
+            return <text wrapMode="none" flexShrink={0}>
+              <span style={{ fg: palette().muted }}>{g.label + ' '}</span>
+              <span style={{ fg: palette().tone(g.tone) }}>{parts().filled}</span>
+              <span style={{ fg: palette().muted }}>{parts().unfilled}</span>
+              <span style={{ fg: palette().tone(g.tone) }}><b>{' ' + g.pctText}</b></span>
+            </text>
+          }}</For>
+        </box>
+      </Show>
       <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
         <For each={stats()}>{metric => <box width={cellWidth()}>
-          <TerminalText palette={palette()} fragments={[
-            { text: metric.label + ' ' }, { text: safeText(metric.value), tone: metric.tone, emphasis: 'value' },
-          ]} />
+          <text wrapMode="word" flexShrink={0}>
+            <span style={{ fg: palette().muted }}>{metric.label + ' '}</span>
+            <span style={{ fg: palette().tone(metric.tone) }}><b>{safeText(metric.value)}</b></span>
+          </text>
         </box>}</For>
       </box>
-    </box>
+    </FrameBox>
   }
 
   function DiagnosticSection(props: { section: Section; snapshot?: Snapshot; width: number; compact: boolean; nav: ReturnType<typeof issueNavigation> }) {
     const trend = () => !!props.snapshot && props.section.title.startsWith('Trends')
+    const framedTrend = () => trend() && props.width >= 72
     // Keep each ranked step with its value when the next pair would wrap.
     const sectionText = () => props.section.lines.map(line => {
       if (props.section.title !== 'Hotspots' || Bun.stringWidth(line) <= props.width) return line
@@ -801,30 +915,109 @@ export function setup(context: Plugin.Context): () => void {
       return rows.join('\n')
     }).join('\n')
     const issues = () => props.nav.current() && ['Top issues','Issues'].includes(props.section.title)
+    const sectionTone = (): Tone | undefined => {
+      const title = props.section.title
+      if (title === 'Before and after') return comparisonTone(props.snapshot?.auto_fix_comparison?.status)
+      if (['Data quality', 'Repeated edits', 'Searches without results', 'Repeated searches', 'Premature compactions'].includes(title)) return 'warning'
+      if (['Failures and recovery', 'Error clusters', 'Failure chains'].includes(title)) return 'danger'
+      if (title === 'Tool outcomes' && props.snapshot) return metricTone(props.snapshot, 'Tools')
+      if (title === 'Context' && props.snapshot) return metricTone(props.snapshot, 'Context')
+      if (title === 'Hotspots') return 'info'
+      if (['Top issues', 'Issues'].includes(title) && sectionText() === 'No observed issues.') return 'success'
+      return undefined
+    }
+    const tokenRows = createMemo(() => {
+      if (!props.snapshot || props.section.title !== 'Token use' || props.width < 40) return null
+      const total = props.snapshot.tokens.total
+      if (!total || !Number.isFinite(total)) return null
+      const entries = Object.entries(props.snapshot.tokens).filter(([k]) => k !== 'total')
+      const rows = entries.map(([k, v]) => ({
+        label: k.replaceAll('_', ' '),
+        value: typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('en-US') : '—',
+        ratio: typeof v === 'number' && Number.isFinite(v) ? v / total : null,
+        share: typeof v === 'number' && Number.isFinite(v) ? `${Math.round((v / total) * 100)}%` : '',
+      }))
+      const valW = Math.max(0, ...rows.map(r => r.value.length))
+      return rows.map(r => ({ ...r, padded: r.value.padStart(valW) }))
+    })
+    const hideHeading = () => framedTrend() || issues() || ['Health', 'Data quality', 'Before and after'].includes(props.section.title)
+      || (props.section.title === 'Context' && props.width >= 50)
+    const fallbackText = () => ['Top issues', 'Issues'].includes(props.section.title) && sectionText() === 'No observed issues.'
+      ? '✓ No observed issues.' : sectionText()
+    const firstSpawnAgent = () => props.snapshot?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)
     return <box flexDirection="column" flexShrink={0}>
-      <Show when={!trend() && !issues() && !['Health', 'Data quality'].includes(props.section.title)}><Text tone="info">{props.section.title}</Text></Show>
-      <Switch fallback={<Text muted={props.section.title==='Notes'} tone={props.section.title==='Before and after' ? comparisonTone(props.snapshot?.auto_fix_comparison?.status) : props.section.title === 'Data quality' ? 'warning' : undefined}>{sectionText()}</Text>}>
-        <Match when={props.section.stepAt || props.section.citations?.length}>
-          <TerminalSteps nav={props.nav} section={props.section} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
+      <Show when={!hideHeading()}>
+        <text fg={palette().tone('info')} wrapMode="none" truncate>{props.width >= 28 ? sectionRule(props.section.title, props.width, '', palette().ascii) : props.section.title}</text>
+      </Show>
+      <Switch fallback={<Text muted={props.section.title === 'Notes' || props.section.title === 'Unavailable'} tone={sectionTone()}>{fallbackText()}</Text>}>
+        <Match when={props.section.title === 'Before and after'}>
+          <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone(comparisonTone(props.snapshot?.auto_fix_comparison?.status))} ascii={palette().ascii}>
+            <Text tone={comparisonTone(props.snapshot?.auto_fix_comparison?.status)}>{sectionText()}</Text>
+          </FrameBox>
         </Match>
-        <Match when={trend()}><TerminalCharts snapshot={props.snapshot!} width={props.width} palette={palette()} mode="overview" compact={props.compact}/></Match>
+        <Match when={props.section.title === 'Data quality'}>
+          <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone('warning')} ascii={palette().ascii}>
+            <Text tone="warning">{sectionText()}</Text>
+          </FrameBox>
+        </Match>
+        <Match when={props.snapshot && props.section.title === 'Context'}>
+          <box flexDirection="column" flexShrink={0}>
+            <For each={props.section.lines}>{(line, idx) =>
+              <Text tone={idx() === 0 ? metricTone(props.snapshot!, 'Context') : undefined} muted={idx() > 0 && line.startsWith('Window')}>{line}</Text>
+            }</For>
+          </box>
+        </Match>
+        <Match when={tokenRows()}>
+          {rows => <box flexDirection="column" flexShrink={0}>
+            <For each={rows()}>{row => {
+              const parts = () => lineGaugeParts(row.ratio, Math.min(12, Math.max(6, props.width - 36)), palette().ascii)
+              return <text wrapMode="none" flexShrink={0}>
+                <span style={{ fg: palette().muted }}>{row.label.padEnd(12)}</span>
+                <span style={{ fg: palette().tone('info') }}>{parts().filled}</span>
+                <span style={{ fg: palette().muted }}>{parts().unfilled}</span>
+                <span style={{ fg: palette().base }}>{' ' + row.padded}</span>
+                <Show when={row.share}><span style={{ fg: palette().muted }}>{' ' + row.share.padStart(4)}</span></Show>
+              </text>
+            }}</For>
+          </box>}
+        </Match>
+        <Match when={props.section.stepAt || props.section.citations?.length}>
+          <TerminalSteps nav={props.nav} section={props.section} width={props.width} ascii={palette().ascii} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
+        </Match>
+        <Match when={trend()}>
+          <FrameBox mode={framedTrend() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
+            title={framedTrend() ? ' Trends · earlier → later ' : undefined} titleColor={palette().tone('info')}>
+            <TerminalCharts snapshot={props.snapshot!} width={framedTrend() ? Math.max(8, props.width - 4) : props.width} palette={palette()} mode="overview" compact={props.compact}/>
+          </FrameBox>
+        </Match>
         <Match when={props.snapshot && props.section.title === 'Health'}>
           <HealthGrid snapshot={props.snapshot!} width={props.width} />
         </Match>
         <Match when={issues()}>
           <TerminalIssues nav={props.nav} overview={props.section.title === 'Top issues'}
-            total={props.snapshot?.counts.issues} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
+            total={props.snapshot?.counts.issues} width={props.width} ascii={palette().ascii}
+            color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
         </Match>
         <Match when={props.snapshot && props.section.title==='Agents'}>
-          <For each={props.snapshot?.agents??[]} fallback={<Text>No agent activity recorded.</Text>}>{agent=><box flexDirection="column" flexShrink={0}>
-            <Text tone="agent">{`${agent.label}${agent.type?` (${agent.type})`:''}`}</Text>
-            <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}>
-              <text fg={palette().tone('info')} onMouseDown={() => props.nav.run('step ' + agent.spawned_by_step)}>{`[Spawned at step #${agent.spawned_by_step}]`}</text>
-            </Show>
-            <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
-            <Text tone={agentFailureTone(agent)}>{[statusIcon(agentFailureTone(agent)), failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)].filter(Boolean).join(' ')}</Text>
-            <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
-          </box>}</For>
+          <box flexDirection="column" flexShrink={0} gap={1}>
+            <For each={props.snapshot?.agents??[]} fallback={<Text muted>No agent activity recorded.</Text>}>{agent => {
+              const count = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
+              const showFail = count !== 0 || !!agent.unknown_outcomes
+              return <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone('agent')} ascii={palette().ascii}>
+                <text fg={palette().tone('agent')} wrapMode="word"><b>{safeText(`${agent.label}${agent.type?` (${agent.type})`:''}`)}</b></text>
+                <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}>
+                  <text fg={palette().tone('info')} onMouseDown={() => props.nav.run('step ' + agent.spawned_by_step)}>
+                    {`[${agent === firstSpawnAgent() ? 'g ' : ''}Spawned at step #${agent.spawned_by_step}]`}
+                  </text>
+                </Show>
+                <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
+                <Show when={showFail}>
+                  <Text tone={agentFailureTone(agent)}>{[statusIcon(agentFailureTone(agent)), failures(count, agent.unknown_outcomes)].filter(Boolean).join(' ')}</Text>
+                </Show>
+                <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
+              </FrameBox>
+            }}</For>
+          </box>
         </Match>
       </Switch>
       <Show when={props.section.actions?.length}>
@@ -870,7 +1063,7 @@ export function setup(context: Plugin.Context): () => void {
       if (expandedTitle()) scroll?.scrollTo(0)
     }
     const heading = () => !longTitle() ? provenance() : expandedTitle() ? sessionLabel() + ' [s Hide title]'
-      : chartLabel(provenance(), width() - 4) + ' [s]'
+      : chartLabel(provenance(), width() - 4, palette().ascii) + ' [s]'
     const shortActions = () => width() < (lastResult(props.panel.sessionID) ? 62 : 53)
     const selectTab = (tab: number) => {
       if (tab !== state.tab) paneAction(props.panel.sessionID, 'pane.tab', () => update(draft => { draft.tab = tab }))
@@ -917,7 +1110,7 @@ export function setup(context: Plugin.Context): () => void {
         : columns < 44 ? 'Focused · Esc prompt · Tab'
         : `Focused · Esc prompt · ${columns >= 54 ? 'Tab/Shift+Tab' : 'Tab'} · ${scrollKeys}`
       const timestamp = known() ? ' · ' + localTime(known()!.generated_at) : ''
-      return Bun.stringWidth(hint + timestamp) <= columns ? hint + timestamp : chartLabel(hint, columns)
+      return Bun.stringWidth(hint + timestamp) <= columns ? { hint, timestamp } : { hint: chartLabel(hint, columns, palette().ascii), timestamp: '' }
     }
     onMount(() => {
       const panel = props.panel
@@ -962,7 +1155,7 @@ export function setup(context: Plugin.Context): () => void {
             const step = known()?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)?.spawned_by_step
             if (step !== undefined) nav.run('step ' + step)
           } },
-        { bind: 'v', title: 'Inspect agent swimlane', enabled: () => state.tab === 4 && !!known(), run: () => nav.run('view agent_swimlane') },
+        { bind: 'v', title: 'Inspect tool ranking or agent swimlane', enabled: () => (state.tab === 1 || state.tab === 4) && !!known(), run: () => nav.run(state.tab === 1 ? 'view tool_usage' : 'view agent_swimlane') },
         { bind: 'r', title: 'Refresh', run: manualRefresh },
         { bind: 'l', title: 'Reopen last result', run: () => command('last') },
         { bind: 'c', title: 'Cancel loading', enabled: () => !!pending(), run: () => cancel(props.panel.sessionID) },
@@ -972,37 +1165,87 @@ export function setup(context: Plugin.Context): () => void {
         { bind: 'x', title: 'Close pane', run: close },
       ],
     }))
+    const tabChartTitle = () => state.tab === 1 ? ' Tools ' : state.tab === 4 ? ' Agent activity ' : ' Context '
+    const framedTabChart = () => width() >= 50
+    const issueCount = () => known()?.counts.issues ?? known()?.issues.length ?? 0
+    const tabTitle = (index: number) => {
+      const base = tabLabel(index, width(), state.tab === index)
+      if (index === 2 && issueCount() > 0 && width() >= 76) return `${base} (${issueCount()})`
+      return base
+    }
+    const chromeRule = () => terminal().height >= 24 && width() >= 24
+    const pendingPhaseRatio = () => phaseRatio(pending()?.text)
+    const pendingPhaseParts = () => lineGaugeParts(pendingPhaseRatio(), Math.min(24, Math.max(8, width() - 10)), palette().ascii)
     return <box flexDirection="column" flexGrow={1} minHeight={0} paddingX={1} onMouseDown={() => props.panel.focus()}>
       <box id="obs-pane-tabs" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={1} rowGap={0}>
-        <For each={TABS}>{(_, index) => <text fg={palette().tone(state.tab===index()?'info':'neutral')} onMouseDown={() => selectTab(index())}>{tabLabel(index(), width(), state.tab === index())}</text>}</For>
+        <For each={TABS}>{(_, index) => {
+          const activeTab = () => state.tab === index()
+          const hasAlert = () => index() === 2 && issueCount() > 0 && !activeTab()
+          return <text fg={activeTab() ? palette().tone('info') : hasAlert() ? palette().tone('warning') : palette().muted}
+            onMouseDown={() => selectTab(index())}>
+            <Show when={activeTab()} fallback={tabTitle(index())}><b>{tabTitle(index())}</b></Show>
+          </text>
+        }}</For>
       </box>
       <box id="obs-pane-actions" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={1} rowGap={0}>
         <Show when={pending()} fallback={<Action label={shortActions() ? 'r' : 'r Refresh'} run={() => { void manualRefresh() }} />}>
-          <Action label={width() < 44 ? 'c' : 'c Cancel'} run={() => { void cancel(props.panel.sessionID) }} />
+          <Action label={width() < 44 ? 'c' : 'c Cancel'} tone="warning" run={() => { void cancel(props.panel.sessionID) }} />
         </Show>
-        <Action label={width() < 34 ? 'w' : shortActions() ? (settings.watch ? 'w On' : 'w Off') : `w ${watchLabel(settings.watch)}`} run={() => { void command('watch') }} />
+        <Action label={width() < 34 ? 'w' : shortActions() ? (settings.watch ? 'w On' : 'w Off') : `w ${watchLabel(settings.watch)}`}
+          tone={settings.watch ? 'success' : 'muted'} run={() => { void command('watch') }} />
         <Action label={width() < 40 ? 'd' : narrow() ? 'd Web' : 'd Dashboard'} run={() => { void command('dashboard', true) }} />
         <Show when={lastResult(props.panel.sessionID)}><Action label={shortActions() ? 'l' : 'l Last'} run={() => { void command('last') }} /></Show>
-        <Action label={shortActions() ? 'f' : narrow() ? 'f Full' : 'f Fullscreen'} run={fullscreen} />
-        <Action label="x Close" run={close} />
+        <Action label={shortActions() ? 'f' : narrow() ? 'f Full' : 'f Fullscreen'} tone="muted" run={fullscreen} />
+        <Action label="x Close" tone="muted" run={close} />
       </box>
       <text fg={palette().tone(saved() ? 'warning' : 'neutral')} flexShrink={0} wrapMode="word" onMouseDown={toggleTitle}>{safeText(heading())}</text>
-      <Show when={pending()}><Text tone="info">{statusIcon('pending') + ' ' + chartLabel(pending()?.text || 'Loading session data…', width() * 2 - 11) + elapsed()}</Text></Show>
-      <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false} contentOptions={{ gap: 1 }}>
+      <Show when={chromeRule()}>
+        <text fg={focused() ? palette().tone('info') : palette().muted} flexShrink={0} wrapMode="none" truncate>{horizontalRule(Math.max(8, props.panel.width - 2), palette().ascii)}</text>
+      </Show>
+      <Show when={pending()}><Text tone="info">{statusIcon('pending') + ' ' + chartLabel(pending()?.text || 'Loading session data…', width() * 2 - 11, palette().ascii) + elapsed()}</Text></Show>
+      <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false} contentOptions={{ gap: 1 }}
+        verticalScrollbarOptions={scrollbarOptions(focused() ? palette().tone('info') : palette().muted)}>
         <Show when={longTitle() && expandedTitle()}><Text>{sessionTitle()}</Text></Show>
-        <Show when={saved()}><Action label="0 Back to live session" run={() => { void command() }} /></Show>
-        <Show when={state.errors[id()] && !pending()}><Text tone="danger">{`× ${state.errors[id()]} Press r to retry.`}</Text></Show>
-        <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/></Show>
+        <Show when={saved()}><Action label="0 Back to live session" tone="warning" run={() => { void command() }} /></Show>
+        <Show when={state.errors[id()] && !pending()}>
+          <FrameBox mode={width() >= 32 ? 'left' : 'none'} color={palette().tone('danger')} ascii={palette().ascii}>
+            <Text tone="danger">{`× ${state.errors[id()]} Press r to retry.`}</Text>
+            <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+              <Action label="r Retry" tone="info" run={() => { void manualRefresh() }} />
+              <Action label="d Doctor" tone="muted" run={() => { void command('doctor') }} />
+            </box>
+          </FrameBox>
+        </Show>
+        <Show when={!snapshot() && pending() && pendingPhaseRatio() !== null}>
+          <FrameBox mode={width() >= 36 ? 'rounded' : 'none'} color={palette().tone('info')} ascii={palette().ascii} title=" Setup ">
+            <text wrapMode="none">
+              <span style={{ fg: palette().tone('info') }}>{pendingPhaseParts().filled}</span>
+              <span style={{ fg: palette().muted }}>{pendingPhaseParts().unfilled}</span>
+            </text>
+            <Text muted>Esc prompt · c cancel</Text>
+          </FrameBox>
+        </Show>
+        <Show when={known() && [1,4,5].includes(state.tab)}>
+          <FrameBox mode={framedTabChart() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
+            title={framedTabChart() ? tabChartTitle() : undefined} titleColor={palette().tone('info')}>
+            <TerminalCharts snapshot={known()!} width={framedTabChart() ? Math.max(8, width() - 4) : width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/>
+          </FrameBox>
+        </Show>
         <For each={snapshot() ? sections(snapshot(), state.tab, width(), 'terminal', nav.errorsOnly()) : []}>{section =>
           <DiagnosticSection section={section} snapshot={known()} width={width()} compact={compact()} nav={nav} />
         }</For>
       </scrollbox>
-      <Text muted>{footer()}</Text>
+      <text wrapMode="none" truncate flexShrink={0}>
+        <Show when={props.panel.focused && footer().hint.startsWith('Focused')} fallback={<span style={{ fg: palette().muted }}>{footer().hint + footer().timestamp}</span>}>
+          <span style={{ fg: palette().tone('info') }}><b>Focused</b></span>
+          <span style={{ fg: palette().muted }}>{footer().hint.slice('Focused'.length) + footer().timestamp}</span>
+        </Show>
+      </text>
     </box>
   }
 
   const stopPanel = context.ui.slot({ append: 'session.panel', render: panel => <Show when={panel.name === PANEL}>
-    <ErrorBoundary fallback={() => <box padding={1} flexDirection="column" gap={1}><Text>Unable to draw the obs pane.</Text><Action label="Retry" run={() => { context.ui.panel.close(); void command('pane') }} /><Action label="Close" run={() => paneAction(panel.sessionID, 'pane.close', () => panel.close())} /></box>}>
+    <ErrorBoundary fallback={() => <FrameBox mode="rounded" color={palette().tone('danger')} ascii={palette().ascii} title=" Error " padding={1} gap={1}><Text tone="danger">Unable to draw the obs pane.</Text><box flexDirection="row" columnGap={2}><Action label="Retry" run={() => { context.ui.panel.close(); void command('pane') }} /><Action label="Close" tone="muted" run={() => paneAction(panel.sessionID, 'pane.close', () => panel.close())} /></box></FrameBox>}>
       <Pane panel={panel} />
     </ErrorBoundary>
   </Show> })

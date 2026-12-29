@@ -761,7 +761,7 @@ test('a resized inline overview keeps its top issue and route to evidence above 
   await ui.press({ key: 'tab:3' })
   await ui.unmount()
   const details = await $.ui.mount({ ...event, props: { ...event.props, placement: 'inline', scroll: { offset: 0, bodyRows: 9 } } })
-  expect((await details.find({ key: 'tab:3' }))?.props.label).toBe('▸ Issues')
+  expect((await details.find({ key: 'tab:3' }))?.props.label).toBe('▸ Issues (3)')
   await details.unmount()
 })
 

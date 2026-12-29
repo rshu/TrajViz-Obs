@@ -6,6 +6,7 @@ import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from '@earendil-works/pi-tui'
 import { autoFixId, fmtSecs as duration, fmtTime, issueLabel, statusIcon, watchLabel } from '../../hooks/lib/display.js'
 import { timelineEntries, timelineNote } from '../../shared/timeline.js'
+import { horizontalRule, lineGaugeParts, scrollbarColumn, sectionRule } from '../../shared/tui-widgets.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
@@ -55,6 +56,8 @@ export class FramedComponent implements Component {
     private readonly rows: () => number,
     private readonly footer = 'Esc close',
     private readonly inset?: () => boolean,
+    private readonly title?: () => string,
+    private readonly borderTone: ThemeColor = 'border',
   ) {}
 
   invalidate(): void { this.child.invalidate() }
@@ -79,22 +82,32 @@ export class FramedComponent implements Component {
   }
 
   private frame(width: number, height: number): string[] {
+    const ascii = process.env.TERM === 'dumb'
+    const ell = ascii ? '~' : '…'
     const fit = (line: string, available: number): string => {
-      const clipped = truncateToWidth(line, available, '…')
+      const clipped = truncateToWidth(line, available, ell)
       return clipped + ' '.repeat(Math.max(0, available - visibleWidth(clipped)))
     }
     if (width < 6 || height < 3) {
       const lines = this.child.render(width)
       return Array.from({ length: height }, (_, i) => fit(i === height - 1 ? color(this.theme, 'muted', this.footer) : lines[i] ?? '', width))
     }
-    const ascii = process.env.TERM === 'dumb'
-    const edge = (value: string) => color(this.theme, 'border', value)
+    const edge = (value: string) => color(this.theme, this.borderTone, value)
     const horizontal = ascii ? '-' : '─', vertical = ascii ? '|' : '│'
     const contentWidth = width - 4
     const content = this.child.render(contentWidth)
-    const result = [edge(`${ascii ? '+' : '╭'}${horizontal.repeat(width - 2)}${ascii ? '+' : '╮'}`)]
+    const heading = safeText(this.title?.() ?? '').replace(/\n/g, ' ').trim()
+    let topBorder: string
+    if (heading && width >= 18) {
+      const topLabel = truncateToWidth(` ${heading} `, width - 6, ell)
+      const rem = Math.max(0, width - 4 - visibleWidth(topLabel))
+      topBorder = edge(`${ascii ? '+' : '╭'}${horizontal.repeat(2)}`) + color(this.theme, this.borderTone === 'warning' ? 'warning' : 'accent', topLabel) + edge(`${horizontal.repeat(rem)}${ascii ? '+' : '╮'}`)
+    } else {
+      topBorder = edge(`${ascii ? '+' : '╭'}${horizontal.repeat(width - 2)}${ascii ? '+' : '╮'}`)
+    }
+    const result = [topBorder]
     for (let i = 0; i < height - 2; i++) result.push(`${edge(vertical)} ${fit(content[i] ?? '', contentWidth)} ${edge(vertical)}`)
-    const label = truncateToWidth(width >= visibleWidth(this.footer) + 4 ? ` ${this.footer} ` : this.footer, width - 2, '…')
+    const label = truncateToWidth(width >= visibleWidth(this.footer) + 4 ? ` ${this.footer} ` : this.footer, width - 2, ell)
     const remaining = width - 2 - visibleWidth(label)
     result.push(edge(ascii ? '+' : '╰') + edge(horizontal.repeat(Math.floor(remaining / 2))) + color(this.theme, 'muted', label) + edge(horizontal.repeat(Math.ceil(remaining / 2))) + edge(ascii ? '+' : '╯'))
     return result
@@ -106,6 +119,8 @@ export const safeText = (value: unknown): string => stripTerminalSequences(Strin
   .replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[\s\S]*?(?:\u001b\\|\u009c|$)/g, ''))
   .replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
+/** Sanitize untrusted text for a single rendered terminal line (no control sequences or newlines). */
+const inlineText = (value: unknown): string => safeText(value).replace(/\n/g, ' ')
 const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const measured = (value: number | null | undefined): string => number(value) ? value.toLocaleString('en-US') : '—'
 const compact = (value: number | null | undefined): string => {
@@ -147,14 +162,99 @@ class Lines {
   readonly lines: string[] = []
   constructor(readonly width: number, readonly theme: Theme) {}
   add(value: unknown, name: ThemeColor = 'text'): void {
-    for (const line of wrapTextWithAnsi(safeText(value), this.width)) this.lines.push(color(this.theme, name, truncateToWidth(line, this.width, '…')))
+    const ell = process.env.TERM === 'dumb' ? '~' : '…'
+    for (const line of wrapTextWithAnsi(safeText(value), this.width)) this.lines.push(color(this.theme, name, truncateToWidth(line, this.width, ell)))
   }
   clip(value: unknown, name: ThemeColor = 'text'): void {
-    this.lines.push(color(this.theme, name, truncateToWidth(safeText(value).replace(/\n/g, ' '), this.width, '…')))
+    const ell = process.env.TERM === 'dumb' ? '~' : '…'
+    this.lines.push(color(this.theme, name, truncateToWidth(safeText(value).replace(/\n/g, ' '), this.width, ell)))
   }
-  heading(value: string): void {
+  heading(value: string, badge = '', badgeTone: ThemeColor = 'muted'): void {
     if (this.lines.length && this.lines[this.lines.length - 1] !== '') this.lines.push('')
-    this.add(value, 'accent')
+    const ascii = process.env.TERM === 'dumb'
+    const cleanVal = inlineText(value)
+    const cleanBadge = inlineText(badge)
+    if (this.width < 28) { this.add(cleanVal, 'accent'); return }
+    const full = sectionRule(cleanVal, this.width, cleanBadge, ascii)
+    const rule = ascii ? '-' : '─'
+    const leadPrefix = `${rule.repeat(2)} `
+    const badgeSuffix = cleanBadge && full.endsWith(` ${cleanBadge} ${rule.repeat(2)}`) ? ` ${cleanBadge} ${rule.repeat(2)}` : ''
+    const beforeSuffix = badgeSuffix ? full.slice(0, full.length - badgeSuffix.length) : full
+    let ruleStart = beforeSuffix.length
+    while (ruleStart > leadPrefix.length && beforeSuffix[ruleStart - 1] === rule) ruleStart--
+    if (ruleStart >= beforeSuffix.length || ruleStart <= leadPrefix.length) { this.add(full, 'accent'); return }
+    const leadPart = beforeSuffix.slice(0, ruleStart)
+    const mid = beforeSuffix.slice(ruleStart)
+    if (badgeSuffix) {
+      this.lines.push(
+        color(this.theme, 'accent', leadPart) +
+        color(this.theme, 'borderMuted', mid) +
+        color(this.theme, badgeTone, ` ${cleanBadge} `) +
+        color(this.theme, 'borderMuted', rule.repeat(2)),
+      )
+      return
+    }
+    this.lines.push(color(this.theme, 'accent', leadPart) + color(this.theme, 'borderMuted', mid))
+  }
+  rule(toneName: ThemeColor = 'borderMuted'): void {
+    this.lines.push(color(this.theme, toneName, horizontalRule(this.width, process.env.TERM === 'dumb')))
+  }
+}
+
+function boldColor(theme: Theme, name: ThemeColor, text: string): string {
+  if (process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb') return text
+  const maybeBold = (theme as { bold?: (s: string) => string }).bold
+  const styled = typeof maybeBold === 'function' ? maybeBold(text) : text
+  return color(theme, name, styled)
+}
+
+function gaugeText(ratio: number | null | undefined, width: number, shade: ThemeColor, theme: Theme): string {
+  const parts = lineGaugeParts(ratio, width, process.env.TERM === 'dumb')
+  return (parts.filled ? color(theme, shade, parts.filled) : '') + (parts.unfilled ? color(theme, 'borderMuted', parts.unfilled) : '')
+}
+
+function issueCallout(
+  out: Lines,
+  borderTone: ThemeColor,
+  headline: string,
+  bodyLines: { text: string; tone?: ThemeColor; raw?: string }[],
+  footer: string,
+): void {
+  const ascii = process.env.TERM === 'dumb'
+  const ell = ascii ? '~' : '…'
+  if (out.width < 40 || ascii) {
+    out.add(headline, borderTone)
+    for (const row of bodyLines) {
+      if (row.raw) out.lines.push(truncateToWidth(row.raw, out.width, ell))
+      else out.add(row.text, row.tone ?? 'text')
+    }
+    if (footer) out.clip(footer, 'accent')
+    return
+  }
+  const inner = out.width - 4
+  const edge = (s: string) => color(out.theme, borderTone, s)
+  const titleLabel = truncateToWidth(` ${inlineText(headline)} `, Math.max(4, out.width - 5), ell)
+  const topRem = Math.max(0, out.width - 3 - visibleWidth(titleLabel))
+  out.lines.push(edge('╭─') + boldColor(out.theme, borderTone, titleLabel) + edge('─'.repeat(topRem) + '╮'))
+  for (const row of bodyLines) {
+    if (row.raw) {
+      const clipped = truncateToWidth(row.raw.replace(/\n/g, ' '), inner, ell)
+      const pad = ' '.repeat(Math.max(0, inner - visibleWidth(clipped)))
+      out.lines.push(edge('│') + ' ' + clipped + pad + ' ' + edge('│'))
+      continue
+    }
+    for (const wrapped of wrapTextWithAnsi(safeText(row.text), inner)) {
+      const clipped = truncateToWidth(wrapped, inner, ell)
+      const pad = ' '.repeat(Math.max(0, inner - visibleWidth(clipped)))
+      out.lines.push(edge('│') + ' ' + color(out.theme, row.tone ?? 'text', clipped) + pad + ' ' + edge('│'))
+    }
+  }
+  if (footer) {
+    const footLabel = truncateToWidth(` ${inlineText(footer)} `, Math.max(4, out.width - 5), ell)
+    const botRem = Math.max(0, out.width - 3 - visibleWidth(footLabel))
+    out.lines.push(edge('╰─') + color(out.theme, 'accent', footLabel) + edge('─'.repeat(botRem) + '╯'))
+  } else {
+    out.lines.push(edge('╰' + '─'.repeat(out.width - 2) + '╯'))
   }
 }
 
@@ -162,15 +262,23 @@ class Lines {
 export function fixPreviewLines(message: string, width: number, theme: Theme): string[] {
   if (width < 1) return []
   const out = new Lines(width, theme)
+  const ascii = process.env.TERM === 'dumb'
+  const ell = ascii ? '~' : '…'
   for (const line of safeText(message).split('\n')) {
     if (!line.startsWith('+ - ')) {
       out.add(line, line.startsWith('⚠') ? 'warning' : 'text')
-    } else if (width < 10 || process.env.TERM === 'dumb') out.add(line, 'success')
+    } else if (width < 10 || ascii) out.add(line, 'success')
     else {
-      out.add('╭' + '─'.repeat(width - 2) + '╮', 'success')
+      if (width >= 30) {
+        const title = ' Proposed instruction '
+        const rem = Math.max(0, width - 3 - title.length)
+        out.lines.push(color(theme, 'success', '╭─' + title + '─'.repeat(rem) + '╮'))
+      } else {
+        out.add('╭' + '─'.repeat(width - 2) + '╮', 'success')
+      }
       for (const row of wrapTextWithAnsi(line, width - 4)) {
-        const text = truncateToWidth(row, width - 4, '…')
-        out.add('│ ' + text + ' '.repeat(width - 4 - visibleWidth(text)) + ' │', 'success')
+        const text = truncateToWidth(row, width - 4, ell)
+        out.add('│ ' + text + ' '.repeat(Math.max(0, width - 4 - visibleWidth(text))) + ' │', 'success')
       }
       out.add('╰' + '─'.repeat(width - 2) + '╯', 'success')
     }
@@ -192,15 +300,21 @@ function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
     !number(current_pct) && number(peak_pct) ? ['Peak ctx', pct(peak_pct), ctxTone] : ['Context', pct(current_pct), ctxTone],
   ]
   if (number(snap.engine_usage?.cost?.usd)) pairs.push(['Cost', costText(snap.engine_usage.cost), 'text'])
-  const cell = out.width >= 76 ? 4 : out.width >= 40 ? 3 : out.width >= 25 ? 2 : 1
-  const cellWidth = Math.max(1, Math.floor((out.width - (cell - 1) * 2) / cell))
+  const cell = out.width >= 76 ? (pairs.length <= 6 ? 3 : 4) : out.width >= 40 ? 3 : out.width >= 25 ? 2 : 1
+  const ascii = process.env.TERM === 'dumb'
+  const ell = ascii ? '~' : '…'
+  const showDividers = !compactMode && cell >= 2 && out.width >= 56
+  const gapStr = showDividers ? (ascii ? ' | ' : ' │ ') : '  '
+  const gapW = showDividers ? 3 : 2
+  const cellWidth = Math.max(1, Math.floor((out.width - (cell - 1) * gapW) / cell))
+  const sep = showDividers ? color(out.theme, 'borderMuted', gapStr) : gapStr
   for (let i = 0; i < pairs.length; i += cell) {
     const row = pairs.slice(i, i + cell).map(([label, value, shade]) => {
-      const plain = truncateToWidth(`${label} ${value}`, cellWidth, '…')
+      const plain = truncateToWidth(`${label} ${value}`, cellWidth, ell)
       const pad = ' '.repeat(Math.max(0, cellWidth - visibleWidth(plain)))
-      if (shade === 'text' || !plain.startsWith(label + ' ')) return color(out.theme, shade, plain) + pad
-      return color(out.theme, 'muted', label) + ' ' + color(out.theme, shade, plain.slice(label.length + 1)) + pad
-    }).join('  ')
+      if (!plain.startsWith(label + ' ')) return color(out.theme, shade, plain) + pad
+      return color(out.theme, 'muted', label) + ' ' + boldColor(out.theme, shade, plain.slice(label.length + 1)) + pad
+    }).join(sep)
     out.lines.push(row.trimEnd())
   }
   const success = compactMode || !snap.health.some(row => /^tool[ _]success$/i.test(row.metric))
@@ -220,19 +334,27 @@ function trends(snap: Snapshot, out: Lines): void {
     return values.every(number) ? values.reduce((sum, value) => sum + value, 0) : null
   })
   out.heading('Trends · earlier → later')
-  for (const [label, values, shade] of [
+  const items = ([
     ['Tokens/step', totals, 'success'], ['Step time', snap.series.durations.seconds, 'warning'], ['Context', snap.series.context.occupancy, 'accent'],
-  ] as const) {
+  ] as const).map(([label, values, shade]) => {
     const observed = values.filter(number)
     const scale = label === 'Context' ? snap.context.window : undefined
     const maximum = observed.length ? ` max ${label === 'Step time' ? duration(Math.max(...observed)) : compact(Math.max(...observed))}` : ''
+    return { label, values, shade, observed, scale, maximum }
+  })
+  const maxStatW = Math.max(0, ...items.map(it => visibleWidth(it.maximum)))
+  const ell = process.env.TERM === 'dumb' ? '~' : '…'
+  for (const { label, values, shade, observed, scale, maximum } of items) {
     if (out.width >= 36) {
       const prefix = label.padEnd(12)
-      const width = Math.max(1, out.width - visibleWidth(prefix) - visibleWidth(maximum))
-      out.lines.push(color(out.theme, 'muted', prefix) + color(out.theme, shade, sparkline(values, width, scale)) + color(out.theme, 'muted', maximum))
+      const plotW = Math.max(1, out.width - visibleWidth(prefix) - maxStatW)
+      const spark = truncateToWidth(sparkline(values, plotW, scale), plotW, ell)
+      const sparkTone: ThemeColor = observed.length ? shade : 'muted'
+      const padSpark = ' '.repeat(Math.max(0, plotW - visibleWidth(spark)))
+      out.lines.push(color(out.theme, 'muted', prefix) + color(out.theme, sparkTone, spark) + padSpark + color(out.theme, 'muted', maximum.padStart(maxStatW)))
     } else {
       out.clip(`${label}${maximum}`, 'muted')
-      out.clip(sparkline(values, out.width, scale), shade)
+      out.clip(sparkline(values, out.width, scale), observed.length ? shade : 'muted')
     }
   }
 }
@@ -247,19 +369,24 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true,
   }
   const top = snap.issues[0]
   if (!compactMode) {
+    const totalIssues = snap.counts.issues ?? snap.issues.length
     out.heading('Top issues')
     if (top) {
       const isErr = top.kind === 'error'
-      out.add((isErr ? '× ' : '! ') + issueLabel(top, 0, live), isErr ? 'error' : 'warning')
-      if (top.suggestion || top.why) out.add('Next: ' + (top.suggestion || top.why))
-      const totalIssues = snap.counts.issues ?? snap.issues.length
-      out.clip(quantity(totalIssues, 'issue') + ' · 3 All' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
-    } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : 'No observed issues.', 'muted')
+      const bodyRows: { text: string; tone?: ThemeColor }[] = []
+      if (top.suggestion || top.why) bodyRows.push({ text: 'Next: ' + (top.suggestion || top.why) })
+      else if (top.detail) bodyRows.push({ text: top.detail, tone: 'muted' })
+      else if (top.evidence) bodyRows.push({ text: top.evidence, tone: 'muted' })
+      const foot = quantity(totalIssues, 'issue') + ' · 3 All' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : '')
+      issueCallout(out, isErr ? 'error' : 'warning', (isErr ? '× ' : '! ') + issueLabel(top, 0, live), bodyRows, foot)
+    } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : '✓ No observed issues.', unavailable(snap, 'issues') ? 'muted' : 'success')
     out.lines.push('')
   }
   metrics(snap, out, compactMode)
   if (!compactMode && snap.health.length) {
     out.heading('Health')
+    const ascii = process.env.TERM === 'dumb'
+    const ell = ascii ? '~' : '…'
     for (const row of snap.health) {
       const metric = row.metric.replaceAll('_', ' ').toLowerCase()
       // An incomplete success rate must not hide failures we did observe.
@@ -268,9 +395,27 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true,
           snap.tools.failed ? 'error' : 'muted')
         continue
       }
-      const label = metric.charAt(0).toUpperCase() + metric.slice(1)
-      const shade = !row.label || ['?', 'N/A', '—'].includes(row.label) ? 'muted' : tone(row.status)
-      out.clip(`${statusIcon(shade)} ${label}: ${shade === 'muted' ? '—' : row.label}`, shade)
+      const label = inlineText(metric.charAt(0).toUpperCase() + metric.slice(1))
+      const rawVal = inlineText(row.label)
+      const shade = !rawVal || ['?', 'N/A', '—'].includes(rawVal) ? 'muted' : tone(row.status)
+      const text = `${statusIcon(shade)} ${label}: ${shade === 'muted' ? '—' : rawVal}`
+      const pctMatch = shade !== 'muted' && out.width >= 48 ? /^([\d.]+)%$/.exec(rawVal.trim()) : null
+      if (pctMatch) {
+        const barW = Math.min(14, Math.max(8, out.width - 36))
+        const left = color(out.theme, shade, truncateToWidth(text, Math.max(10, out.width - barW - 2), ell))
+        const pad = ' '.repeat(Math.max(2, out.width - visibleWidth(left) - barW))
+        out.lines.push(left + pad + gaugeText(Number(pctMatch[1]) / 100, barW, shade, out.theme))
+      } else if (shade !== 'muted' && row.detail && out.width >= 64) {
+        const leftPlain = truncateToWidth(text, Math.max(10, Math.floor(out.width * 0.45)), ell)
+        const avail = out.width - visibleWidth(leftPlain) - 3
+        if (avail >= 12) {
+          out.lines.push(color(out.theme, shade, leftPlain) + color(out.theme, 'muted', ' · ' + truncateToWidth(inlineText(row.detail), avail, ell)))
+        } else {
+          out.clip(text, shade)
+        }
+      } else {
+        out.clip(text, shade)
+      }
     }
   }
   quality(snap, out, !compactMode && canView)
@@ -280,16 +425,27 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true,
   }
   if (!compactMode) {
     trends(snap, out)
-    const phase = snap.phases.reduce<Snapshot['phases'][number] | undefined>((a, b) => !a || b.end >= a.end ? b : a, undefined)
-    if (phase) out.add(`Latest phase: ${phase.name}`, 'muted')
+    if (snap.phases.length > 1) {
+      const sorted = [...snap.phases].sort((a, b) => a.start - b.start)
+      const arrow = process.env.TERM === 'dumb' ? ' -> ' : ' → '
+      const mark = process.env.TERM === 'dumb' ? '> ' : '▸ '
+      const crumb = sorted.map((p, i) => (i === sorted.length - 1 ? mark : '') + safeText(p.name)).join(arrow)
+      out.clip(`Phases: ${crumb}`, 'muted')
+    } else {
+      const phase = snap.phases.reduce<Snapshot['phases'][number] | undefined>((a, b) => !a || b.end >= a.end ? b : a, undefined)
+      if (phase) out.add(`Latest phase: ${phase.name}`, 'muted')
+    }
   }
 }
 
 /** The optional editor widget stays compact; detailed diagnostics live in the pane. */
 export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, width: number, theme: Theme): string[] {
   if (width <= 0) return []
-  const out = new Lines(Math.floor(width), theme)
-  out.clip('TrajViz · /obs pane · /obs dashboard', 'accent')
+  const cols = Math.floor(width)
+  const out = new Lines(cols, theme)
+  const ascii = process.env.TERM === 'dumb'
+  if (cols >= 44) out.lines.push(color(theme, 'accent', sectionRule('TrajViz', cols, '/obs pane · /obs dashboard', ascii)))
+  else out.clip('TrajViz · /obs pane · /obs dashboard', 'accent')
   if (!snapshot || snapshot.empty) {
     out.clip(snapshot?.empty ? snapshot.reason : 'Waiting for session activity.', 'muted')
     return out.lines
@@ -306,69 +462,112 @@ export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, w
 }
 
 function tools(snap: Snapshot, out: Lines): void {
-  out.heading('Tool calls')
+  out.heading('Tool calls', quantity(snap.tools.calls, 'call'))
   out.add(`${quantity(snap.tools.calls, 'call')} · Tool success ${pct(snap.tools.success_rate)} · ${failures(snap.tools.failed, snap.tools.unknown)}`)
   const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
+  const totalCalls = Math.max(1, snap.tools.calls || snap.tools.by_tool.reduce((s, r) => s + r.calls, 0))
   const barWidth = Math.max(1, Math.min(24, Math.floor(out.width / 3)))
   for (const row of snap.tools.by_tool) {
     const shade = row.errors ? 'error' : row.unknown || row.errors === null ? 'muted' : 'success'
     out.add(`${statusIcon(shade)} ${row.tool} · ${quantity(row.calls, 'call')}${row.errors || row.errors === null || row.unknown ? ` · ${failures(row.errors, row.unknown)}` : ''}`, shade)
-    out.clip((process.env.TERM === 'dumb' ? '#' : '━').repeat(Math.max(row.calls > 0 ? 1 : 0, Math.round(row.calls / maximum * barWidth))), shade)
+    const share = Math.round((row.calls / totalCalls) * 100)
+    const barRow = (out.width >= barWidth + 8 ? '  ' : '') + gaugeText(row.calls / maximum, barWidth, shade, out.theme) + (out.width >= barWidth + 8 ? color(out.theme, 'muted', ` ${share}%`) : '')
+    out.lines.push(barRow)
   }
   if (!snap.tools.by_tool.length) out.add('No tool calls recorded.', 'muted')
-  out.heading('Files')
+  out.heading('Files', !unavailable(snap, 'file_interactions') ? quantity(snap.files.unique, 'file') : '')
   if (unavailable(snap, 'file_interactions')) out.add('Unavailable: tool inputs were not recorded.', 'muted')
   else {
     if (snap.availability?.file_interactions?.status === 'partial') out.add('Partial evidence: counts reflect recorded activity.', 'warning')
     out.add(`${quantity(snap.files.unique, 'file')} · ${quantity(snap.files.reads, 'read')} · ${quantity(snap.files.writes, 'write')} · ${quantity(snap.files.searches, 'search', 'searches')}`)
-    for (const file of snap.files.top) out.add(`${file.file}: ${quantity(file.reads, 'read')} · ${quantity(file.writes, 'write')}`, 'muted')
+    const ell = process.env.TERM === 'dumb' ? '~' : '…'
+    for (const file of snap.files.top) {
+      const counts = ` ${quantity(file.reads, 'read')} · ${quantity(file.writes, 'write')}`
+      const nameW = Math.max(8, out.width - visibleWidth(counts) - 1)
+      out.lines.push(color(out.theme, 'text', truncateToWidth(inlineText(file.file), nameW, ell)) + color(out.theme, 'muted', ':' + counts))
+    }
   }
-  out.heading('Skills')
+  out.heading('Skills', snap.skills.length ? quantity(snap.skills.length, 'skill') : '')
   for (const skill of snap.skills) out.add(`${skill.skill} · ${quantity(skill.calls, 'call')}`)
   if (!snap.skills.length) out.add(unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.', 'muted')
 }
 
 function issues(snap: Snapshot, out: Lines, selected: number, citation: number, live: boolean, canStep = false): void {
-  out.heading('Issues')
-  if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? 'Unavailable: required evidence was not recorded.' : 'No observed issues.', 'muted')
+  const totalCount = snap.counts.issues ?? snap.issues.length
+  out.heading('Issues', totalCount ? `${selected + 1}/${snap.issues.length}` : '', totalCount ? 'warning' : 'muted')
+  if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? 'Unavailable: required evidence was not recorded.' : '✓ No observed issues.', unavailable(snap, 'issues') ? 'muted' : 'success')
   const issue = snap.issues[selected]
   if (issue) {
     const step = issue.steps[citation]
-    const fix = live && autoFixId(issue) ? ' · a Preview fix' : ''
-    out.add('j/k Browse ' + (selected + 1) + '/' + snap.issues.length + fix +
-      (step === undefined ? '' : ' · [/] Step ' + step + ' · e Inspect') + ' · i Ask AI', 'accent')
-
+    const fix = live && autoFixId(issue) ? 'a Preview fix' : ''
+    const parts = [
+      snap.issues.length > 1 ? `j/k Browse ${selected + 1}/${snap.issues.length}` : '',
+      fix,
+      step === undefined ? '' : (issue.steps.length > 1 ? `[/] Step ${step} · e Inspect` : `Step ${step} · e Inspect`),
+      'i Ask AI',
+    ].filter(Boolean)
+    const navBar = parts.join(' · ')
     const isErr = issue.kind === 'error'
-    out.add((isErr ? '× ' : '! ') + issueLabel(issue, selected, live), isErr ? 'error' : 'warning')
-    out.add(`Steps: ${issue.steps.join(', ') || '—'}`, 'accent')
-    if (issue.evidence) out.add(issue.evidence, 'muted')
-    if (issue.detail) out.add(issue.detail)
-    if (issue.suggestion) out.add('Suggestion: ' + issue.suggestion, 'success')
-    else if (issue.why) out.add(`Suggestion: ${issue.why}`, 'success')
+    const stepsLine = (() => {
+      if (!issue.steps.length) return color(out.theme, 'muted', 'Steps: —')
+      const ascii = process.env.TERM === 'dumb'
+      const maxVisible = 8
+      const total = issue.steps.length
+      const start = total <= maxVisible ? 0 : Math.min(Math.max(0, citation - Math.floor(maxVisible / 2)), total - maxVisible)
+      const end = Math.min(total, start + maxVisible)
+      const items = issue.steps.slice(start, end).map((s, offset) => {
+        const idx = start + offset
+        return idx === citation && total > 1 ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s))
+      })
+      const lead = start > 0 ? color(out.theme, 'muted', (ascii ? '... ' : '… ')) : ''
+      const tail = end < total ? color(out.theme, 'muted', (ascii ? ' ...' : ' …')) : ''
+      return color(out.theme, 'muted', 'Steps: ') + lead + items.join(color(out.theme, 'muted', ', ')) + tail
+    })()
+    const bodyRows: { text: string; tone?: ThemeColor; raw?: string }[] = [
+      { text: navBar, tone: 'accent' },
+      { text: `Steps: ${issue.steps.join(', ') || '—'}`, raw: stepsLine },
+    ]
+    if (issue.evidence) bodyRows.push({ text: issue.evidence, tone: 'muted' })
+    if (issue.detail) bodyRows.push({ text: issue.detail })
+    if (issue.suggestion) bodyRows.push({ text: 'Suggestion: ' + issue.suggestion, tone: 'success' })
+    else if (issue.why) bodyRows.push({ text: `Suggestion: ${issue.why}`, tone: 'success' })
+    issueCallout(out, isErr ? 'error' : 'warning', (isErr ? '× ' : '! ') + issueLabel(issue, selected, live), bodyRows, '')
   }
   if (snap.issues.length > 1) {
     out.heading('Other issues')
     for (let i = 0; i < snap.issues.length; i++) {
       if (i === selected) continue
       const row = snap.issues[i]!
-      out.clip(`${row.kind === 'error' ? '×' : '!'} ${issueLabel(row, i, live)}`, row.kind === 'error' ? 'error' : 'muted')
+      out.clip(`· ${row.kind === 'error' ? '×' : '!'} ${issueLabel(row, i, live)}`, row.kind === 'error' ? 'error' : 'muted')
     }
   }
   const omitted = (snap.counts.issues ?? snap.issues.length) - snap.issues.length
   if (omitted > 0) out.add(`${quantity(omitted, 'more issue')} · open Dashboard for the complete list.`, 'muted')
-  out.heading('Bottlenecks')
+  out.heading('Bottlenecks', canStep && snap.bottlenecks.length ? 'g Go to step' : '', 'accent')
   if (!snap.bottlenecks.length) out.add(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.', 'muted')
-  else if (canStep) out.add('g Go to step', 'accent')
+  const maxDur = Math.max(1, ...snap.bottlenecks.map(r => r.duration_s))
   for (const row of snap.bottlenecks) {
-    out.add(`#${row.step} · ${duration(row.duration_s)} · ${row.title}`, 'warning')
-    out.add(`${row.cause} · ${row.detail}`, 'muted')
+    const head = `#${row.step} · ${duration(row.duration_s)} · ${row.title}`
+    if (out.width >= 52) {
+      const barW = 8
+      const ell = process.env.TERM === 'dumb' ? '~' : '…'
+      const left = color(out.theme, 'warning', truncateToWidth(inlineText(head), out.width - barW - 2, ell))
+      const pad = ' '.repeat(Math.max(2, out.width - visibleWidth(left) - barW))
+      out.lines.push(left + pad + gaugeText(row.duration_s / maxDur, barW, 'warning', out.theme))
+    } else {
+      out.add(head, 'warning')
+    }
+    out.add(`  ${row.cause} · ${row.detail}`, 'muted')
   }
 }
 
 function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView = false): void {
   for (const section of patternSections(snap)) {
     out.heading(section.title)
-    for (const line of section.lines) out.add(line)
+    for (const line of section.lines) {
+      const shade: ThemeColor = line.startsWith('→ ') ? 'success' : (canView && section.actions?.length && line.includes('/obs view ')) ? 'muted' : 'text'
+      out.add(line, shade)
+    }
     if (section.citations?.length) {
       const steps = section.citations
       out.add(`${steps.length === 1 ? 'Step' : 'Steps'} ${steps.join(', ')}${canInspect ? ' · g Go to step' : ''}`, 'accent')
@@ -382,27 +581,54 @@ function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView = fal
 }
 
 function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false): void {
-  out.heading('Agents')
+  out.heading('Agents', snap.agents.length ? quantity(snap.agents.length, 'agent') : '')
   if (!snap.agents.length) out.add('No agent activity recorded.', 'muted')
-  for (const agent of snap.agents) {
-    out.heading(`${agent.label}${agent.type ? ` (${agent.type})` : ''}`)
-    out.add(`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`)
+  const ascii = process.env.TERM === 'dumb'
+  const bullet = ascii ? '* ' : '● '
+  for (const [idx, agent] of snap.agents.entries()) {
+    if (idx > 0) out.lines.push('')
+    out.lines.push(boldColor(out.theme, 'accent', truncateToWidth(bullet + inlineText(`${agent.label}${agent.type ? ` (${agent.type})` : ''}`), out.width, ascii ? '~' : '…')))
+    const extra = [
+      number(agent.cache_pct) ? `cache ${pct(agent.cache_pct)}` : '',
+      number(agent.gen_tps) ? `${agent.gen_tps.toFixed(1)} tok/s` : '',
+    ].filter(Boolean).join(' · ')
+    out.add(`  ${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}${extra ? ' · ' + extra : ''}`)
     const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     if (failed !== 0 || agent.unknown_outcomes) {
       const shade = failed ? 'error' : 'muted'
-      out.add(statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
+      out.add('  ' + statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
     }
-    if (number(agent.spawned_by_step)) out.add(`Spawned at step #${agent.spawned_by_step}${canInspect ? ' · g Go to step' : ''}`, 'accent')
-    if (agent.description) out.add(agent.description, 'muted')
+    if (number(agent.spawned_by_step)) out.add(`  Spawned at step #${agent.spawned_by_step}${canInspect ? ' · g Go to step' : ''}`, 'accent')
+    if (agent.description) out.add('  ' + agent.description, 'muted')
   }
   if (snap.swimlane.lanes.length) {
-    out.heading('Activity by step')
-    const width = Math.max(1, Math.min(out.width, 70))
+    out.heading('Activity by step', snap.swimlane.total_steps ? `${snap.swimlane.total_steps} steps` : '')
+    const inlineLabel = out.width >= 56
+    const labelW = inlineLabel ? Math.min(14, Math.max(6, ...snap.swimlane.lanes.map(l => visibleWidth(inlineText(l.label))))) : 0
+    const plotW = Math.max(1, Math.min(inlineLabel ? out.width - labelW - 2 : out.width, 70))
+    const count = Math.max(1, snap.swimlane.total_steps)
+    const activeChar = ascii ? '#' : '━'
+    const idleChar = ascii ? '.' : '·'
+    const ell = ascii ? '~' : '…'
     for (const lane of snap.swimlane.lanes) {
-      out.clip(lane.label, 'muted')
-      const count = Math.max(1, snap.swimlane.total_steps)
-      const bars = Array.from({ length: width }, (_, i) => lane.segments.some(segment => segment.start < (i + 1) / width * count && segment.end >= i / width * count) ? process.env.TERM === 'dumb' ? '#' : '━' : '·').join('')
-      out.clip(bars, 'accent')
+      let bar = ''
+      for (let i = 0; i < plotW; i++) {
+        const hit = lane.segments.some(segment => segment.start < (i + 1) / plotW * count && segment.end >= i / plotW * count)
+        bar += color(out.theme, hit ? 'accent' : 'borderMuted', hit ? activeChar : idleChar)
+      }
+      if (inlineLabel) {
+        const lbl = truncateToWidth(inlineText(lane.label), labelW, ell)
+        const pad = ' '.repeat(Math.max(0, labelW - visibleWidth(lbl)))
+        out.lines.push(color(out.theme, 'muted', lbl) + pad + '  ' + bar)
+      } else {
+        out.clip(lane.label, 'muted')
+        out.lines.push(bar)
+      }
+    }
+    if (plotW >= 18) {
+      const startLbl = 'Step 1', endLbl = `Step ${count}`
+      const scalePad = ' '.repeat(Math.max(1, plotW - startLbl.length - endLbl.length))
+      out.lines.push((inlineLabel ? ' '.repeat(labelW + 2) : '') + color(out.theme, 'muted', startLbl + scalePad + endLbl))
     }
     out.add(canView ? 's Agent swimlane · open Dashboard for the full workflow.' : 'Recorded step activity; open Dashboard for the full workflow.', canView ? 'accent' : 'muted')
   }
@@ -410,32 +636,66 @@ function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false)
 
 function context(snap: Snapshot, out: Lines): void {
   out.heading('Context window')
+  const ctxPct = number(snap.context.current_pct) ? snap.context.current_pct : number(snap.context.peak_pct) ? snap.context.peak_pct : null
+  const ctxShade: ThemeColor = ctxPct !== null && ctxPct > 85 ? 'error' : ctxPct !== null && ctxPct > 70 ? 'warning' : 'accent'
   out.add(`Current ${pct(snap.context.current_pct)} · peak ${pct(snap.context.peak_pct)}`)
+  if (ctxPct !== null && out.width >= 24) {
+    const barW = Math.min(36, out.width - 8)
+    out.lines.push(gaugeText(ctxPct / 100, barW, ctxShade, out.theme) + ' ' + boldColor(out.theme, ctxShade, pct(ctxPct)))
+  }
   const { current_occupancy, peak_occupancy, window } = snap.context
   const showPeak = !number(current_occupancy) && number(peak_occupancy) && number(window)
   out.add(`${showPeak ? 'Peak ' + measured(peak_occupancy) : measured(current_occupancy)} of ${measured(window)} tokens`)
   out.add(`Window source: ${snap.context.window_source}`, 'muted')
   if (snap.context.window_note) out.add(snap.context.window_note, 'muted')
   out.add(`${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`)
+  out.clip('Occupancy (earlier → later)', 'muted')
   out.clip(sparkline(snap.series.context.occupancy, out.width, snap.context.window), 'accent')
   if (snap.series.context.compactions.length) out.add(`Compactions at turns: ${snap.series.context.compactions.join(', ')}`, 'warning')
   out.heading('Token use')
-  for (const [key, value] of Object.entries(snap.tokens)) out.add(`${key.replaceAll('_', ' ')}: ${measured(value)}`)
+  const totalTok = number(snap.tokens.total) && snap.tokens.total > 0 ? snap.tokens.total : 0
+  const showMini = totalTok > 0 && out.width >= 44
+  for (const [key, value] of Object.entries(snap.tokens)) {
+    const base = `${inlineText(key.replaceAll('_', ' '))}: ${measured(value)}`
+    if (showMini && key !== 'total' && number(value)) {
+      const share = Math.round((value / totalTok) * 100)
+      const right = `${gaugeText(value / totalTok, 10, 'accent', out.theme)} ${color(out.theme, 'muted', String(share).padStart(3) + '%')}`
+      const rightW = 15
+      const left = color(out.theme, 'text', truncateToWidth(base, Math.max(10, out.width - rightW - 2), process.env.TERM === 'dumb' ? '~' : '…'))
+      const pad = ' '.repeat(Math.max(2, out.width - visibleWidth(left) - rightW))
+      out.lines.push(left + pad + right)
+    } else {
+      out.add(base)
+    }
+  }
   quality(snap, out)
 }
 
 function timeline(snap: Snapshot, out: Lines, errorsOnly: boolean): void {
-  out.heading(errorsOnly ? 'Errors only' : 'Recent steps')
-  out.add((errorsOnly ? 'e Show all' : 'e Errors only') + ' · g Go to step · d Full workflow', 'accent')
   const rows = timelineEntries(snap, errorsOnly, out.width)
-  if (!rows.length) out.add(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.', 'muted')
+  out.heading(errorsOnly ? 'Errors only' : 'Recent steps', rows.length ? quantity(rows.length, 'step') : '')
+  out.add((errorsOnly ? 'e Show all' : 'e Errors only') + ' · g Go to step · d Full workflow', 'accent')
+  if (!rows.length) out.add(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.', errorsOnly ? 'success' : 'muted')
   const note = timelineNote(snap, errorsOnly)
   if (note) out.add(note, 'muted')
+  const ascii = process.env.TERM === 'dumb'
+  const ell = ascii ? '~' : '…'
+  const pipe = ascii ? '  | ' : '  │ '
+  let sawTurn = false
   for (const row of rows) {
-    if (row.earlier) out.add('Earlier findings', 'muted')
-    if (row.divider) out.add(row.divider, 'accent')
+    if (row.earlier) out.lines.push(color(out.theme, 'muted', out.width >= 28 ? sectionRule('Earlier findings', out.width, '', ascii) : 'Earlier findings'))
+    if (row.divider) {
+      if (sawTurn) out.lines.push('')
+      sawTurn = true
+      const div = ascii ? row.divider.replaceAll('─', '-') : row.divider
+      const rem = Math.max(0, out.width - visibleWidth(div))
+      out.lines.push(color(out.theme, 'accent', div) + (rem >= 2 ? color(out.theme, 'borderMuted', horizontalRule(rem, ascii)) : ''))
+    }
     out.add(row.header, row.failed ? 'error' : row.unknown ? 'muted' : 'text')
-    if (row.preview) out.clip('  ' + row.preview, 'muted')
+    if (row.preview) {
+      const text = truncateToWidth(safeText(row.preview).replace(/\n/g, ' '), Math.max(1, out.width - 4), ell)
+      out.lines.push(color(out.theme, row.failed ? 'error' : 'borderMuted', pipe) + color(out.theme, 'muted', text))
+    }
   }
 }
 
@@ -496,6 +756,8 @@ export class ObsPane implements Component {
       return
     }
     if ((this.tab() === 2 || this.tab() === 3 || this.tab() === 4 || this.tab() === 6) && matchesKey(data, 'g') && this.actions.step) {
+      const currentSnap = this.state().snapshot
+      if (!currentSnap || currentSnap.empty) return
       this.jump = ''
       this.actions.changed()
       return
@@ -569,73 +831,157 @@ export class ObsPane implements Component {
     const state = this.state()
     const tab = this.tab()
     if (tab !== this.lastTab) { this.offset = 0; this.lastTab = tab }
+    const ascii = process.env.TERM === 'dumb'
+    const ell = ascii ? '~' : '…'
     const header = new Lines(width, this.theme)
     const watch = state.watch && state.watchPaused ? 'Watch: Paused' : watchLabel(state.watch)
-    const title = '▸ ' + (tab + 1) + ' ' + TABS[tab]
+    const caret = '▸ '
+    const title = caret + (tab + 1) + ' ' + TABS[tab]
     const full = this.expanded ? 'f Restore' : 'f Expand'
+    const snap = state.snapshot
+    const issueCount = snap && !snap.empty ? (snap.counts.issues ?? snap.issues.length) : 0
+    let controlsLine: string | undefined
     if (this.controlsHidden) {
       header.clip(title + ' · z Show controls · ' + full + ' · x Close', 'accent')
     } else {
-      const tabs = TABS.map((name, i) => color(this.theme, i === tab ? 'accent' : 'muted', i === tab ? title : (i + 1) + ' ' + name)).join('  ')
-      if (visibleWidth(tabs) <= width) header.lines.push(tabs)
+      const renderTabs = (withBadge: boolean, gap: string) => TABS.map((name, i) => {
+        const badge = withBadge && i === 2 && issueCount > 0 ? ` (${issueCount})` : ''
+        const label = i === tab ? `${title}${badge}` : `${i + 1} ${name}${badge}`
+        const shade: ThemeColor = i === tab ? 'accent' : (i === 2 && issueCount > 0 ? 'warning' : 'muted')
+        return i === tab ? boldColor(this.theme, shade, label) : color(this.theme, shade, label)
+      }).join(gap)
+      const candidates = [
+        renderTabs(true, '  '),
+        renderTabs(true, ' '),
+        renderTabs(false, '  '),
+        renderTabs(false, ' '),
+      ]
+      const tabs = candidates.find(line => visibleWidth(line) <= width)
+      if (tabs) header.lines.push(tabs)
       else if (width < 48) header.clip(title + ' · 1–7 Tabs · ' + (this.expanded ? 'f Less' : 'f Full') + ' · z Hide', 'accent')
       else header.clip(title + ' · 1–7 Tabs · ' + full + ' · z Focus', 'accent')
-      const controls = visibleWidth(tabs) <= width ? ' · ' + full + ' · z Focus' : ''
-      if (width < 48) header.clip('r Sync · w ' + (state.watch ? (state.watchPaused ? 'Paused' : 'On') : 'Off') + ' · d Web · x Close', 'muted')
-      else header.clip('r Refresh · w ' + watch + ' · d Dashboard' + controls + ' · x Close', 'muted')
+      const controls = tabs ? ' · ' + full + ' · z Focus' : ''
+      const ctrlText = width < 48
+        ? 'r Sync · w ' + (state.watch ? (state.watchPaused ? 'Paused' : 'On') : 'Off') + ' · d Web · x Close'
+        : 'r Refresh · w ' + watch + ' · d Dashboard' + controls + ' · x Close'
+      controlsLine = color(this.theme, 'muted', truncateToWidth(ctrlText, width, ell))
+      header.lines.push(controlsLine)
     }
-    if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'accent')
+    if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'warning')
     if (this.jump !== undefined) header.clip('Step ' + this.jump + '_ · Enter inspect · Esc cancel', 'accent')
     if (state.notice) {
-      if (state.notice.tone === 'error') header.add(state.notice.message, 'error')
-      else header.clip(state.notice.message, state.notice.tone)
+      const bar = color(this.theme, state.notice.tone, ascii ? '| ' : '┃ ')
+      if (state.notice.tone === 'error') {
+        for (const line of wrapTextWithAnsi(safeText(state.notice.message), Math.max(1, width - 2))) {
+          header.lines.push(bar + color(this.theme, 'error', truncateToWidth(line, Math.max(1, width - 2), ell)))
+        }
+      } else {
+        header.lines.push(bar + color(this.theme, state.notice.tone, truncateToWidth(safeText(state.notice.message).replace(/\n/g, ' '), Math.max(1, width - 2), ell)))
+      }
     }
-    if (state.setup || state.busy || state.refreshing) header.add('⏳ ' + (state.setup || (state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')), 'accent')
-    if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl} · c Copy URL`, 'accent')
-    const body = new Lines(width, this.theme)
+    if (state.setup || state.busy || state.refreshing) {
+      const statusText = state.setup || (state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')
+      const m = /\((\d+)\s*\/\s*(\d+)\)/.exec(statusText)
+      const fullLine = '⏳ ' + inlineText(statusText)
+      if (m && Number(m[2]) > 0 && visibleWidth(fullLine) + 9 <= width) {
+        header.lines.push(color(this.theme, 'accent', fullLine) + ' ' + gaugeText(Number(m[1]) / Number(m[2]), 8, 'accent', this.theme))
+      } else {
+        header.add('⏳ ' + statusText, 'accent')
+        if (m && Number(m[2]) > 0 && width >= 20) {
+          header.lines.push(gaugeText(Number(m[1]) / Number(m[2]), Math.min(20, width), 'accent', this.theme))
+        }
+      }
+    }
     if (state.error) {
-      body.add(`× Unable to refresh: ${state.error}`, 'error')
-      body.add(state.snapshot ? 'Showing the last snapshot. Press r to retry.' : 'Press r to retry, or x to close.', 'muted')
+      const bar = color(this.theme, 'error', ascii ? '| ' : '┃ ')
+      const errW = Math.max(1, width - 2)
+      for (const line of wrapTextWithAnsi(safeText(`× Unable to refresh: ${state.error}`), errW)) {
+        header.lines.push(bar + color(this.theme, 'error', truncateToWidth(line, errW, ell)))
+      }
+      header.lines.push(bar + color(this.theme, 'muted', truncateToWidth(state.snapshot ? 'Showing the last snapshot. Press r to retry.' : 'Press r to retry, or x to close.', errW, ell)))
     } else if (state.commandError) {
-      body.add(`× Command failed: ${state.commandError}`, 'error')
-    }
-    const snap = state.snapshot
-    if (!snap || snap.empty) {
-      if (state.setup) body.add('You can close this pane while setup continues.', 'muted')
-      else if (!state.busy && !state.error) body.add(snap?.empty ? snap.reason : 'No snapshot yet. Press r, or start a turn.', 'muted')
-    }
-    else {
-      if (tab === 0) overview(snap, body, false, !state.watchPaused, !!this.actions.view)
-      else if (tab === 1) tools(snap, body)
-      else if (tab === 2) {
-        if (!snap.issues[this.issueIndex]) this.issueIndex = 0
-        if (snap.issues[this.issueIndex]?.steps[this.citation] === undefined) this.citation = 0
-        issues(snap, body, this.issueIndex, this.citation, !state.watchPaused, !!this.actions.step)
-      }
-      else if (tab === 3) patterns(snap, body, !!this.actions.step, !!this.actions.view)
-      else if (tab === 4) agents(snap, body, !!this.actions.step, !!this.actions.view)
-      else if (tab === 5) context(snap, body)
-      else timeline(snap, body, this.errorsOnly)
-      if (snap.trajviz.warnings.length) {
-        body.heading('Capture notes')
-        for (const warning of snap.trajviz.warnings) body.add(warning, 'warning')
+      const bar = color(this.theme, 'error', ascii ? '| ' : '┃ ')
+      const errW = Math.max(1, width - 2)
+      for (const line of wrapTextWithAnsi(safeText(`× Command failed: ${state.commandError}`), errW)) {
+        header.lines.push(bar + color(this.theme, 'error', truncateToWidth(line, errW, ell)))
       }
     }
+    if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl} · c Copy URL`, 'accent')
     const requested = this.options.rows?.() ?? Math.max(12, (process.stdout.rows || 28) - 4)
     const rows = Math.max(1, Number.isFinite(requested) ? Math.floor(requested) : 24)
+    const showChromeRules = rows >= 10 && width >= 20
+    if (showChromeRules) header.rule('borderMuted')
+    const renderBody = (bodyWidth: number): Lines => {
+      const out = new Lines(bodyWidth, this.theme)
+      if (!snap || snap.empty) {
+        if (state.setup) out.add('You can close this pane while setup continues.', 'muted')
+        else if (!state.busy && !state.error) out.add(snap?.empty ? snap.reason : 'No snapshot yet. Press r, or start a turn.', 'muted')
+      } else {
+        if (tab === 0) overview(snap, out, false, !state.watchPaused, !!this.actions.view)
+        else if (tab === 1) tools(snap, out)
+        else if (tab === 2) {
+          if (!snap.issues[this.issueIndex]) this.issueIndex = 0
+          if (snap.issues[this.issueIndex]?.steps[this.citation] === undefined) this.citation = 0
+          issues(snap, out, this.issueIndex, this.citation, !state.watchPaused, !!this.actions.step)
+        }
+        else if (tab === 3) patterns(snap, out, !!this.actions.step, !!this.actions.view)
+        else if (tab === 4) agents(snap, out, !!this.actions.step, !!this.actions.view)
+        else if (tab === 5) context(snap, out)
+        else timeline(snap, out, this.errorsOnly)
+        if (snap.trajviz.warnings.length) {
+          out.heading('Capture notes')
+          for (const warning of snap.trajviz.warnings) out.add(warning, 'warning')
+        }
+      }
+      return out
+    }
     // A very short terminal still gets a close hint and at least one body line.
-    if (rows === 1) return [color(this.theme, 'muted', truncateToWidth('TrajViz · x close', width, '…'))]
-    if (rows === 2) return [body.lines[0] ?? header.lines[0]!, color(this.theme, 'muted', truncateToWidth('x close', width, '…'))]
-    if (header.lines.length > rows - 2) header.lines.splice(rows - 2)
-    this.bodyRows = Math.max(1, rows - header.lines.length - 1)
+    if (rows === 1) return [color(this.theme, 'muted', truncateToWidth('TrajViz · x close', width, ell))]
+    let body = renderBody(width)
+    if (rows === 2) return [body.lines[0] ?? header.lines[0]!, color(this.theme, 'muted', truncateToWidth('x close', width, ell))]
+    const footerRows = showChromeRules ? 2 : 1
+    const maxHeader = Math.max(1, rows - footerRows - 1)
+    if (header.lines.length > maxHeader && controlsLine) {
+      const ctrlIdx = header.lines.indexOf(controlsLine)
+      if (ctrlIdx >= 0) header.lines.splice(ctrlIdx, 1)
+    }
+    if (header.lines.length > maxHeader) header.lines.splice(maxHeader)
+    this.bodyRows = Math.max(1, rows - header.lines.length - footerRows)
+    const needsScrollbar = body.lines.length > this.bodyRows && width >= 24
+    if (needsScrollbar) body = renderBody(width - 2)
     this.maxOffset = Math.max(0, body.lines.length - this.bodyRows)
     this.offset = Math.max(0, Math.min(this.maxOffset, this.offset))
-    const page = body.lines.slice(this.offset, this.offset + this.bodyRows)
+    const slice = body.lines.slice(this.offset, this.offset + this.bodyRows)
+    let page: string[]
+    if (needsScrollbar) {
+      const bar = scrollbarColumn(body.lines.length, this.bodyRows, this.offset, this.bodyRows, ascii)
+      const contentW = width - 2
+      page = Array.from({ length: this.bodyRows }, (_, i) => {
+        const line = truncateToWidth(slice[i] ?? '', contentW, ell)
+        const pad = ' '.repeat(Math.max(0, contentW - visibleWidth(line)))
+        const glyph = bar[i] ?? ' '
+        const isThumb = glyph === (ascii ? '#' : '┃')
+        return line + pad + ' ' + color(this.theme, isThumb ? 'accent' : 'borderMuted', glyph)
+      })
+    } else {
+      page = Array.from({ length: this.bodyRows }, (_, i) => slice[i] ?? '')
+    }
     const stamp = snap && !snap.empty ? fmtTime(new Date(snap.generated_at)) : ''
-    const last = this.actions.last ? 'l Last result · ' : ''
+    const last = this.actions.last ? 'l Last result' : ''
     const range = this.maxOffset ? `↑/↓ ${this.offset + 1}–${Math.min(body.lines.length, this.offset + this.bodyRows)}/${body.lines.length}` : ''
     const updated = stamp ? `Updated ${stamp}` : ''
-    const footer = last + ([range, updated].filter(Boolean).join(' · ') || 'Esc prompt')
-    return [...header.lines, ...page, color(this.theme, 'muted', truncateToWidth(footer, width, '…'))].map(line => truncateToWidth(line, width, '…'))
+    const right = [range, updated].filter(Boolean).join(' · ')
+    let footerLine: string
+    if (last && right && visibleWidth(last) + visibleWidth(right) + 2 <= width) {
+      const gap = ' '.repeat(width - visibleWidth(last) - visibleWidth(right))
+      footerLine = color(this.theme, 'accent', last) + gap + color(this.theme, 'muted', right)
+    } else {
+      const combined = [last, right].filter(Boolean).join(' · ') || 'r Refresh · 1–7 Tabs'
+      footerLine = color(this.theme, 'muted', truncateToWidth(combined, width, ell))
+    }
+    const footerLines = showChromeRules
+      ? [color(this.theme, 'borderMuted', horizontalRule(width, ascii)), footerLine]
+      : [footerLine]
+    return [...header.lines, ...page, ...footerLines].map(line => truncateToWidth(line, width, ell))
   }
 }

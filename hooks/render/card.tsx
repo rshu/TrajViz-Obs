@@ -8,14 +8,19 @@ import type { EngineInterface, PluginOptions, RenderElement, RenderInput, Sessio
 import type { Snapshot } from '../../types'
 import { runSnapshotCommand } from '../lib/actions'
 import { sessionOptions } from '../lib/args'
-import { fmtInt, fmtSecs } from '../lib/format'
+import { fmtInt, fmtPct, fmtSecs } from '../lib/format'
+import { horizontalRule, lineGaugeParts, sectionRule } from '../../shared/tui-widgets'
 import {
+  cacheEfficiency,
   DimLine,
   Comparison,
   DataQualityNote,
   HealthChips,
+  issueColor,
   IssuesList,
   KpiRow,
+  recordedFill,
+  statusColor,
   Swimlane,
   ToolBars,
   WarningsLine,
@@ -113,9 +118,24 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
   const saved = opts.savedLabel !== undefined
   const series = full ? seriesOf({ els, surface, snap, columns: plotWidth, colorless }) : []
   const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title})`).join(' · ')
+  const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
+  const cacheRow = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
+  const cacheUnavailable = cacheRow?.status === 'unavailable'
+  const cacheMatch = !cacheUnavailable && cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
+  const cachePct = cacheUnavailable ? null : cacheMatch ? Number(cacheMatch[1]) : (!cacheRow ? cacheEfficiency(snap.tokens) : null)
+  const cacheTone = cacheRow ? statusColor(cacheRow.status) : (cachePct !== null && cachePct >= 70 ? 'success' : cachePct !== null && cachePct >= 40 ? 'warning' : 'error')
+  const compactGauges = !full && columns >= 56 ? [
+    typeof fill === 'number' && Number.isFinite(fill)
+      ? { key: 'ctx', label: 'Ctx', ratio: fill / 100, pct: fmtPct(fill), color: (fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission') as 'error' | 'warning' | 'permission' }
+      : null,
+    cachePct !== null && Number.isFinite(cachePct)
+      ? { key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: (cacheTone === 'success' || cacheTone === 'warning' || cacheTone === 'error' ? cacheTone : undefined) as 'success' | 'warning' | 'error' | undefined }
+      : null,
+  ].filter((item): item is NonNullable<typeof item> => item !== null) : []
+  const framedIssues = snap.issues.length > 0 && columns >= 46
   return (
     <Box flexDirection="column" gap={1}>
-      {saved ? <Text color="warning">{opts.savedLabel}</Text> : null}
+      {saved ? <Text color="warning" weight="semibold">{opts.savedLabel}</Text> : null}
       <Text dimColor>{`${provenance(e.props.text)} · computed in ${fmtInt(snap.duration_ms)} ms`}</Text>
       {showButtons ? (
         <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
@@ -126,24 +146,39 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
       ) : (
         DimLine({ els, text: saved ? 'Use /obs pane --session with the same selection to pin this view.' : BUTTONS.map(b => `/obs ${b.key}`).join(' · ') })
       )}
+      {!full && columns >= 36 ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
       {HealthChips({ els, health: snap.health })}
       {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full })}
+      {compactGauges.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0}>
+        {compactGauges.map(g => {
+          const parts = lineGaugeParts(g.ratio, 10, colorless)
+          return <Text key={`card-gauge:${g.key}`}>
+            <Text dimColor>{`${g.label} `}</Text>
+            {parts.filled ? <Text color={g.color}>{parts.filled}</Text> : null}
+            {parts.unfilled ? <Text dimColor>{parts.unfilled}</Text> : null}
+            <Text color={g.color} weight="semibold">{` ${g.pct}`}</Text>
+          </Text>
+        })}
+      </Box> : null}
       {Comparison({ els, snap })}
       {DataQualityNote({ els, snap })}
-      <Box flexDirection="column">
+      <Box flexDirection="column" {...(framedIssues ? { borderStyle: 'round', borderColor: issueColor(snap.issues[0]!), paddingX: 1 } : {})}>
         <Text weight="semibold">Top issues</Text>
         {IssuesList({ els, issues: snap.issues, limit: full ? ISSUES_SHOWN : ISSUES_SHOWN_MINIMAL, total: snap.counts.issues, summary: !full, live: !saved })}
         {!full && snap.issues.length ? <Text dimColor wrap="wrap">{evidenceHint(snap, saved)}</Text> : null}
       </Box>
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
+      {full ? <Text dimColor>{sectionRule('Trends', columns, '', colorless)}</Text> : null}
       {full ? (
         <Box key="charts" flexDirection="row" flexWrap="wrap" columnGap={SERIES_GAP} rowGap={1} mono>
           {series.map(chart => <Box width={plotWidth} flexShrink={0} flexDirection="column">{chart}</Box>)}
         </Box>
       ) : null}
-      {full ? ToolBars({ els, byTool: snap.tools.by_tool, width: columns }) : null}
+      {full ? <Text dimColor>{sectionRule('Tools', columns, '', colorless)}</Text> : null}
+      {full ? ToolBars({ els, byTool: snap.tools.by_tool, width: columns, colorless }) : null}
+      {full ? <Text dimColor>{sectionRule('Agents & phases', columns, '', colorless)}</Text> : null}
       {full ? Swimlane({ els, surface, phases: snap.phases, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
-      {bottlenecks ? <Text dimColor>{`Bottlenecks: ${bottlenecks}`}</Text> : null}
+      {bottlenecks ? <Text><Text dimColor>Bottlenecks: </Text>{snap.bottlenecks.map((b, i) => <Text key={`cb:${i}`}>{i > 0 ? <Text dimColor> · </Text> : null}<Text dimColor>{`step ${fmtInt(b.step)} `}</Text><Text color="warning" weight="semibold">{fmtSecs(b.duration_s)}</Text><Text dimColor>{` (${b.title})`}</Text></Text>)}</Text> : null}
     </Box>
   )
 }

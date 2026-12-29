@@ -1,4 +1,5 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
+import { horizontalRule } from '../../shared/tui-widgets'
 import { CANCELLED, displayText } from '../lib/display'
 import type { Els } from './widgets'
 
@@ -59,14 +60,31 @@ export async function reviewInstruction($: EngineInterface, owner: string, messa
 /** Style the worker's plain-text warning and addition. No display text is executable. */
 export function fixPreview(els: Els, message: string): RenderElement {
   const { Box, Text } = els
-  return <Box flexDirection="column">
-    {displayText(message).split('\n').map(line => line.startsWith('+ - ')
-      ? <Box borderStyle="round" borderColor="success" paddingX={1}>
-        <Text color="success" weight="semibold" wrap="wrap">{line}</Text>
-      </Box>
-      : /^[⚠!]/.test(line) ? <Text color="warning" weight="semibold" wrap="wrap">{line.replace(/^⚠/, '!')}</Text>
-        : <Text wrap="wrap">{line}</Text>)}
-  </Box>
+  const lines = displayText(message).split('\n')
+  const blocks: RenderElement[] = []
+  let additions: string[] = []
+  const flushAdditions = () => {
+    if (!additions.length) return
+    const group = additions
+    additions = []
+    blocks.push(
+      <Box flexDirection="column" borderStyle="round" borderColor="success" paddingX={1}>
+        {group.map(line => <Text color="success" weight="semibold" wrap="wrap">{line}</Text>)}
+      </Box>,
+    )
+  }
+  for (const line of lines) {
+    if (line.startsWith('+ - ')) {
+      additions.push(line)
+      continue
+    }
+    flushAdditions()
+    if (/^[⚠!]/.test(line)) blocks.push(<Text color="warning" weight="semibold" wrap="wrap">{line.replace(/^⚠/, '!')}</Text>)
+    else if (line.startsWith('- ')) blocks.push(<Text color="error" wrap="wrap">{line}</Text>)
+    else blocks.push(<Text wrap="wrap">{line}</Text>)
+  }
+  flushAdditions()
+  return <Box flexDirection="column">{blocks}</Box>
 }
 
 async function review($: EngineInterface, question: Question, full: boolean): Promise<boolean | undefined> {
@@ -99,7 +117,7 @@ export async function dismissReview($: EngineInterface): Promise<void> {
   await $.ui.close({ id: question.id, value: false }).catch(() => {})
 }
 
-export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
+export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, colorless = false): RenderElement {
   const els = $.ui.resolve(e)
   const { Box, Text, Button } = els
   const question = pending
@@ -113,30 +131,51 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): 
       question.accepted = undefined
     }
   }
+  const columns = Math.max(1, Math.floor(e.props.bodyColumns || 60))
+  const bodyRows = e.props.scroll?.bodyRows ?? 24
+  const roomy = bodyRows >= 12
+  const showRules = roomy && columns >= 24
   const copy = question.copy
-  if (copy) return <Box flexDirection="column" gap={1}>
-    <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-      <Button key="close" hotkey="x" label="Close" plain autoFocus onPress={() => answer(false)} />
-      <Button key="copy" hotkey="c" label={question.action} plain onPress={async press => {
-        if (copy.owner !== await $.session.id()) return answer(false)
-        if (pending !== question || question.accepted !== undefined) return
-        const result = await $.ui.copy({ text: copy.text, surface: press.surface }).catch(() => null)
-        copy.status = result?.isCopied ? (copy.purpose === 'retry' ? 'Copied. Close this view and paste to retry.' : 'Instruction copied. No files changed.')
-          : 'Clipboard unavailable. Select and copy the text manually.'
-        $.ui.invalidate('ui.render')
-      }} />
+  if (copy) {
+    const statusColor = !copy.status ? undefined : /copied/i.test(copy.status) ? 'success' : 'warning'
+    const content = copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)
+    return <Box flexDirection="column" gap={roomy ? 1 : 0}>
+      <Box flexDirection="column">
+        <Text color="permission" weight="semibold">{copy.purpose === 'retry' ? 'Original prompt' : 'Read-only preview'}</Text>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          <Button key="close" hotkey="x" label="Close" plain autoFocus onPress={() => answer(false)} />
+          <Button key="copy" hotkey="c" label={question.action} plain onPress={async press => {
+            if (copy.owner !== await $.session.id()) return answer(false)
+            if (pending !== question || question.accepted !== undefined) return
+            const result = await $.ui.copy({ text: copy.text, surface: press.surface }).catch(() => null)
+            copy.status = result?.isCopied ? (copy.purpose === 'retry' ? 'Copied. Close this view and paste to retry.' : 'Instruction copied. No files changed.')
+              : 'Clipboard unavailable. Select and copy the text manually.'
+            $.ui.invalidate('ui.render')
+          }} />
+        </Box>
+        <Text dimColor={!statusColor} color={statusColor}>{copy.status ?? (copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
+        {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
+      </Box>
+      {roomy ? <Box flexDirection="column" overflowY="scroll">{content}</Box> : content}
     </Box>
-    <Text dimColor>{copy.status ?? (copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
-    {copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)}
-  </Box>
+  }
   // Enter must be harmless when a review opens, including paid model calls.
   const fix = question.action === 'Apply fix'
-  return <Box flexDirection="column" gap={1}>
-    {fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>}
-    <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-      <Button key="cancel" hotkey="n" autoFocus label="Cancel" onPress={() => answer(false)} />
-      <Button key="accept" hotkey="y" label={question.action} onPress={() => answer(true)} />
+  const headerTone = question.action === 'Remove copy' ? 'error' : fix || question.update ? 'warning' : 'permission'
+  const reviewBody = fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>
+  return <Box flexDirection="column" gap={roomy ? 1 : 0}>
+    <Box flexDirection="column">
+      <Text color={headerTone} weight="semibold">{`Review · ${question.action}`}</Text>
+      {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
     </Box>
-    <Text dimColor>{confirmKeys(question.action)}</Text>
+    {roomy ? <Box flexDirection="column" overflowY="scroll">{reviewBody}</Box> : reviewBody}
+    <Box flexDirection="column">
+      {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
+      <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+        <Button key="cancel" hotkey="n" autoFocus label="Cancel" onPress={() => answer(false)} />
+        <Button key="accept" hotkey="y" label={question.action} onPress={() => answer(true)} />
+      </Box>
+      <Text dimColor>{confirmKeys(question.action)}</Text>
+    </Box>
   </Box>
 }

@@ -27,7 +27,7 @@ for (const name of ['args.ts', 'display.ts', 'delivery-status.ts', 'telemetry-ve
 // Keep the published adapter self-contained, including the shared pane formatters.
 for (const name of [
   'auto-fix.ts', 'command-args.ts', 'comparison-summary.ts', 'diagnostics.ts', 'doctor.ts', 'help.ts', 'result-page.ts', 'local-update.ts', 'patterns.ts',
-  'prompt-capture.ts', 'quality.ts', 'session-list.ts', 'statusline.ts', 'terminal-tables.ts', 'timeline.ts', 'tool-page.ts', 'update-notice.ts', 'update-notice-store.ts',
+  'prompt-capture.ts', 'quality.ts', 'session-list.ts', 'statusline.ts', 'terminal-tables.ts', 'timeline.ts', 'tool-page.ts', 'tui-widgets.ts', 'update-notice.ts', 'update-notice-store.ts',
 ]) {
   const source = await readFile(path.join(root, 'shared', name), 'utf8')
   await writeFile(path.join(shared, name), source

@@ -29,15 +29,20 @@ import {
   type Inspection,
 } from './inspection'
 import { patternSections } from '../../shared/patterns'
+import { displayWidth } from '../../shared/terminal-tables'
+import { clipCells, horizontalRule, lineGaugeParts } from '../../shared/tui-widgets'
 import {
+  cacheEfficiency,
   ContextBlock,
   Comparison,
   HealthChips,
+  issueColor,
   MdTable,
   PaneMetrics,
   PaneTrends,
   PhaseRibbon,
   recordedFill,
+  statusColor,
   Swimlane,
   ToolBars,
   WarningsLine,
@@ -148,15 +153,33 @@ export function renderPaneFailure($: EngineInterface, e: PaneEvent, error: HookF
   const { Box, Button, Text } = $.ui.resolve(e)
   $.ui.log(`obs pane: ${error.kind}${error.message ? `: ${error.message.slice(0, 2000)}` : ''}`, { to: 'debug' })
   return (
-    <Box flexDirection="column" gap={1}>
-      <Text color="warning">Unable to draw the obs pane.</Text>
+    <Box flexDirection="column" gap={1} borderStyle="round" borderColor="warning" paddingX={1}>
+      <Text color="warning" weight="semibold">Unable to draw the obs pane.</Text>
       <Text dimColor>Retry the drawing, or run /obs dashboard for the full view.</Text>
       <Box flexDirection="row" columnGap={2}>
-        <Button key="retry" label="Retry" hotkey="r" variant="primary" plain onPress={() => $.ui.invalidate('ui.render')} />
-        <Button key="close" label="Close" hotkey="x" plain onPress={() => closeFromPane($, options)} />
+        <Button key="retry" label="Retry" hotkey="r" variant="primary" plain onPress={() => $.ui.invalidate('ui.render')}>
+          <Text color="permission" weight="semibold">Retry</Text>
+        </Button>
+        <Button key="close" label="Close" hotkey="x" role="dismiss" plain onPress={() => closeFromPane($, options)} />
       </Box>
     </Box>
   )
+}
+
+function SectionHeading({ els, title, width, right, tone, colorless }: {
+  els: Els; title: string; width: number; right?: string; tone?: 'permission' | 'warning' | 'error' | 'success'; colorless?: boolean
+}): RenderElement {
+  const { Box, Text } = els
+  const rightText = right ? ` ${right}` : ''
+  const rest = width - displayWidth(title) - displayWidth(rightText) - 5
+  if (width < 28 || rest < 2) return <Text weight="semibold" color={tone} wrap="wrap">{title}</Text>
+  const lead = colorless ? '--' : '──'
+  return <Box flexDirection="row" columnGap={1}>
+    <Text dimColor>{lead}</Text>
+    <Text weight="semibold" color={tone}>{title}</Text>
+    <Text dimColor>{horizontalRule(rest, colorless)}</Text>
+    {right ? <Text dimColor>{right}</Text> : null}
+  </Box>
 }
 
 // --- tab bodies -------------------------------------------------------------
@@ -187,7 +210,10 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
     if (/^errors$/i.test(row.metric) && row.label === String(snap.tools.failed)) return columns < 56
     return !/^context$/i.test(row.metric)
   })
-  const findings = first ? <Box key="top-issues" flexDirection="column">
+  const framedIssue = !short && columns >= 46
+  const issueTextCols = Math.max(24, (columns - (framedIssue ? 6 : 2)) * (short ? 2 : 3) - 6)
+  const findings = first ? <Box key="top-issues" flexDirection="column"
+    {...(framedIssue ? { borderStyle: 'round', borderColor: issueColor(first), paddingX: 1 } : {})}>
     <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
       <Text weight="semibold">{`${quantity(issues, 'issue')} · ${focusFirst ? 'Ctrl+X Tab, then' : 'press'} 3 for evidence`}</Text>
       {!focusFirst && first.steps[0] !== undefined ? <Button key="overview-step" hotkey="e" label={`Step ${first.steps[0]}`} plain onPress={() => showStep($, b, first.steps[0]!, 0)} /> : null}
@@ -195,30 +221,60 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
       {!focusFirst ? previewShortcut($, b, shown) : null}
     </Box>
     {issueLink($, b, 0)}
-    {next ? <Box paddingLeft={2}><Text wrap={tiny ? 'truncate-end' : 'wrap'}>{`Try: ${clip(displayText(next).replace(/\s+/g, ' '), Math.max(24, (columns - 2) * (short ? 2 : 3) - 6))}`}</Text></Box> : null}
-    {snap.issues.slice(1, shown).map((_, i) => issueLink($, b, i + 1))}
-  </Box> : <Text dimColor>No observed issues.</Text>
+    {next ? <Box paddingLeft={2}><Text wrap={tiny ? 'truncate-end' : 'wrap'}><Text color="permission" weight="semibold">Try: </Text>{clip(displayText(next).replace(/\s+/g, ' '), issueTextCols)}</Text></Box> : null}
+    {snap.issues.length > 1 && shown > 1 ? <Box flexDirection="column">
+      {framedIssue && columns >= 48 ? <Text dimColor>{horizontalRule(Math.max(8, columns - 4), colorless)}</Text> : null}
+      {snap.issues.slice(1, shown).map((_, i) => issueLink($, b, i + 1))}
+    </Box> : null}
+  </Box> : unavailableView(snap, 'issues')
+    ? <Text color="warning" wrap="wrap">Issues unavailable: required evidence was not recorded.</Text>
+    : <Text><Text color="success">✓ </Text><Text dimColor>No observed issues.</Text></Text>
+  const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
+  const cacheRow = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
+  const cacheUnavailable = cacheRow?.status === 'unavailable'
+  const cacheMatch = !cacheUnavailable && cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
+  const cachePct = cacheUnavailable ? null : cacheMatch ? Number(cacheMatch[1]) : (!cacheRow ? cacheEfficiency(snap.tokens) : null)
+  const gauges: { key: string; label: string; ratio: number; pct: string; color?: 'success' | 'warning' | 'error' | 'permission' }[] = []
+  if (typeof fill === 'number' && Number.isFinite(fill)) {
+    gauges.push({ key: 'ctx', label: 'Ctx', ratio: fill / 100, pct: fmtPct(fill), color: fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission' })
+  }
+  if (cachePct !== null && Number.isFinite(cachePct)) {
+    const c = cacheRow ? statusColor(cacheRow.status) : (cachePct >= 70 ? 'success' : cachePct >= 40 ? 'warning' : 'error')
+    gauges.push({ key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: c === 'success' || c === 'warning' || c === 'error' ? c : undefined })
+  }
+  const showGauges = !short && columns >= 52 && gauges.length > 0
+  const gaugeWidth = columns >= 74 ? 12 : 9
+  const framedTrends = !short && columns >= 52
+  const trendCols = framedTrends ? Math.max(20, columns - 4) : columns
   return (
     <Box flexDirection="column" gap={short ? 0 : 1}>
-      {Comparison({ els, snap })}
+      {Comparison({ els, snap, compact: short })}
       {short ? findings : null}
       <Box flexDirection="column">
-        {identity || quality ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
-          {identity ? <Box flexGrow={1} width={Math.max(12, columns - (quality ? quality.length + 2 : 0))}>
-            <Text weight="semibold" wrap="truncate-end">{title ? `Live · ${title}` : 'Live session'}</Text>
-          </Box> : null}
-          {quality ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
-            <Text color="warning" wrap="wrap">{quality}</Text>
-            <Button key="data-quality" hotkey="q" label="Data quality" plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} />
-          </Box> : null}
+        {identity ? <Text weight="semibold" wrap="truncate-end">{title ? `Live · ${title}` : 'Live session'}</Text> : null}
+        {quality ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
+          <Text color="warning" wrap="wrap">{quality}</Text>
+          <Button key="data-quality" hotkey="q" label="Data quality" plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} />
         </Box> : null}
         {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: short })}
         {!tiny && health.length ? HealthChips({ els, health, compact: short }) : null}
+        {showGauges ? <Box key="pane-gauges" flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0}>
+          {gauges.map(g => {
+            const parts = lineGaugeParts(g.ratio, gaugeWidth, colorless)
+            return <Text key={`gauge:${g.key}`}>
+              <Text dimColor>{`${g.label} `}</Text>
+              {parts.filled ? <Text color={g.color}>{parts.filled}</Text> : null}
+              {parts.unfilled ? <Text dimColor>{parts.unfilled}</Text> : null}
+              <Text color={g.color} weight="semibold">{` ${g.pct}`}</Text>
+            </Text>
+          })}
+        </Box> : null}
       </Box>
       {!short ? findings : null}
-      {!short ? <Box flexDirection="column">
-        {PaneTrends({ els, snap, columns })}
-        {snap.phases.length && columns >= NARROW_COLUMNS ? PhaseRibbon({ els, phases: snap.phases, total: snap.swimlane.total_steps, columns, colorless, compact: true }) : null}
+      {!short ? <Box flexDirection="column"
+        {...(framedTrends ? { borderStyle: 'round', borderDimColor: true, paddingX: 1 } : {})}>
+        {PaneTrends({ els, snap, columns: trendCols })}
+        {snap.phases.length && trendCols >= NARROW_COLUMNS ? <Box marginTop={1}>{PhaseRibbon({ els, phases: snap.phases, total: snap.swimlane.total_steps, columns: trendCols, colorless, compact: true })}</Box> : null}
       </Box> : null}
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
       {!short && columns < NARROW_COLUMNS ? <Text dimColor>{DRAG_TEXT}</Text> : null}
@@ -227,19 +283,26 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
 }
 
 /** Tab 2: the totals, one bar per tool, the files touched and the skills used. */
-function toolsBody({ els, snap, columns }: Body): RenderElement {
+function toolsBody({ els, snap, columns, colorless }: Body): RenderElement {
   const { Box, Text } = els
   const { tools, files, skills } = snap
   return (
     <Box flexDirection="column" gap={1}>
-      <Text>{`${quantity(tools.calls, 'call')} · Tool success ${fmtPct(tools.success_rate)} · ${failureSummary(tools.failed, tools.unknown)}`}</Text>
-      {ToolBars({ els, byTool: tools.by_tool, width: columns })}
       <Box flexDirection="column">
+        <SectionHeading els={els} title="Tools" width={columns} right={quantity(tools.calls, 'call')} tone="permission" colorless={colorless} />
+        <Text>{`${quantity(tools.calls, 'call')} · Tool success ${fmtPct(tools.success_rate)} · ${failureSummary(tools.failed, tools.unknown)}`}</Text>
+      </Box>
+      {ToolBars({ els, byTool: tools.by_tool, width: columns, colorless })}
+      <Box flexDirection="column">
+        <SectionHeading els={els} title="Files" width={columns} right={!unavailableView(snap, 'file_interactions') ? quantity(files.unique, 'file') : undefined} tone="permission" colorless={colorless} />
         {snap.availability?.file_interactions?.status === 'partial' ? <Text dimColor>Partial evidence: file counts reflect recorded activity.</Text> : null}
         <Text dimColor>{unavailableView(snap, 'file_interactions') ? 'File activity unavailable: tool inputs were not recorded.' : `${quantity(files.unique, 'file')} touched · ${quantity(files.reads, 'read')} · ${quantity(files.writes, 'write')} · ${quantity(files.searches, 'search', 'searches')}`}</Text>
         {!unavailableView(snap, 'file_interactions') && files.top.length ? MdTable({ els, rows: files.top, columns: FILE_COLUMNS, limit: files.top.length, width: columns }) : null}
       </Box>
-      {skills.length ? <Text dimColor>{`Skills · ${skills.map(s => `${s.skill} ×${fmtInt(s.calls)}`).join(' · ')}`}</Text> : null}
+      {skills.length ? <Box flexDirection="column">
+        <SectionHeading els={els} title="Skills" width={columns} right={quantity(skills.length, 'skill')} tone="permission" colorless={colorless} />
+        <Text dimColor>{`Skills · ${skills.map(s => `${s.skill} ×${fmtInt(s.calls)}`).join(' · ')}`}</Text>
+      </Box> : null}
       {!skills.length && unavailableView(snap, 'skill_calls') ? <Text dimColor>Skill activity unavailable: tool inputs were not recorded.</Text> : null}
     </Box>
   )
@@ -248,15 +311,29 @@ function toolsBody({ els, snap, columns }: Body): RenderElement {
 /** Tab 4: curated pattern summaries that wrap in a narrow dock. */
 function patternsBody($: EngineInterface, b: Body): RenderElement {
   const { Box, Button, Text } = b.els
+  const { columns, colorless } = b
   const sections = patternSections(b.snap)
   const first = sections.find(s => s.citations?.length)
   return (
     <Box flexDirection="column" gap={1}>
-      {sections.map((s, rank) => (
-        <Box flexDirection="column">
-          <Text weight="semibold" wrap="wrap">{s.title}</Text>
-          {s.lines.map(line => <Text wrap="wrap">{line}</Text>)}
+      {sections.map((s, rank) => {
+        const isInsight = s.citations !== undefined || /^\d+\. /.test(s.title)
+        const isErr = /failure|error cluster/i.test(s.title)
+        const isWarn = /partial|unavailable|repeated|without results|premature/i.test(s.title)
+        const framed = isInsight && columns >= 46
+        const tone = isErr ? 'error' as const : isWarn || (isInsight && rank === 0) ? 'warning' as const : 'permission' as const
+        return <Box flexDirection="column"
+          {...(framed ? { borderStyle: 'round', ...(rank === 0 ? { borderColor: 'warning' } : { borderDimColor: true }), paddingX: 1 } : {})}>
+          {framed
+            ? <Text color={tone} weight="semibold" wrap="wrap">{s.title}</Text>
+            : <SectionHeading els={b.els} title={s.title} width={columns} tone={tone} colorless={colorless} />}
+          {s.lines.map(line => {
+            const isAction = line.startsWith('→ ')
+            const isHint = !!(s.actions?.length && line.includes('/obs view '))
+            return <Text color={isAction ? 'permission' : undefined} dimColor={isHint} wrap="wrap">{line}</Text>
+          })}
           {s.citations?.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+            <Text dimColor>Steps:</Text>
             {s.citations.map((step, i) => <Button key={`pattern:${rank}:${step}`} label={`Step ${step}`} plain
               {...(s === first && i === 0 ? { hotkey: 'e' } : {})} onPress={() => showStep($, b, step, -1, s.citations)} />)}
           </Box> : null}
@@ -270,7 +347,7 @@ function patternsBody($: EngineInterface, b: Body): RenderElement {
             })}
           </Box> : null}
         </Box>
-      ))}
+      })}
     </Box>
   )
 }
@@ -287,18 +364,23 @@ function agentsBody($: EngineInterface, b: Body): RenderElement {
       typeof agent.spawned_by_step === 'number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step >= 0)
   return (
     <Box flexDirection="column" gap={1}>
+      <SectionHeading els={els} title="Agents" width={columns} right={quantity(snap.agents.length, 'agent')} tone="permission" colorless={colorless} />
       {snap.tools.unknown ? <Text dimColor wrap="wrap">{`${fmtInt(snap.tools.unknown)} tool outcomes unknown; error counts show observed failures.`}</Text> : null}
       {MdTable({ els, rows: agents, columns: fields, limit: TABLE_ROWS, width: columns })}
       {spawns.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        <Text dimColor>Spawned at:</Text>
         {spawns.map((agent, i) => <Button key={`spawn:${agent.id}:${agent.spawned_by_step}`} plain
           {...(i === 0 ? { hotkey: 'g' } : {})} label={`${agent.label} · step #${agent.spawned_by_step}`}
           onPress={() => showStep($, b, agent.spawned_by_step, -1, undefined, 5)} />)}
       </Box> : null}
-      <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>Activity by step</Text>
-        <Button key="agent-swimlane" hotkey="v" label="Agent swimlane" plain onPress={() => showView($, b, 'agent_swimlane', 'Agent swimlane', 5)} />
+      <Box flexDirection="column">
+        <SectionHeading els={els} title="Activity" width={columns} tone="permission" colorless={colorless} />
+        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+          <Text dimColor>Activity by step</Text>
+          <Button key="agent-swimlane" hotkey="v" label="Agent swimlane" plain onPress={() => showView($, b, 'agent_swimlane', 'Agent swimlane', 5)} />
+        </Box>
+        {Swimlane({ els, surface: e.surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless })}
       </Box>
-      {Swimlane({ els, surface: e.surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless })}
     </Box>
   )
 }
@@ -312,15 +394,49 @@ function contextBody({ els, e, snap, columns, usage, colorless, pinned }: Body):
   const peak = c.peak_occupancy === null ? 'peak —' : `peak ${fmtPct(recordedFill(c, 'peak'))} (${fmtCompact(c.peak_occupancy)})`
   const drop = c.largest_drop === null ? '' : ` · largest drop ${fmtCompact(c.largest_drop)}`
   const rows = usage?.context?.breakdown?.categories ?? []
-  const width = Math.max(0, ...rows.map(r => r.name.length))
+  const width = Math.max(0, ...rows.map(r => displayWidth(r.name)))
+  const fill = usage?.context?.percent ?? recordedFill(c, 'current') ?? recordedFill(c, 'peak')
+  const fillColor = fill != null && fill > 85 ? 'error' : fill != null && fill > 70 ? 'warning' : 'permission'
+  const framed = columns >= 52
+  const innerCols = framed ? Math.max(20, columns - 4) : columns
+  const barWindow = usage?.context?.window ?? c.window ?? 0
+  const tokWidth = Math.max(0, ...rows.map(r => fmtCompact(r.tokens).length))
+  const showBreakdownBars = barWindow > 0 && innerCols >= width + tokWidth + 18
+  const breakdownBarW = Math.min(18, Math.max(6, innerCols - width - tokWidth - 14))
   return (
     <Box flexDirection="column" gap={1}>
-      <Text>{`${window} · ${now} · ${peak} · ${quantity(c.compaction_count, 'compaction')}${drop}`}</Text>
-      {ContextBlock({ els, surface: e.surface, snap, columns, colorless })}
-      {!pinned ? <Box flexDirection="column">
+      <Box flexDirection="column">
+        <Text>{`${window} · ${now} · ${peak} · ${quantity(c.compaction_count, 'compaction')}${drop}`}</Text>
+        {typeof fill === 'number' && Number.isFinite(fill) && columns >= 28 ? (() => {
+          const parts = lineGaugeParts(fill / 100, Math.min(36, Math.max(8, columns - 14)), colorless)
+          return <Text>
+            <Text dimColor>Fill </Text>
+            {parts.filled ? <Text color={fillColor}>{parts.filled}</Text> : null}
+            {parts.unfilled ? <Text dimColor>{parts.unfilled}</Text> : null}
+            <Text color={fillColor} weight="semibold">{` ${fmtPct(fill)}`}</Text>
+          </Text>
+        })() : null}
+      </Box>
+      <Box flexDirection="column" {...(framed ? { borderStyle: 'round', borderDimColor: true, paddingX: 1 } : {})}>
+        {ContextBlock({ els, surface: e.surface, snap, columns: innerCols, colorless })}
+      </Box>
+      {!pinned ? <Box flexDirection="column" {...(framed ? { borderStyle: 'round', borderDimColor: true, paddingX: 1 } : {})}>
         <Text weight="semibold">{`Claude Code context${usage?.context?.percent !== undefined ? ` · ${fmtPct(usage.context.percent)} of ${fmtCompact(usage.context.window)}` : ''}`}</Text>
         {rows.length ? (
-          rows.map(r => <Text dimColor={r.kind !== 'used'}>{`${r.name.padEnd(width)}  ${fmtCompact(r.tokens)}`}</Text>)
+          rows.map(r => {
+            const namePad = r.name + ' '.repeat(Math.max(0, width - displayWidth(r.name)))
+            const tok = fmtCompact(r.tokens).padStart(tokWidth)
+            const parts = showBreakdownBars ? lineGaugeParts(r.tokens / barWindow, breakdownBarW, colorless) : null
+            const share = barWindow > 0 ? Math.round((r.tokens / barWindow) * 100) : 0
+            return <Box flexDirection="row" columnGap={2}>
+              <Text dimColor={r.kind !== 'used'}>{`${namePad}  ${tok}`}</Text>
+              {parts ? <Text>
+                {parts.filled ? <Text color={r.kind === 'used' ? (r.color || 'permission') : undefined} dimColor={r.kind !== 'used'}>{parts.filled}</Text> : null}
+                {parts.unfilled ? <Text dimColor>{parts.unfilled}</Text> : null}
+                <Text dimColor>{` ${String(share).padStart(2)}%`}</Text>
+              </Text> : null}
+            </Box>
+          })
         ) : (
           <Text dimColor>Breakdown unavailable. Try /context.</Text>
         )}
@@ -453,20 +569,36 @@ export function renderPane(
   const escape = e.surface === 'terminal' && e.props.isFocused && mode !== 'review'
     ? mode === 'detail' ? 'Esc back' : 'Esc to return to prompt'
     : ''
-  const close = <Button key="close" label="Close" hotkey="x" plain onPress={() => { clearInspection(extras.inspection); return closeFromPane($, extras.options) }} />
-  if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1}>
+  const close = <Button key="close" label="Close" hotkey="x" role="dismiss" plain onPress={() => { clearInspection(extras.inspection); return closeFromPane($, extras.options) }} />
+  const problem = !phase && !snap ? paneProblem() : undefined
+  if (e.props.placement === 'widget') {
+    const first = snap && !isEmpty(snap) ? snap.issues[0] : undefined
+    const fill = extras.usage?.context?.percent ?? (snap && !isEmpty(snap) ? recordedFill(snap.context, 'current') : null)
+    const showIssues = snap && !isEmpty(snap) && !unavailableView(snap, 'issues')
+    const parts = [fill != null ? `ctx ${fmtPct(fill)}` : null, showIssues ? quantity(snap.counts.issues ?? snap.issues.length, 'issue') : null].filter(Boolean)
+    return <Box flexDirection="column">
+      <Text weight="semibold" wrap="truncate-end">{parts.length ? `Obs · ${parts.join(' · ')}` : 'Obs'}</Text>
+      {first ? <Text color={issueColor(first)} wrap="truncate-end">{displayText(first.title)}</Text>
+        : problem ? <Text color="warning" wrap="truncate-end">{problem}</Text>
+        : <Text dimColor wrap="truncate-end">{phase ?? (snap && isEmpty(snap) ? EMPTY_TEXT : 'Ready')}</Text>}
+    </Box>
+  }
+  if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1} borderStyle="round" borderColor="permission" paddingX={1}>
     <Text color="permission" weight="semibold" wrap="wrap">⏳ {phase}</Text>
     <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
       {close}
       {escape ? <Text dimColor>{escape}</Text> : null}
     </Box>
   </Box>
-  const problem = !phase && !snap ? paneProblem() : undefined
   const body =
     snap === null ? (
-      <Text dimColor={!problem} color={problem ? 'warning' : undefined} wrap="wrap">{problem ?? NO_SNAPSHOT_TEXT}</Text>
+      <Box borderStyle="round" {...(problem ? { borderColor: 'warning' } : { borderDimColor: true })} paddingX={1}>
+        <Text dimColor={!problem} color={problem ? 'warning' : undefined} wrap="wrap">{problem ?? NO_SNAPSHOT_TEXT}</Text>
+      </Box>
     ) : isEmpty(snap) ? (
-      <Text dimColor>{EMPTY_TEXT}</Text>
+      <Box borderStyle="round" borderDimColor paddingX={1}>
+        <Text dimColor>{EMPTY_TEXT}</Text>
+      </Box>
     ) : (
       tabBody($, tab, { ...extras, els, e, snap, columns, pinned: extras.selected !== null })
     )
@@ -480,35 +612,55 @@ export function renderPane(
     if (!e.props.isFocused && e.surface === 'terminal' && (tab !== 1 || !snap.issues.length)) footer += ' · Ctrl+X Tab to focus'
     if (columns >= footer.length + 12) footer += ' · /obs help'
   }
+  const issueCount = snap && !isEmpty(snap) ? (snap.counts.issues ?? snap.issues.length) : 0
+  const showRules = columns >= 36 && e.props.scroll.bodyRows >= 16
+  const scrollBody = !inline && e.props.scroll.bodyRows >= 16
+  const dashLinks = [
+    link && mode !== 'review' && mode !== 'detail' ? <Button key="copy-url" label={dashboards.insight ? 'Copy dashboard URL' : 'Copy comparison URL'} hotkey="c" plain onPress={async press => {
+      const result = await $.ui.copy({ text: link.url, surface: press.surface }).catch(() => null)
+      $.ui.toast(result?.isCopied ? 'URL copied.' : 'Clipboard unavailable. Select and copy the URL manually.')
+    }} /> : null,
+    dashboards.insight ? <Text dimColor wrap="wrap">{`Dashboard: ${dashboards.insight.url}`}</Text> : null,
+    dashboards.converge ? <Text dimColor wrap="wrap">{`Compare: ${dashboards.converge.url}`}</Text> : null,
+  ]
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
         {TABS.map((label, i) => {
           const n = i + 1
           const initials = ['O', 'T', 'I', 'P', 'A', 'C', 'L']
-          const title = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : initials[i]!
-          const style = n === tab ? { variant: 'primary' as const } : { dimColor: true }
-          return <Button key={`tab:${n}`} label={n === tab ? `▸ ${title}` : title} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras)} />
+          const baseTitle = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : initials[i]!
+          const title = n === 3 && issueCount > 0 && columns >= 84 ? `${baseTitle} (${issueCount})` : baseTitle
+          const isActive = n === tab
+          const isAlert = n === 3 && issueCount > 0 && !isActive
+          const text = isActive ? `▸ ${title}` : title
+          const style = isActive ? { variant: 'primary' as const } : { dimColor: true }
+          return <Button key={`tab:${n}`} label={text} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras)}>
+            {isActive ? <Text color="permission" weight="semibold">{text}</Text>
+              : isAlert ? <Text color="warning">{text}</Text>
+              : undefined}
+          </Button>
         })}
       </Box>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-        <Button key="dashboard" label={columns < 58 ? 'Web' : 'Dashboard'} hotkey="d" variant="primary" plain onPress={() => snap !== null ? runSnapshotCommand($, snap, 'dashboard', extras) : runSelectedCommand($, 'dashboard', extras)} />
+        <Button key="dashboard" label={columns < 58 ? 'Web' : 'Dashboard'} hotkey="d" variant="primary" plain onPress={() => snap !== null ? runSnapshotCommand($, snap, 'dashboard', extras) : runSelectedCommand($, 'dashboard', extras)}>
+          <Text color="permission" weight="semibold">{columns < 58 ? 'Web' : 'Dashboard'}</Text>
+        </Button>
         {!phase ? <Button key="refresh" label={compact ? 'Sync' : 'Refresh'} hotkey="r" plain onPress={() => refreshFromPane($, extras.options)} /> : null}
-        {selected ? (!phase ? <Button key="unpin" label="Live" hotkey="0" variant="primary" plain onPress={() => refreshFromPane($, extras.options, true)} /> : null) :
+        {selected ? (!phase ? <Button key="unpin" label="Live" hotkey="0" variant="primary" plain onPress={() => refreshFromPane($, extras.options, true)}>
+          <Text color="permission" weight="semibold">Live</Text>
+        </Button> : null) :
           <Button key="watch" label={watchLabel(flags.watch)} hotkey="w" plain onPress={() => toggleWatchFromPane($, extras.options)} />}
         <Button key="expand" label={expanded ? 'Restore' : 'Expand'} hotkey="f" plain onPress={() => resizePane($, extras.options, expanded, inline)} />
         {close}
       </Box>
+      {showRules ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
       {phase ? <Text color="permission" weight="semibold" wrap="wrap">⏳ {phase}</Text> : null}
-      {selected ? <Text color="warning" wrap="truncate-end">{`Pinned · ${clip(pinLabel, Math.max(8, columns - 26))} · manual refresh`}</Text> : null}
-      {body}
-      {link && mode !== 'review' && mode !== 'detail' ? <Button key="copy-url" label={dashboards.insight ? 'Copy dashboard URL' : 'Copy comparison URL'} hotkey="c" plain onPress={async press => {
-        const result = await $.ui.copy({ text: link.url, surface: press.surface }).catch(() => null)
-        $.ui.toast(result?.isCopied ? 'URL copied.' : 'Clipboard unavailable. Select and copy the URL manually.')
-      }} /> : null}
-      {dashboards.insight ? <Text dimColor wrap="wrap">{`Dashboard: ${dashboards.insight.url}`}</Text> : null}
-      {dashboards.converge ? <Text dimColor wrap="wrap">{`Compare: ${dashboards.converge.url}`}</Text> : null}
-      {footer ? <Text dimColor>{footer}</Text> : null}
+      {selected ? <Text color="warning" wrap="truncate-end">{`Pinned · ${clipCells(pinLabel, Math.max(8, columns - 26), extras.colorless)} · manual refresh`}</Text> : null}
+      {scrollBody ? <Box flexDirection="column" overflowY="scroll">{body}{dashLinks}</Box> : body}
+      {!scrollBody ? dashLinks : null}
+      {footer && showRules ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
+      {footer ? <Text dimColor wrap={scrollBody ? 'truncate-end' : 'wrap'}>{footer}</Text> : null}
     </Box>
   )
 }

@@ -99,7 +99,7 @@ test('native patterns keeps the strongest finding and action visible in the fixe
   h.run('obs-patterns')
   await until(() => !!h.dialogs.length)
   expect(h.reads).toEqual(['ses_fixture'])
-  expect(h.dialogs[0]).toBe('Repeated failures\nSteps 0, 2\nTwo failed calls.\n\nNext · Check the input.\n\nAll 2 findings · /obs-dashboard')
+  expect(h.dialogs[0]).toBe('── Pattern ──────────────────────────────────── 1/2 ──\nRepeated failures\nSteps 0, 2\nTwo failed calls.\n\nNext · Check the input.\n\nAll 2 findings · /obs-dashboard')
 })
 
 test('native dashboard follows message events, reuses the existing server, then stops it', async () => {
