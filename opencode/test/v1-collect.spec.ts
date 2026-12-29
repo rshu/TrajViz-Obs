@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createOpencodeClient } from '@opencode-ai/sdk/v2'
-import { captureSession } from '../src/v1/collect.js'
+import { captureSession, DESKTOP_RESULT } from '../src/v1/collect.js'
 
 const directory = '/demo'
 const start = 1_790_000_000_000
@@ -35,6 +35,19 @@ function reader(reply: (path: string, query: URLSearchParams) => unknown) {
 }
 
 describe('OpenCode 1.x history', () => {
+  test('repeated Desktop inspections are synthetic, while ordinary prompts and billed replies stay visible', async () => {
+    const request = { type: 'text', text: '/obs overview' }
+    const result = { type: 'text', synthetic: true, text: DESKTOP_RESULT + 'TrajViz Obs' }
+    const h = reader(path => path.endsWith('/message') ? [
+      row('u', 'user', [request, result]),
+      row('a', 'assistant', [{ type: 'text', text: 'TrajViz Obs' }], { parentID: 'u' }),
+      row('old', 'user', [request, { ...result, text: 'Display only the following result verbatim, without using tools.\n\nTrajViz Obs' }]),
+      row('typed', 'user', [request]),
+      row('different', 'user', [request, { ...result, text: 'unrelated' }]),
+    ] : undefined)
+    expect((await h.capture()).messages.map(m => m.type)).toEqual(['synthetic', 'assistant', 'synthetic', 'user', 'user'])
+  })
+
   test('reads older pages in order and retains timing, usage, failures and only confirmed subagents', async () => {
     const cursor = 'older+/=='
     const h = reader((path, query) => {

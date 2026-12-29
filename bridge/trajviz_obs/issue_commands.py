@@ -245,8 +245,9 @@ def _apply(tree: Path, directory: Path, name: str, previous: bytes, line: str, f
         stream.write(suffix)
     resume = _resume(args.host, directory, fork_id, powershell=os.name == "nt")
     return {"worktree": str(tree), "directory": str(directory), "fork_id": fork_id, "path": str(path),
+            "issue": args.issue,
             "applied": True, "launch_command": resume,
-            "text": f"Added one instruction to {name} in a detached worktree.\n{line}\n"
+            "text": f"Added one instruction for #{args.issue} to {name} in a detached worktree.\n{line}\n"
                     f"Review {path}. Nothing was committed or merged."}, previous + suffix
 
 
@@ -558,6 +559,8 @@ def auto_fix(args: argparse.Namespace) -> dict:
         return _cleanup(args)
     if (args.retry or args.finish) and args.issue is not None:
         raise BridgeError("auto_fix", "Use --retry or --finish by itself in the forked session.")
+    if args.apply is not None and args.issue is None:
+        raise BridgeError("auto_fix", "Use the exact --issue N --apply TOKEN command from the preview.")
     completing = args.fork_id is not None or args.discard_unforked
     if completing != (args.fork_token is not None) or (completing and (not args.apply or args.host == "claude")):
         raise BridgeError("auto_fix", "Expected a pending native fork and its approval.")
@@ -580,19 +583,28 @@ def auto_fix(args: argparse.Namespace) -> dict:
         raise BridgeError("auto_fix", "Only part of this session is visible. Review /obs issue_export manually.")
     candidates = [i for i in report["issues"] if args.issue is None or i["id"] == args.issue]
     if args.issue is not None and not candidates:
-        raise BridgeError("auto_fix", "Unknown issue. Use a dashboard issue number from /obs issue_export.")
+        raise BridgeError("auto_fix", f"Unknown issue #{args.issue}. Check the current IDs with /obs issues.")
     if not candidates:
-        return {"text": "No dashboard issues to fix."}
-    eligible = [i for i in candidates if instruction_for(i["category"])]
+        return {"text": "No dashboard issues to fix.", "text_zh": "当前没有需要修复的问题。"}
+    eligible = [(i, instruction) for i in candidates if (instruction := instruction_for(i["category"]))]
     if not eligible:
-        return {"text": "No safe automatic change for these findings. Review /obs issue_export for manual steps."}
+        if args.issue is not None:
+            issue = candidates[0]
+            return {"issue": args.issue, "text": (
+                f"#{args.issue} {issue['title']} needs manual review.\n{issue['guidance']['en']['fix']}\n"
+                "Choose a finding marked [auto-fix] in /obs issues."),
+                "text_zh": (f"#{args.issue} {issue['title_zh']}需要人工检查。\n{issue['guidance']['zh']['fix']}\n"
+                            "如需自动修复，请在 /obs issues 中选择标有 [auto-fix] 的问题。")}
+        return {"text": "No safe automatic change for these findings. Review /obs issue_export for manual steps.",
+                "text_zh": "这些问题不适合自动修复。请用 /obs issue_export 查看人工处理建议。"}
+    review = "/obs auto_fix" + (f" --issue {args.issue}" if args.issue is not None else "")
     root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
     _quote(Path.cwd(), powershell=os.name == "nt")
     head = _git(root, "rev-parse", "--verify", "HEAD")
     dirty = _dirty(root)
     if dirty and args.apply is not None:
         raise BridgeError("auto_fix", "Commit or set aside local changes before applying a fix. "
-                          "Then run /obs auto_fix again to review a fresh preview.")
+                          f"Then run {review} again to review a fresh preview.")
     name = "CLAUDE.md" if args.host == "claude" else "AGENTS.md"
     # Read the current instructions even for previews of uncommitted edits.
     # Only a verified clean file may participate in approval.
@@ -604,31 +616,47 @@ def auto_fix(args: argparse.Namespace) -> dict:
         if not dirty:
             raise
         previous = None
-    for issue in eligible:
-        line = f"- {instruction_for(issue['category'])}"
-        if previous is None or not any(row.strip().lstrip(b"-*+ ") == line[2:].encode()
-                                       for row in previous.splitlines()):
-            break
-    else:
-        return {"text": f"The suggested instructions are already in {name}."}
+    existing = {row.strip().lstrip(b"-*+ ") for row in (previous or b"").splitlines()}
+    choices = [(i, fix) for i, fix in eligible if fix.encode() not in existing]
+    if not choices:
+        if args.issue is not None:
+            return {"issue": args.issue, "text": f"The instruction for #{args.issue} is already in {name}.",
+                    "text_zh": f"{name} 已包含问题 #{args.issue} 的修复指令。"}
+        return {"text": f"The suggested instructions are already in {name}.",
+                "text_zh": f"{name} 已包含所有建议的修复指令。"}
+    if len(choices) > 1:
+        # Multiple findings can cite the same step. Present the original dashboard
+        # IDs, never the position in this filtered list. No approval exists yet.
+        lines = ["Choose one issue to preview. No changes made."]
+        lines_zh = ["请选择一个问题预览修复。尚未做任何更改。"]
+        for item, _ in choices:
+            steps = item["related_steps"]
+            where = f" · step {steps[-1]}" if steps else ""
+            where_zh = f" · 步骤 {steps[-1]}" if steps else ""
+            lines.append(f"/obs auto_fix #{item['id']}  {item['title']}{where}")
+            lines_zh.append(f"/obs auto_fix #{item['id']}  {item['title_zh']}{where_zh}")
+        return {"text": "\n".join(lines), "text_zh": "\n".join(lines_zh)}
+    issue, instruction = choices[0]
+    line = f"- {instruction}"
+    review = f"/obs auto_fix --issue {issue['id']}"
 
     preview = _preview(run, issue, head, name, line)
     if dirty:
         warning = f"⚠ Could not safely check {name} for duplicates.\n" if previous is None else ""
         return {"text": f"{preview}\n{warning}Read-only preview. Commit or set aside local changes before applying. "
-                f"Then run /obs auto_fix again to review the clean checkout.\nOr copy this line into {name} manually\n{line}",
+                f"Then run {review} to review the clean checkout.\nOr copy this line into {name} manually\n{line}",
                 "issue": issue["id"], "dirty": True, "instruction": line}
     assert previous is not None
 
     # Include the destination so approvals cannot be replayed after a worktree layout change.
     plan = [args.host, args.current_id, str(root), str(Path.cwd()), str(worktrees_root()), head, issue, name, line,
             hashlib.sha256(previous).hexdigest(), _history_digest(run)]
-    token = _approval(plan, args.apply)
+    token = _approval(plan, args.apply, review=review)
     tree = _worktree(root, token)
     _quote(tree, powershell=os.name == "nt")
     if args.apply is None:
         return {"text": f"{preview}\nTo approve within 15 minutes, run\n"
-                        f"/obs auto_fix --issue {issue['id']} --apply {token}",
+                        f"{review} --apply {token}",
                 "preview": preview, "token": token, "issue": issue["id"], "instruction": line}
     if args.fork_id is None:
         try:
@@ -674,5 +702,5 @@ def auto_fix(args: argparse.Namespace) -> dict:
         return result
     except (BridgeError, OSError) as exc:
         if fork_id is None and _discard_unforked_copy(root, tree, head, created=created):
-            raise BridgeError("auto_fix", f"{exc} No copy was kept. Run /obs auto_fix to retry.") from exc
+            raise BridgeError("auto_fix", f"{exc} No copy was kept. Run {review} to retry.") from exc
         raise BridgeError("auto_fix", f"{exc} Inspect the isolated worktree at {tree}.") from exc

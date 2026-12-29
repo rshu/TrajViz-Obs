@@ -24,6 +24,36 @@ from trajviz_obs.compat import (
 from trajviz_obs.errors import BridgeError
 
 
+def test_long_tool_outputs_use_the_engine_estimate_without_rescanning_ascii(monkeypatch):
+    from agent_trajviz.insight import patterns, token_explain
+
+    native = token_explain._est_tokens
+    fallback = []
+
+    def counted(text):
+        fallback.append(text)
+        return native(text)
+
+    monkeypatch.setattr(patterns, "_est_tokens", counted)
+    monkeypatch.setattr(token_explain, "_est_tokens", counted)
+    monkeypatch.setattr(compat, "TRAJVIZ_VERSION", "0.7.2")
+    compat._install_ascii_output_estimate()
+    assert patterns._est_tokens is counted
+    monkeypatch.setattr(compat, "TRAJVIZ_VERSION", "0.7.1")
+    compat._install_ascii_output_estimate()
+    installed = patterns._est_tokens
+    compat._install_ascii_output_estimate()
+    assert installed is patterns._est_tokens
+    for size in (1, 4999, 5000, 5001, 12499, 12500, 12501, 1_000_000):
+        text = "x" * size
+        assert installed(text) == native(text)
+    assert not fallback
+    other = ["", None, 12, "日志 " * 5000, "mixed ✓ " * 5000]
+    for value in other:
+        assert installed(value) == native(value)
+    assert fallback == other
+
+
 @pytest.fixture
 def native_ui_session(tmp_path):
     """Real native shapes: local commands, model context, tool results, and a child log."""

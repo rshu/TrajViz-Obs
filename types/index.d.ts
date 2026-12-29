@@ -76,6 +76,8 @@ export type Issue = {
   /** Matched dashboard issue id, only when the issue has a safe automatic suggestion. */
   auto_fix_id?: number | null
   suggestion?: string
+  suggestion_zh?: string
+  title_zh?: string
   kind: string
   title: string
   detail: string
@@ -135,6 +137,7 @@ export type Swimlane = {
 /** Top 8 per pattern, top 5 per hotspot. Cost ranks use native message prices when available. */
 export type Patterns = {
   /** Ranked observations. Older cached snapshots contain only the detector rows below. */
+  insights_zh?: Patterns['insights']
   insights?: { title: string; evidence: string; action: string; steps: number[] }[]
   tool_sequences: Record<string, unknown>[]
   failure_patterns: Record<string, unknown>[]
@@ -274,6 +277,7 @@ export type SessionState = {
 }
 
 export type Flags = {
+  language?: 'en' | 'zh-CN'
   watch: boolean
   statusline: boolean
   statuslineOptOut?: boolean

@@ -44,8 +44,12 @@ Complete an assistant response, then run one of these commands in the terminal o
 
 | Terminal command | Result |
 | --- | --- |
+| `/obs-help` | Lists native commands without sending a chat message |
+| `/obs-language` | Switches the terminal interface between English and Simplified Chinese |
 | `/obs` | Shows elapsed time, context usage, tool failures and the top issue with a suggested next step |
+| `/obs-issues` | Shows up to three ranked issues, cited steps and a suggestion for the top issue |
 | `/obs-patterns` | Shows the top pattern, cited steps and what to check next. Open **Patterns** in the dashboard for all findings. |
+| `/obs-doctor` | Checks the runtime and optional features without installing packages |
 | `/obs-dashboard` | Starts or reuses the current session's local dashboard and shows its browser URL |
 | `/obs-dashboard-stop` | Stops the current session's terminal dashboard |
 | `/obs-cancel` | Cancels an inspection or setup in progress |

@@ -8,6 +8,7 @@ import { runCommand } from '../src/commands.js'
 import { pageArguments, parseExtras, validateArguments } from '../src/command-args.js'
 import type { Options } from '../src/runtime.js'
 import { HELP_TOPICS, argvValue, parseArgs, quoteOption, valueArgv } from '../src/shared/args.js'
+import { commandResultText } from '../src/shared/language.js'
 
 function fixture(responses: Record<string, unknown> = {}, options: Options = {}) {
   const calls: { argv: string[]; timeout?: number }[] = []
@@ -41,6 +42,19 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
+  test('only read-only auto_fix advice changes language, never approvals or retry prompts', async () => {
+    const menu = { text: 'Choose a fix\n/obs auto_fix #3', text_zh: '选择修复\n/obs auto_fix #3' }
+    const { execute } = fixture({ auto_fix: menu })
+    const result = await execute('auto_fix')
+    expect(commandResultText('zh-CN', 'auto_fix', result.text, result.data)).toBe(menu.text_zh)
+    expect(commandResultText('en', 'auto_fix', result.text, result.data)).toBe(menu.text)
+    expect(commandResultText('zh-CN', 'auto_fix', result.text, { ...menu, preview: 'For approval' })).toBe(menu.text)
+    expect(commandResultText('zh-CN', 'auto_fix', result.text, { ...menu, text_zh: '\x1b[31m' })).toBe(menu.text)
+    expect(commandResultText('zh-CN', 'view', result.text, result.data)).toBe(menu.text)
+    const retry = await execute('auto_fix --retry')
+    expect(commandResultText('zh-CN', 'auto_fix', retry.text, retry.data)).toBe(menu.text)
+  })
+
   test('only a requesting terminal widens a validated non-JSON view window', async () => {
     const { backend, calls, execute } = fixture({ view: {view: {title:'Tools'}, path:'tools.json', rows_total:1, inline:{table:'row'}} })
     const run = (args: string) => runCommand(backend, { args, sessionID:'sid', runID:'id', prefetchView:true }, new AbortController().signal)
@@ -66,13 +80,18 @@ describe('OpenCode obs command contract', () => {
     expect(calls).toHaveLength(1)
   })
 
-  test('only the 1.x sidebar receives the capture path for a pinned file', async () => {
+  test('1.x exposes the capture path to the sidebar and terminal only', async () => {
     const { backend, execute } = fixture()
     Object.assign(backend, { resolve: async () => ({ sessionID: 'file-hash', path: '/tmp/session.json' }) })
     expect((await execute('pane --session /tmp/session.json')).path).toBeUndefined()
     Object.assign(backend, { isV1: true })
     expect(await execute('pane --session /tmp/session.json')).toMatchObject({ sessionID: 'file-hash', path: '/tmp/session.json' })
     expect((await execute('overview --session /tmp/session.json')).path).toBeUndefined()
+    for (const surface of ['terminal', 'desktop'] as const) {
+      const result = await runCommand(backend, { args: 'overview --session /tmp/session.json', surface,
+        sessionID: 'ses_current', runID: 'sample' }, new AbortController().signal)
+      expect(result.path).toBe(surface === 'terminal' ? '/tmp/session.json' : undefined)
+    }
   })
 
   test('doctor aligns runtime details and mode for each host while keeping the structured document', async () => {
@@ -450,12 +469,14 @@ test('issue commands export saved sessions but only fork the current native sess
   expect(calls[0]?.argv[1]).toBe('--transcript')
   expect((await execute('auto_fix')).text).toBe('Preview')
   expect(calls[1]?.argv.slice(-4)).toEqual(['--host', 'opencode', '--current-id', 'ses_current'])
+  await execute('auto_fix #7')
+  expect(calls[2]?.argv.slice(-2)).toEqual(['--issue', '7'])
   for (const bad of ['--session other', '--host pi', '--fork-id x', '--discard-unforked x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
     expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
   }
   Object.assign(backend, { isV1: true })
   expect((await execute('auto_fix --issue 2 --apply 0123456789abcdef01234567')).text).toContain('OpenCode 1')
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(3)
 })
 
 test('auto-fix forwards only explicit cleanup IDs and typed approvals from the current session', async () => {

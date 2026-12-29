@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/testdata/quality.js'
-import { TABS, commandDisplay, commandText, resultText, compact, duration, errorMessage, issueActions, latestPhaseLabel, metrics, percent, resultNavigation, resultPage, safeText, sections, statusLine, trend, withTarget } from '../src/tui-model.js'
+import { TABS, terminalTabs, commandDisplay, commandText, resultText, compact, duration, errorMessage, issueActions, latestPhaseLabel, metrics, percent, tokenBreakdown, resultNavigation, resultPage, safeText, sections, statusLine, trend, withTarget } from '../src/tui-model.js'
 import { ViewPages } from '../src/tui-pages.js'
 import { analyzeSelection, parseArgs } from '../src/shared/args.js'
 import { canReopen, copyInTerminal, modelCopyAction } from '../src/tui-model.js'
@@ -205,11 +205,17 @@ describe('native pane data', () => {
       steps: [0, -2, 7, 7, 0.2, 18, 30],
     }]
     snap.patterns.tool_selection = [{ step: 0, command: 'cat file' }]
+    snap.patterns.insights_zh = [{ ...snap.patterns.insights[0]!, title: '重复搜索', evidence: '搜索 3 次。', action: '缩小搜索范围。' }]
     for (const layout of ['text', 'terminal', 'desktop'] as const) {
       const view = sections(snap, 3, 36, layout)
       expect(view[0]).toEqual({
         title: '1. Repeated searches', lines: ['3 attempts.', '→ Narrow the search.'], citations: [0, 7, 18],
       })
+      const translated = sections(snap, 3, 36, layout, false, 'zh-CN')
+      expect(translated[0]).toEqual({
+        title: '1. 重复搜索', lines: ['搜索 3 次。', '→ 缩小搜索范围。'], citations: [0, 7, 18],
+      })
+      expect(translated.at(-1)?.actions).toEqual(view.at(-1)?.actions)
       const body = view.flatMap(s => s.lines).join('\n')
       expect(body).toContain('/obs view hotspots')
       expect(body).not.toMatch(/cat file|Tool sequences|Most tokens/)
@@ -297,7 +303,7 @@ describe('native pane data', () => {
     for (const row of SNAPSHOT.tools.by_tool) expect(tools).toContain(row.tool)
     const agents = sections(SNAPSHOT, 4, 32).flatMap(section => section.lines).join('\n')
     for (const row of SNAPSHOT.agents) expect(agents).toContain(row.label)
-    expect(sections(SNAPSHOT, 5, 32)[0]?.lines.join('\n')).toContain('71%')
+    expect(sections(SNAPSHOT, 5, 32)[0]?.lines.join('\n')).toContain('71.2%')
   })
 
   test('only the text-only terminal needs replacement plots and chart metadata', () => {
@@ -493,6 +499,16 @@ describe('bounded terminal figures', () => {
     expect(trend(Array.from({ length: 400 }, (_, i) => i), 100)).toHaveLength(48)
   })
 
+  test('context distinguishes sub-percent token shares from zero and unreported counts', () => {
+    const tokens = { total: 39_070, input: 11_648, output: 414, cache_read: 27_008, cache_write: 0, reasoning: 63 }
+    const rows = tokenBreakdown(tokens)!
+    expect(rows.find(r => r.label === 'reasoning')?.share).toBe('0.2%')
+    expect(rows.find(r => r.label === 'cache write')?.share).toBe('0%')
+    expect(tokenBreakdown({ ...tokens, reasoning: 1 })!.find(r => r.label === 'reasoning')?.share).toBe('<0.1%')
+    expect(tokenBreakdown({ ...tokens, reasoning: null })!.find(r => r.label === 'reasoning')).toMatchObject({ value: '—', share: '', ratio: null })
+    expect(tokenBreakdown({ ...tokens, total: 0 })).toBeNull()
+  })
+
   test('formats thresholds without impossible clock values', () => {
     expect(percent(0)).toBe('0%')
     expect(percent(0.01)).toBe('<0.1%')
@@ -506,8 +522,7 @@ describe('bounded terminal figures', () => {
     expect(percent(Number.NaN)).toBe('—')
   })
 
-  test('clean Agents rows omit 0 failed, Tools clips long paths at narrow width, and Rune help stays button-oriented', async () => {
-    const { commandHelp } = await import('../src/shared/help.js')
+  test('clean Agents rows omit 0 failed and Tools clips long paths at narrow width', () => {
     const snap = structuredClone(SNAPSHOT)
     snap.agents = [
       { ...snap.agents[0]!, label: 'main', errors: 0, observed_errors: 0, unknown_outcomes: 0 },
@@ -520,9 +535,55 @@ describe('bounded terminal figures', () => {
     const narrowTools = sections(snap, 1, 48).find(s => s.title === 'Files')?.lines.join('\n') ?? ''
     expect(narrowTools).toContain('…/')
     expect(narrowTools).toContain('JsonObjectTest.java')
-    const runePaneHelp = commandHelp('opencode2-rune', 'pane')
-    expect(runePaneHelp).toContain('Click tabs 1–7')
-    expect(runePaneHelp).not.toContain('f expand · l last')
-    expect(commandHelp('opencode2-desktop', 'pane')).toContain('f expand · l last')
   })
+
+  test('both Desktop pane guides cover mouse actions and focused shortcuts', async () => {
+    const { commandHelp } = await import('../src/shared/help.js')
+    for (const host of ['opencode2-rune', 'opencode2-desktop'] as const) {
+      const pane = commandHelp(host, 'pane')
+      expect(pane).toContain('open Details')
+      expect(pane).toContain('f expand · l last · c cancel · / command · ? help')
+      expect(pane).toContain('shortcuts pause in the command field')
+      expect(pane).not.toContain('j/k')
+    }
+  })
+})
+
+test('both OpenCode terminals use the same compact and expanded tab names in both languages', () => {
+  expect(terminalTabs(56, 0).labels.join(' ')).toBe('▸1 Main 2 Tools 3 Issues 4 Pat 5 Agt 6 Ctx 7 Log')
+  expect(terminalTabs(56, 6, 0, true, 'zh-CN').labels.join(' ')).toBe('1 概览 2 工具 3 问题 4 模式 5 代理 6 窗口 >7 时序')
+  expect(terminalTabs(96, 6).labels.at(-1)).toBe('▸7 Timeline')
+  expect(terminalTabs(96, 6, 0, false, 'zh-CN').labels.at(-1)).toBe('▸7 时间线')
+})
+
+test('the selected tab and even very large counts fit one line on both terminals', () => {
+  for (let width = 8; width <= 110; width++) for (let active = 0; active < 7; active++) {
+    for (const ascii of [false, true]) {
+      const { labels, gap } = terminalTabs(width, active, 3758, ascii)
+      expect(labels[active]?.startsWith((ascii ? '>' : '▸') + (active + 1))).toBe(true)
+      expect(Bun.stringWidth(labels.join(' '.repeat(gap)))).toBeLessThanOrEqual(width)
+      if (width >= 21) expect(labels.every(label => /[A-Za-z]/.test(label))).toBe(true)
+    }
+  }
+})
+
+test('Chinese tabs budget terminal cells and never change command IDs or transcript text', () => {
+  for (let width = 8; width <= 110; width++) {
+    const { labels, gap } = terminalTabs(width, 2, 1789, false, 'zh-CN')
+    expect(Bun.stringWidth(labels.join(' '.repeat(gap)))).toBeLessThanOrEqual(width)
+    expect(labels[2]?.startsWith('▸3')).toBe(true)
+    if (width >= 56) expect(labels.join(' ')).toContain('问题')
+  }
+  for (const saved of [true, false]) {
+    for (let width = 12; width <= 80; width++) {
+      expect(Bun.stringWidth(statusLine(SNAPSHOT, width, saved, 'zh-CN').text)).toBeLessThanOrEqual(width)
+    }
+  }
+  expect(sections(PARTIAL_SNAPSHOT, 0, 56, 'text', false, 'zh-CN').find(s => s.title === 'Data quality')?.lines)
+    .toEqual(['! 令牌总量不完整 · 1 次工具调用结果未知'])
+  const snapshot = structuredClone(SNAPSHOT)
+  snapshot.timeline.at(-1)!.preview = 'Tools · Issues · 7 failed'
+  const translated = sections(snapshot, 6, 56, 'terminal', false, 'zh-CN')[0]!
+  expect(translated.lines).toContain('  Tools · Issues · 7 failed')
+  expect(translated.stepAt).toEqual(sections(snapshot, 6, 56)[0]!.stepAt)
 })

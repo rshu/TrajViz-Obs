@@ -1,3 +1,5 @@
+import { uiText, type Language } from '../shared/language.js'
+import { caption as titleFor } from '../ui-language.js'
 import ui from '@opencode/ui'
 import { charts, type Charts } from '../charts.js'
 import { compact, duration, percent, safeText } from '../tui-model.js'
@@ -6,6 +8,7 @@ import type { Snapshot } from '../types.js'
 export type ChartKind = 'tokens' | 'durations' | 'context'
 export type ChartHover = { kind: ChartKind; index: number }
 type Options = {
+  lang?: Language
   width: number
   run(command: string): void
   busy: boolean
@@ -30,38 +33,39 @@ const panel = (title: string, children: UiNode[]) => ui.col({
   w: 'full', fill: 'surface-1', radius: 8, pad: 10, gap: 7,
 }, [ui.text(title, { weight: 'semibold', color: 'text-strong', size: 13 }), ...children])
 
-function hoverReadout(data: Charts, kind: ChartKind, index: number): string | undefined {
+function hoverReadout(data: Charts, kind: ChartKind, index: number, lang?: Language): string | undefined {
+  const sample = data[kind].bins[index]
+  if (!sample) return
+  const zh = lang === 'zh-CN'
+  const where = sample.step != null ? titleFor(lang, 'Step ' + sample.step) : titleFor(lang, 'Steps') + ' ' + sample.start + '–' + sample.end
   if (kind === 'tokens') {
     const bin = data.tokens.bins[index]
     if (!bin) return
-    const where = bin.step != null ? 'Step ' + bin.step : 'Steps ' + bin.start + '–' + bin.end
-    if (bin.knownTotal === null) return where + ' · tokens unmeasured'
+    if (bin.knownTotal === null) return where + (zh ? ' · 令牌用量未知' : ' · tokens unmeasured')
     const parts = channels
-      .map(([key, title]) => bin[key] ? title + ' ' + compact(bin[key]) : '')
+      .map(([key, title]) => bin[key] ? titleFor(lang, title) + ' ' + compact(bin[key]) : '')
       .filter(Boolean)
-    return where + ' · ' + compact(bin.knownTotal) + ' tok' + (parts.length ? ' (' + parts.join(' · ') + ')' : '')
+    return where + ' · ' + compact(bin.knownTotal) + (zh ? ' 令牌' : ' tok') + (parts.length ? ' (' + parts.join(' · ') + ')' : '')
   }
   if (kind === 'durations') {
     const bin = data.durations.bins[index]
     if (!bin) return
-    const where = bin.step != null ? 'Step ' + bin.step : 'Steps ' + bin.start + '–' + bin.end
-    if (bin.seconds === null) return where + ' · duration unmeasured'
-    return where + ' · ' + duration(bin.seconds) + (bin.outlier ? ' · outlier' : '')
+    if (bin.seconds === null) return where + (zh ? ' · 耗时未知' : ' · duration unmeasured')
+    return where + ' · ' + duration(bin.seconds) + (bin.outlier ? zh ? ' · 异常值' : ' · outlier' : '')
   }
   const bin = data.context.bins[index]
   if (!bin) return
-  const where = bin.step != null ? 'Step ' + bin.step : 'Steps ' + bin.start + '–' + bin.end
-  const comp = bin.compactions.length ? ' · ' + bin.compactions.length + (bin.compactions.length === 1 ? ' compaction' : ' compactions') : ''
-  if (bin.percent === null) return where + ' · unmeasured' + comp
-  return where + ' · ' + percent(bin.percent) + ' context' + comp
+  const comp = bin.compactions.length ? ' · ' + bin.compactions.length + (zh ? ' 次压缩' : bin.compactions.length === 1 ? ' compaction' : ' compactions') : ''
+  if (bin.percent === null) return where + (zh ? ' · 占用未知' : ' · unmeasured') + comp
+  return where + ' · ' + (zh ? '上下文 ' + percent(bin.percent) : percent(bin.percent) + ' context') + comp
 }
 
 function trend(data: Charts, kind: ChartKind, opts: Options) {
   const { bins, max } = data[kind]
-  const name = kind === 'tokens' ? 'Tokens per step' : kind === 'durations' ? 'Step time' : 'Context occupancy'
+  const name = titleFor(opts.lang, kind === 'tokens' ? 'Tokens per step' : kind === 'durations' ? 'Step time' : 'Context occupancy')
   const children: UiNode[] = []
   if (max === null) {
-    children.push(label(kind === 'context' && !data.context.window ? 'Window size unknown.' : 'No measured samples.'))
+    children.push(label(titleFor(opts.lang, kind === 'context' && !data.context.window ? 'Window size unknown.' : 'No measured samples.')))
   } else {
     const width = Math.max(120, opts.width - 20)
     const stride = width / bins.length
@@ -113,15 +117,15 @@ function trend(data: Charts, kind: ChartKind, opts: Options) {
     }
     const peak = kind === 'tokens' ? compact(max) : kind === 'durations' ? duration(max) : percent(max)
     const ceilingText = kind === 'tokens' ? compact(ceiling) : kind === 'durations' ? duration(ceiling) : percent(ceiling)
-    const scale = kind === 'context' ? ' · Scale 0–' + ceilingText : ''
-    const caption = 'Peak ' + peak + scale + ' · Steps 0–' + data.axis.end
-    const activeReadout = hoverIndex !== undefined ? hoverReadout(data, kind, hoverIndex) : undefined
+    const scale = kind === 'context' ? (opts.lang === 'zh-CN' ? ' · 刻度 0–' : ' · Scale 0–') + ceilingText : ''
+    const caption = opts.lang === 'zh-CN' ? '峰值 ' + peak + scale + ' · 步骤 0–' + data.axis.end : 'Peak ' + peak + scale + ' · Steps 0–' + data.axis.end
+    const activeReadout = hoverIndex !== undefined ? hoverReadout(data, kind, hoverIndex, opts.lang) : undefined
     const binIndex = (nx: number) => Math.max(0, Math.min(bins.length - 1, Math.floor(nx * bins.length)))
     children.push(
       label(activeReadout ?? caption, activeReadout ? 'text-interactive' : 'text-weak'),
       ui.canvas({
         w: 'full', h: height, viewBox: [width, height], shapes, label: name + ' · ' + caption,
-        cursor: opts.busy ? 'default' : 'pointer', help: 'Hover for values · click a sample to inspect its step',
+        cursor: opts.busy ? 'default' : 'pointer', help: titleFor(opts.lang, 'Click a sample to inspect its step · hover for values'),
         onPointerDown: event => {
           if (event.nx !== undefined) pointerDown.set(kind, event.nx)
         },
@@ -147,20 +151,21 @@ function trend(data: Charts, kind: ChartKind, opts: Options) {
         },
       }),
       ui.row({ w: 'full', justify: 'between', align: 'center' }, [
-        label('0'), label('Step 0 → ' + data.axis.end), label(ceilingText),
+        label('0'), label(titleFor(opts.lang, 'Step') + ' 0 → ' + data.axis.end), label(ceilingText),
       ]),
     )
     if (kind === 'tokens') children.push(ui.row({ w: 'full', gap: 8, wrap: true }, channels.map(([, title, color]) =>
-      ui.row({ gap: 4, align: 'center' }, [ui.box({ w: 8, h: 8, radius: 2, fill: color }), label(title)]))))
+      ui.row({ gap: 4, align: 'center' }, [ui.box({ w: 8, h: 8, radius: 2, fill: color }), label(titleFor(opts.lang, title))]))))
     const notes: string[] = ['Click a sample to inspect its step · hover for values']
     if (kind === 'durations' && data.durations.bins.some(b => b.outlier)) notes.push('Amber bars mark outliers.')
     if (kind === 'context' && data.context.bins.some(b => b.compactions.length)) notes.push('Dashed lines mark compactions.')
     if (bins.some(bin => bin.unknown)) notes.push('Some measurements are missing.')
-    children.push(label(notes.join(' · ')))
+    children.push(label(notes.map(note => titleFor(opts.lang, note)).join(' · ')))
   }
   if (kind === 'context') {
     const context = data.context
-    children.push(label('Window ' + compact(context.window) + ' · ' + (context.windowSource === 'default' ? 'assumed' : context.windowSource)))
+    const source = context.windowSource === 'default' ? 'assumed' : context.windowSource
+    children.push(label(titleFor(opts.lang, 'Window') + ' ' + compact(context.window) + ' · ' + titleFor(opts.lang, source)))
     if (context.windowNote) children.push(label(context.windowNote))
   }
   return panel(name, children)
@@ -172,7 +177,8 @@ function tools(data: Charts, opts: Options) {
     const { calls, errors, unknown } = tool
     const failed = Math.min(calls, errors ?? 0)
     const uncertain = errors === null || unknown === null ? calls - failed : Math.min(calls - failed, unknown)
-    const note = [compact(calls) + (calls === 1 ? ' call' : ' calls'), failed && failed + ' failed', uncertain && uncertain + ' unknown'].filter(Boolean).join(' · ')
+    const note = [compact(calls) + (calls === 1 ? ' call' : ' calls'), failed && '× ' + failed + ' failed',
+      uncertain && '— ' + uncertain + (opts.lang === 'zh-CN' ? ' 未知' : ' unknown')].filter(Boolean).join(' · ')
     const shapes: CanvasOp[] = []
     let x = 0
     for (const [count, fill] of [[calls - failed - uncertain, 'status-success'], [failed, 'status-danger'], [uncertain, 'icon-weak']] as const) {
@@ -182,17 +188,17 @@ function tools(data: Charts, opts: Options) {
     }
     rows.push(ui.col({ w: 'full', gap: 4 }, [
       ui.row({ justify: 'between', align: 'center', w: 'full', gap: 4, wrap: true }, [
-        label(tool.name, 'text-strong'), label(note, failed ? 'status-danger-strong' : 'text-weak')]),
+        label(tool.name, 'text-strong'), label(uiText(opts.lang, note), failed ? 'status-danger-strong' : 'text-weak')]),
       ui.canvas({ w: 'full', h: 6, fill: 'surface-3', viewBox: [100, 6], shapes }),
     ]))
   }
   if (data.tools.length) {
     rows.push(ui.row({ w: 'full', gap: 8, wrap: true }, toolLegend.map(([title, color]) =>
-      ui.row({ gap: 4, align: 'center' }, [ui.box({ w: 8, h: 8, radius: 2, fill: color }), label(title)]))))
+      ui.row({ gap: 4, align: 'center' }, [ui.box({ w: 8, h: 8, radius: 2, fill: color }), label(titleFor(opts.lang, title))]))))
   }
-  if (!rows.length) rows.push(label('No tool activity recorded.'))
-  rows.push(ui.button({ text: 'Full ranking', size: 'small', disabled: opts.busy, onPress: () => opts.run('view tool_usage') }))
-  return panel(data.tools.length ? 'Tool calls · top ' + data.tools.length : 'Tool calls', rows)
+  if (!rows.length) rows.push(label(titleFor(opts.lang, 'No tool activity recorded.')))
+  rows.push(ui.button({ text: titleFor(opts.lang, 'Full ranking'), size: 'small', disabled: opts.busy, onPress: () => opts.run('view tool_usage') }))
+  return panel(titleFor(opts.lang, 'Tool calls') + (data.tools.length ? (opts.lang === 'zh-CN' ? ' · 前 ' : ' · top ') + data.tools.length : ''), rows)
 }
 
 function agents(data: Charts, opts: Options) {
@@ -203,13 +209,13 @@ function agents(data: Charts, opts: Options) {
     const shapes: CanvasOp[] = lane.segments.map(({ start, end }) => ({
       kind: 'rect', rect: [start, 0, end - start + 1, 9], fill,
     }))
-    rows.push(label(lane.label + (lane.omittedSegments ? ' · partial' : ''), 'text-strong'),
+    rows.push(label(lane.label + (lane.omittedSegments ? opts.lang === 'zh-CN' ? ' · 部分记录' : ' · partial' : ''), 'text-strong'),
       ui.canvas({ w: 'full', h: 9, fill: 'surface-3', viewBox: [data.axis.end + 1, 9], shapes }))
   })
-  if (data.omittedLanes) rows.push(label(data.omittedLanes + ' more agents'))
-  if (!rows.length) rows.push(label('No recorded activity lanes.'))
-  rows.push(ui.button({ text: 'Full activity', size: 'small', disabled: opts.busy, onPress: () => opts.run('view agent_swimlane') }))
-  return panel('Activity · steps 0–' + data.axis.end, rows)
+  if (data.omittedLanes) rows.push(label(opts.lang === 'zh-CN' ? '另有 ' + data.omittedLanes + ' 个智能体' : data.omittedLanes + ' more agents'))
+  if (!rows.length) rows.push(label(titleFor(opts.lang, 'No recorded activity lanes.')))
+  rows.push(ui.button({ text: titleFor(opts.lang, 'Full activity'), size: 'small', disabled: opts.busy, onPress: () => opts.run('view agent_swimlane') }))
+  return panel((opts.lang === 'zh-CN' ? '活动 · 步骤 0–' : 'Activity · steps 0–') + data.axis.end, rows)
 }
 
 export function paneCharts(snap: Snapshot, tab: number, opts: Options): UiNode[] {

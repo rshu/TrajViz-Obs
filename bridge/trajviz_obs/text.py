@@ -171,6 +171,26 @@ def _cell(value: Any, limit: int = CELL_CHARS) -> str:
     return _clip(text, limit).replace("|", "\\|")
 
 
+def _workflow_line(row: dict) -> dict:
+    """One scannable step. Keep the original fields in the saved view and JSON pages."""
+    category = str(row.get("category") or row.get("role") or UNKNOWN)
+    activity = category.replace("_", " ").capitalize()
+    if row.get("error_kind") or "error" in category:
+        activity = "× " + activity
+    if row.get("agent") and row["agent"] not in ("main", "__main__", "__user__"):
+        activity += f" · {row['agent']}"
+    # Schema 2 requires a zero placeholder even for unobserved token counts.
+    tokens = row.get("tokens") if row.get("tokens_observed") is not False else None
+    seconds = row.get("duration_s")
+    return {
+        "Step": row.get("step"),
+        "Activity": activity,
+        "Calls": row.get("tool_calls"),
+        "Time": "<0.1s" if type(seconds) in (int, float) and 0 < seconds < 0.05 else _duration(seconds),
+        "Tokens": _num(tokens),
+    }
+
+
 def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | None = None) -> str:
     """Rows ``offset`` to ``offset + limit`` as a markdown table over the union of their keys (first-seen order),
     nested values as JSON, then a ``rows N–M of T`` footer."""
@@ -179,6 +199,8 @@ def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | No
     page = rows[offset:offset + limit]
     if not page:
         return f"rows 0 of {len(rows)}"
+    if view_id == "workflow":
+        page = [_workflow_line(row) for row in page]
     keys = list(dict.fromkeys(k for row in page for k in row))
     # Keep internal identifiers in the saved view and JSON responses. Only show
     # the judgment column when at least one issue on this page has a judgment.

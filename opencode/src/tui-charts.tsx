@@ -1,3 +1,5 @@
+import { uiText, type Language } from './shared/language.js'
+import { caption } from './ui-language.js'
 import { For, Show, createMemo } from 'solid-js'
 import type { HueScale, ResolvedTheme } from '@opencode/theme/tui'
 import type { RGBA } from '@opentui/core'
@@ -76,17 +78,28 @@ const level = (value: number | null, max: number | null, ascii: boolean): string
 }
 
 /** Compact charts share actual work-step bins; no horizontal position implies wall time. */
-export function TerminalCharts(props: { snapshot: Snapshot; width: number; palette: TerminalPalette; mode: 'overview'|'tools'|'agents'|'context'; compact?: boolean; onRun?(args: string): void }) {
+export function TerminalCharts(props: { lang?: Language; snapshot: Snapshot; width: number; palette: TerminalPalette; mode: 'overview'|'tools'|'agents'|'context'; compact?: boolean; summary?: boolean; onRun?(args: string): void }) {
+  const t = (label: string) => caption(props.lang, label)
+  const zh = () => props.lang === 'zh-CN'
   const width = () => Math.max(8, Math.floor(props.width))
-  const margin = () => Math.min(12, Math.max(5, Math.floor(width() * 0.4)))
+  const margin = createMemo(() => {
+    const limit = Math.floor(width() * 0.4)
+    if (props.mode !== 'tools') return Math.min(12, Math.max(5, limit))
+    const longest = Math.max(8, ...props.snapshot.tools.by_tool.slice(0, 8).map(tool => Bun.stringWidth(safeText(tool.tool))))
+    return Math.min(32, longest + 1, Math.max(5, limit))
+  })
+  const hasUnknown = createMemo(() => props.snapshot.tools.by_tool.slice(0, 8).some(tool => tool.unknown === null || !!tool.unknown))
+  // Narrow panes keep counts under the bars. Once there is room, align
+  // every count under its own heading so the ranking is one row per tool.
+  const toolStats = () => props.mode === 'tools' && width() >= 48 ? 15 + (hasUnknown() ? 9 : 0) : 0
   // Keep all six Overview traces on one step axis. A peak column belongs to
   // each of them, or none when the pane is too narrow.
   const peakWidth = () => props.mode === 'overview' && width() >= 24 ? 7 : 0
-  const condensed = () => props.compact && peakWidth() > 0
-  const columns = () => Math.max(1, Math.min(48, width() - margin() - peakWidth()))
+  const condensed = () => (props.compact || props.summary) && peakWidth() > 0
+  const columns = () => Math.max(1, Math.min(48, width() - margin() - peakWidth() - toolStats()))
   const model = createMemo(() => charts(props.snapshot, columns()))
   const text = (value: string, tone?: Tone) => <TerminalText palette={props.palette} tone={tone}>{value}</TerminalText>
-  const Row = (row: { label: string; cells: Cell[]; peak?: string }) => <box flexDirection="row" flexShrink={0} width={width()}>
+  const Row = (row: { label: string; cells: Cell[]; peak?: string }) => <box flexDirection="row" flexShrink={0} width={width() - toolStats()}>
     <text width={margin()} truncate wrapMode="none" fg={props.palette.muted} flexShrink={0}>{chartLabel(row.label,margin() - 1,props.palette.ascii)}</text>
     <text width={Math.min(columns(), row.cells.length)} wrapMode="none" flexShrink={0} fg={props.palette.base}><For each={row.cells}>{cell => <span style={{fg:cell.color ?? props.palette.base}}>{cell.text}</span>}</For></text>
     <Show when={peakWidth() && row.peak}>{peak => <text width={peakWidth()} wrapMode="none" truncate fg={props.palette.muted}>{` ${peak()}`}</text>}</Show>
@@ -94,6 +107,11 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
   const axis = () => {
     const range = `#${model().axis.start}–#${model().axis.end}`
     const bins = model().tokens.bins.length
+    if (zh()) {
+      const available = margin() + bins
+      const label = chartLabel('步骤 ' + range, available, props.palette.ascii)
+      return text(peakWidth() ? label + ' '.repeat(Math.max(0, available - Bun.stringWidth(label))) + ' 峰值' : label, 'info')
+    }
     if (!peakWidth()) return text(`Work steps ${range} · ${bins} bins`, 'info')
     const full = `Steps ${range}` + (bins < model().axis.end + 1 ? ` · ${bins} bins` : '')
     const span = margin() + bins
@@ -107,42 +125,53 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
   const tokenScale = createMemo(() => Math.max(...peaks()))
   const missing = () => props.palette.ascii ? '-' : '—'
   const Marks = (input: { cells: string[]; kind?: 'Outlier' | 'Compaction'; tone?: Tone; zero: boolean }) => {
-    const description = () => input.kind === 'Outlier' ? '! outlier' : input.kind === 'Compaction' ? 'C compaction' : ''
+    const description = () => input.kind === 'Outlier' ? zh() ? '! 异常值' : '! outlier' : input.kind === 'Compaction' ? zh() ? 'C 压缩' : 'C compaction' : ''
     const legend = () => [
       input.cells.includes('!') || input.cells.includes('C') ? description() : '',
-      input.cells.includes(missing()) ? missing() + ' incomplete' : '',
-      input.cells.includes('*') ? `* ${input.kind?.toLowerCase()} + incomplete` : '',
-      input.zero ? '_ zero' : '',
+      input.cells.includes(missing()) ? missing() + (zh() ? ' 数据不完整' : ' incomplete') : '',
+      input.cells.includes('*') ? zh() ? `* ${t(input.kind ?? 'Flags')} + 数据不完整` : `* ${input.kind?.toLowerCase()} + incomplete` : '',
+      input.zero ? zh() ? '_ 零' : '_ zero' : '',
     ].filter(Boolean).join(' · ')
     // In compact mode a row with only one kind of flag is its own key.
     const label = () => condensed() && margin() >= 11 && legend() === description() ? input.kind : undefined
     return <>
       <Show when={input.cells.some(cell => cell !== ' ')}>
-        <Row label={label() ?? 'Flags'} cells={input.cells.map(mark => ({text:mark, color:props.palette.tone(mark===missing()?'warning':input.tone)}))} />
+        <Row label={t(label() ?? 'Flags')} cells={input.cells.map(mark => ({text:mark, color:props.palette.tone(mark===missing()?'warning':input.tone)}))} />
       </Show>
       <Show when={!label() && legend()}>{value => text(value())}</Show>
     </>
   }
   const Tokens = () => <box flexDirection="column" flexShrink={0}>
-    {text('Tokens / step · shared scale', 'info')}
+    {text(t('Tokens / step · shared scale'), 'info')}
     <For each={keys}>{([key, label], index) => {
       const peak = () => peaks()[index()]!
-      return <Row label={margin() < 12 ? label.replace('Cache ', 'C. ') : label} peak={peak() < 0 ? '—' : compact(peak())}
+      return <Row label={zh() ? t(label) : margin() < 12 ? label.replace('Cache ', 'C. ') : label} peak={peak() < 0 ? '—' : compact(peak())}
         cells={model().tokens.bins.map(bin => ({text:level(bin[key], tokenScale(), props.palette.ascii), color:props.palette.category(index())}))} />
     }}</For>
     <Marks cells={model().tokens.bins.map(bin => bin.unknown ? missing() : ' ')}
       zero={model().tokens.bins.some(bin => keys.some(([key]) => bin[key] === 0))} />
   </box>
+  // The docked pane only needs the magnitude of each step. Fullscreen
+  // retains the component traces. A partial sum is never a measured total.
+  const TokenTotals = () => {
+    const totals = createMemo(() => model().tokens.bins.map(bin => bin.total))
+    const peak = () => Math.max(-1, ...totals().map(value => value ?? -1))
+    return <>
+      <Row label={t('Tokens/step')} peak={peak() < 0 ? missing() : compact(peak())}
+        cells={totals().map(value => ({text:level(value,peak(),props.palette.ascii),color:props.palette.tone('success')}))} />
+      <Marks cells={model().tokens.bins.map(bin => bin.unknown ? missing() : ' ')} zero={totals().includes(0)} />
+    </>
+  }
   const Durations = () => <box flexDirection="column" flexShrink={0}>
-    <Show when={!condensed()}>{text(peakWidth() ? 'Step time' : `Step time · peak ${duration(model().durations.max)}`, 'info')}</Show>
-    <Row label={condensed() ? 'Step time' : 'Seconds'} peak={duration(model().durations.max)}
+    <Show when={!condensed()}>{text(peakWidth() ? t('Step time') : `${t('Step time')} · ${t('peak')} ${duration(model().durations.max)}`, 'info')}</Show>
+    <Row label={t(condensed() ? 'Step time' : 'Seconds')} peak={duration(model().durations.max)}
       cells={model().durations.bins.map(bin=>({text:level(bin.seconds,model().durations.max,props.palette.ascii),color:props.palette.tone(bin.outlier?'warning':'info')}))} />
     <Marks cells={model().durations.bins.map(bin=>bin.outlier?bin.unknown?'*':'!':bin.unknown?missing():' ')}
       kind="Outlier" tone="warning" zero={model().durations.bins.some(bin => bin.seconds === 0)} />
   </box>
   const Context = () => <box flexDirection="column" flexShrink={0}>
-    <Show when={!condensed()}>{text(peakWidth() ? 'Context occupancy' : `Context occupancy · peak per bin ${percent(model().context.max)}`, 'info')}</Show>
-    <Row label={condensed() ? 'Context' : '% window'} peak={percent(model().context.max)}
+    <Show when={!condensed()}>{text(peakWidth() ? t('Context occupancy') : `${t('Context occupancy')} · ${zh() ? '每组峰值' : 'peak per bin'} ${percent(model().context.max)}`, 'info')}</Show>
+    <Row label={t(condensed() ? 'Context' : '% window')} peak={percent(model().context.max)}
       cells={model().context.bins.map(bin => ({
         text: level(bin.max, 100, props.palette.ascii),
         color: props.palette.tone(bin.max !== null && bin.max >= 90 ? 'danger' : bin.max !== null && bin.max >= 80 ? 'warning' : 'info'),
@@ -150,61 +179,78 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
     <Marks cells={model().context.bins.map(bin=>bin.compactions.length?bin.unknown?'*':'C':bin.unknown?missing():' ')}
       kind="Compaction" tone="agent" zero={model().context.bins.some(bin => bin.max === 0)} />
     <Show when={!condensed()}>
-      {text(`Window: ${compact(model().context.window)} · ${safeText(model().context.windowSource)}`)}
+      {text(`${t('Window')}: ${compact(model().context.window)} · ${t(safeText(model().context.windowSource))}`)}
       <Show when={model().context.windowNote}>{text(safeText(model().context.windowNote!))}</Show>
     </Show>
   </box>
   const Tools = () => <box flexDirection="column" flexShrink={0}>
-    {text(`Tool calls · top 8 · ${props.palette.ascii ? 'x' : '×'} failed`, 'info')}
-    <For each={model().tools} fallback={text('No recorded tool calls.')} >{tool => {
+    <Show when={toolStats()} fallback={text(`${zh() ? '工具调用 · 前 8 项' : 'Tool calls · top 8'} · ${props.palette.ascii ? 'x' : '×'} ${zh() ? '失败' : 'failed'}`, 'info')}>
+      {text(zh() ? '工具排名' + ' '.repeat(Math.max(0, margin() + columns() - 8)) + '   调用    失败' + (hasUnknown() ? '     未知' : '')
+        : 'Top tools'.padEnd(margin() + columns()) + '  Calls  Failed' + (hasUnknown() ? '  Unknown' : ''), 'info')}
+    </Show>
+    <For each={model().tools} fallback={text(t('No recorded tool calls.'))} >{tool => {
       const count = tool.calls>0?Math.max(1,Math.round(tool.calls / (model().toolMax || 1) * columns())):0
       const failures = Math.min(tool.calls, tool.errors ?? 0)
       const unknown = Math.min(tool.calls - failures, tool.errors === null ? tool.calls : tool.unknown ?? tool.calls)
       // A rare failure still needs a visible marker when the bar is rounded
-      // to terminal cells. The text below gives the measured counts.
+      // to terminal cells. The numeric columns give the measured counts.
       const cellsPerCall = count / Math.max(1, tool.calls)
       const failed = failures ? Math.max(1, Math.round(failures * cellsPerCall)) : 0
       const known = Math.max(failed, Math.round((tool.calls - unknown) * cellsPerCall))
       const cells = Array.from({length:columns()},(_,index):Cell=> {
         if(index>=count)return {text:' '}
         const state = index >= known ? 'neutral' : index >= known - failed ? 'danger' : 'success'
-        const glyph = state === 'neutral' ? missing() : state === 'danger' ? (props.palette.ascii ? 'x' : '×') : (props.palette.ascii ? '#' : '█')
+        // One end marker keeps a long run of failures legible without
+        // turning the entire row into a wall of crosses in monochrome.
+        const stroke = props.palette.ascii ? '#' : '━'
+        const tail = props.palette.ascii ? 'x' : '×'
+        const glyph = state === 'neutral' ? missing()
+          : state === 'danger' ? (index === known - 1 ? tail : props.palette.ascii ? '=' : '─') : stroke
         return {text:glyph,color:props.palette.tone(state)}
       })
-      const frags: Fragment[] = [{ text: quantity(tool.calls, 'call') }]
+      const frags: Fragment[] = [{ text: uiText(props.lang, quantity(tool.calls, 'call')) }]
       if (tool.errors === null || tool.errors > 0) {
-        frags.push({ text: ' · ' }, { text: `${compact(tool.errors)} failed`, tone: tool.errors !== null && tool.errors > 0 ? 'danger' : 'neutral' })
+        frags.push({ text: ' · ' }, { text: uiText(props.lang, `${compact(tool.errors)} failed`), tone: tool.errors !== null && tool.errors > 0 ? 'danger' : 'neutral' })
       }
-      if (tool.unknown === null || tool.unknown > 0) frags.push({ text: ` · ${compact(tool.unknown)} unknown` })
-      return <box flexDirection="column" flexShrink={0}>
+      if (tool.unknown === null || tool.unknown > 0) frags.push({ text: ` · ${compact(tool.unknown)} ${zh() ? '未知' : 'unknown'}` })
+      return <box flexDirection={toolStats() ? 'row' : 'column'} flexShrink={0}>
         <Row label={tool.name} cells={cells}/>
-        <box paddingLeft={width() >= margin() + 18 ? margin() : 0} flexShrink={0}>
-          <TerminalText palette={props.palette} fragments={frags}/>
-        </box>
+        <Show when={toolStats()} fallback={
+          <box paddingLeft={width() >= margin() + 18 ? margin() : 0} flexShrink={0}>
+            <TerminalText palette={props.palette} fragments={frags}/>
+          </box>
+        }>
+          <text fg={props.palette.base} wrapMode="none">
+            {compact(tool.calls).padStart(7)}
+            <span style={{fg:failures ? props.palette.tone('danger') : props.palette.muted}}>{compact(tool.errors).padStart(8)}</span>
+            <Show when={hasUnknown()}><span style={{fg:props.palette.muted}}>{compact(tool.unknown).padStart(9)}</span></Show>
+          </text>
+        </Show>
       </box>
     }}</For>
     <Show when={props.onRun} fallback={text('/obs view tool_usage for the full ranking.')}>{run =>
-      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[v Full tool ranking]</text>
+      <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[v {t('Full tool ranking')}]</text>
     }</Show>
   </box>
   const Agents = () => <box flexDirection="column" flexShrink={0}>
-    {text('Agent work-step activity', 'info')}
-    <For each={model().agents} fallback={text('No recorded activity lanes.')} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
-    <TerminalText palette={props.palette} muted>Active work steps; blank means no recorded activity.</TerminalText>
+    {text(t('Agent work-step activity'), 'info')}
+    <For each={model().agents} fallback={text(t('No recorded activity lanes.'))} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
+    <TerminalText palette={props.palette} muted>{zh() ? '空白表示未记录到活动。' : 'Active work steps; blank means no recorded activity.'}</TerminalText>
     <Show when={props.onRun} fallback={text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}>{run =>
       <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
         <Show when={model().omittedLanes}><TerminalText palette={props.palette} muted>{quantity(model().omittedLanes, 'more lane') + ' ·'}</TerminalText></Show>
-        <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>[v Agent swimlane]</text>
+        <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>[v {t('Agent swimlane')}]</text>
       </box>
     }</Show>
   </box>
-  return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={props.compact ? 0 : 1} flexShrink={0}>
+  return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={props.compact || props.summary ? 0 : 1} flexShrink={0}>
     <Show when={props.mode!=='tools'}>{axis()}</Show>
     <Show when={props.mode==='overview'}>
-      <Tokens/><Durations/><Context/>
-      <Show when={props.snapshot.counts.agents > 1}>{text('Step time excludes recorded subagent waits. See Timeline for full duration.')}</Show>
-      <Show when={model().durations.bins.some(bin=>bin.outlier)}>{text(`Outlier steps: ${model().durations.bins.flatMap(bin=>bin.outliers).join(', ')}`)}</Show>
-      <Show when={latestPhaseLabel(props.snapshot)}>{label=>text(label(),'agent')}</Show>
+      <Show when={props.summary} fallback={<Tokens/>}><TokenTotals/></Show>
+      <Durations/><Context/>
+      <Show when={props.snapshot.counts.agents > 1}>{text(zh() ? '步骤耗时不含等待子智能体的时间，完整耗时见时间线。' : 'Step time excludes recorded subagent waits. See Timeline for full duration.')}</Show>
+      <Show when={model().durations.bins.some(bin=>bin.outlier)}>{text(`${zh() ? '异常步骤 · ' : 'Outlier steps: '}${model().durations.bins.flatMap(bin=>bin.outliers).join(', ')}`)}</Show>
+      <Show when={latestPhaseLabel(props.snapshot, props.lang)}>{label=>text(label(),'agent')}</Show>
     </Show>
     <Show when={props.mode==='context'}><Context/></Show>
     <Show when={props.mode==='tools'}><Tools/></Show>

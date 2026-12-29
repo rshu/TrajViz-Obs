@@ -1,3 +1,5 @@
+import { helpText, languageCommand, localizedPageLabel, type Language } from '../shared/language.js'
+import { caption, keyLabel } from '../ui-language.js'
 import type { TuiPluginApi, TuiPluginModule } from '@opencode-ai/plugin/tui'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/solid'
@@ -9,7 +11,7 @@ import { openDashboard } from '../open-dashboard.js'
 import { healthRowTone, metricTone, resultFragments } from '../presentation.js'
 import { palette, DiagnosticTabs, Diagnostics } from './diagnostics.js'
 import { CANCELLED, fmtSecs, issueLabel, statusIcon, UNKNOWN } from '../shared/display.js'
-import { horizontalRule, lineGaugeParts } from '../shared/tui-widgets.js'
+import { horizontalRule, lineGaugeParts, panePercent } from '../shared/tui-widgets.js'
 import { scrollbarOptions } from '../tui-frame.js'
 import { terminalCopyAction } from '../tui-copy.js'
 import { ViewPages } from '../tui-pages.js'
@@ -17,9 +19,10 @@ import type { CommandResult } from '../rpc.js'
 import { parseArgs, quoteOption } from '../shared/args.js'
 import { commandUsageOutcome } from '../telemetry.js'
 import { issueNavigation, type IssueCursor } from '../tui-issues.js'
+import { detailActions, ShortcutGuide, TerminalToolbar } from '../tui-shortcuts.js'
 import {
   ASK_ISSUE, PAGED_COMMANDS, TABS, canReopen, commandDisplay, copyInTerminal, errorMessage, localTime,
-  metrics, modelCopyAction, qualitySummary, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
+  metrics, modelCopyAction, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
 } from '../tui-model.js'
 import { currentSession, registerCommands, terminalHost } from './host.js'
 import { TerminalController } from './controller.js'
@@ -33,17 +36,24 @@ const options = z.object({
 type Summary = NonNullable<CommandResult['snapshot']>
 type Pin = { selection: string; path?: string; owner: string; sessionID: string; snapshot: Summary; saved: boolean }
 
-function dialogScroll(api: TuiPluginApi, scroll: () => ScrollBoxRenderable | undefined) {
+const scrollKeys = ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end']
+function scrollDialog(box: ScrollBoxRenderable | undefined, key: string) {
+  if (!box) return
+  if (key === 'home' || key === 'end') box.scrollTo(key === 'home' ? 0 : box.scrollHeight)
+  else if (key === 'up' || key === 'down' || key === 'j' || key === 'k') box.scrollBy(key === 'up' || key === 'k' ? -1 : 1)
+  else box.scrollBy(key === 'pageup' ? -1 : 1, 'viewport')
+}
+
+function dialogScroll(api: TuiPluginApi, scroll: () => ScrollBoxRenderable | undefined,
+  snapshotKey?: (key: string, repeated?: boolean) => boolean) {
   // Otherwise OpenCode's page keys can dismiss a confirmation and scroll
   // the underlying conversation. Own them only while this dialog is mounted.
   onCleanup(api.keymap.registerLayer({
     mode: 'modal', priority: 100,
-    bindings: ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end'].map(key => ({ key, cmd: () => {
-      const box = scroll()
-      if (!box) return
-      if (key === 'home' || key === 'end') box.scrollTo(key === 'home' ? 0 : box.scrollHeight)
-      else if (key === 'up' || key === 'down' || key === 'j' || key === 'k') box.scrollBy(key === 'up' || key === 'k' ? -1 : 1)
-      else box.scrollBy(key === 'pageup' ? -1 : 1, 'viewport')
+    // Keymaps run before useKeyboard. Intercept Escape here so it can
+    // dismiss a shortcut guide without closing the containing dialog.
+    bindings: [...scrollKeys, ...(snapshotKey ? ['?', 'shift+/', 'shift+?', 'escape'] : [])].map(key => ({ key, cmd: ctx => {
+      if (!snapshotKey?.(key, ctx?.event?.repeated)) scrollDialog(scroll(), key)
     } })),
   }))
 }
@@ -54,7 +64,7 @@ function textRows(text: string, columns: number) {
 
 // The host's DialogConfirm clips long plans. Scroll the review text only so
 // both choices remain visible, and let the dialog stack handle Escape.
-function confirm(api: TuiPluginApi, title: string, message: string, signal: AbortSignal): Promise<boolean> {
+function confirm(api: TuiPluginApi, title: string, message: string, signal: AbortSignal, lang: Language): Promise<boolean> {
   return new Promise(resolve => {
     const owner = currentSession(api)
     let settled = false
@@ -108,9 +118,9 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
         <box flexDirection="column" flexShrink={0}>
           <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(ruleW(), ascii)}</text>
           <box flexDirection="row" flexWrap="wrap" columnGap={2}>
-            <text fg={color('muted')} onMouseDown={cancel}>[Esc/n Cancel]</text>
-            <text fg={color('agent')} onMouseDown={() => finish(true)}><b>[Enter/y Confirm]</b></text>
-            <text fg={color('muted')}>↑↓ j/k PgUp/PgDn scroll</text>
+            <text fg={color('muted')} onMouseDown={cancel}>[Esc/n {caption(lang, 'Cancel')}]</text>
+            <text fg={color('agent')} onMouseDown={() => finish(true)}><b>[Enter/y {lang === 'zh-CN' ? '确认' : 'Confirm'}]</b></text>
+            <text fg={color('muted')}>↑↓ j/k PgUp/PgDn {lang === 'zh-CN' ? '滚动' : 'scroll'}</text>
           </box>
         </box>
       </box>
@@ -126,6 +136,8 @@ const plugin: TuiPluginModule = {
   async tui(api, config) {
     const settings = options.parse(config ?? {})
     const { signal } = api.lifecycle
+    const [lang, setLang] = createSignal<Language>('en')
+    const t = (label: string) => caption(lang(), label)
     const [watch, setWatch] = createSignal(api.kv.get('obs.watch', settings.watch ?? true))
     const [status, setStatus] = createSignal(api.kv.get('obs.statusline', settings.statusline))
     const [pane, setPane] = createSignal<Pin>()
@@ -151,7 +163,7 @@ const plugin: TuiPluginModule = {
       const directory = api.state.path.directory || process.cwd()
       if (!host) host = new TerminalController(new Backend(terminalHost(api, directory), settings), {
         currentSession: () => currentSession(api),
-        confirm: (title, message, signal) => confirm(api, title, message, signal), notify, preference,
+        confirm: (title, message, signal) => confirm(api, title, message, signal, lang()), notify, preference,
         progress: text => modelProgress?.(text),
         closePane: () => setPane(undefined),
       }, signal)
@@ -177,7 +189,7 @@ const plugin: TuiPluginModule = {
       const select = (index: number) => { setTab(index); scroll?.scrollTo(0); host?.track('pane.tab') }
       const displayed = cachedPage ?? origin?.pages?.read(args) ?? commandDisplay(result)
       const page = resultNavigation(args, displayed.data, origin?.page)
-      const fullText = safeText(displayed.text)
+      const fullText = safeText(parseArgs(args).sub === 'help' ? helpText(lang(), displayed.text) : displayed.text)
       const text = fullText.length <= 64000 ? fullText : fullText.slice(0, 64000) +
         (modelCopyAction({ args, data: displayed.data }) ? '\nDisplay clipped. Press c to copy the full response.' : '\nDisplay clipped. Use /obs json for full session data.')
       const snapshot = result.snapshot
@@ -187,6 +199,7 @@ const plugin: TuiPluginModule = {
         notify(copyInTerminal(api.renderer, copy.value))
       }
       const saved = !!snapshot && !!target && owner !== 'home'
+      const manual = !!snapshot && !!target && !!result.path
       const facts = snapshot && !snapshot.empty ? snapshot : undefined
       const jump = (args: string, from: Origin) => {
         if (!visible || host?.busy || owner !== currentSession(api)) return
@@ -197,7 +210,7 @@ const plugin: TuiPluginModule = {
       if (!reopen && settings.openBrowser) open()
       const Result = () => {
         const size = useTerminalDimensions()
-        const position = () => ({ cursor: nav.selection(), citation: nav.activeStep(), errorsOnly: nav.errorsOnly() })
+        const position = () => ({ cursor: nav.selection(), citation: nav.citation(), errorsOnly: nav.errorsOnly() })
         const back = () => {
           const saved = { ...position(), pinID: origin?.pinID }
           return () => show(result, args, tab(), full(), saved, true)
@@ -224,20 +237,46 @@ const plugin: TuiPluginModule = {
             const request = withTarget(command, target), from = { back: back() }
             if (!command.startsWith('analyze ')) return jump(request, from)
             if (!visible || host?.busy || owner !== currentSession(api)) return
-            const accepted = await confirm(api, ASK_ISSUE.title, ASK_ISSUE.message, signal)
+            const accepted = await confirm(api, ASK_ISSUE.title, ASK_ISSUE.message, signal, lang())
             if (signal.aborted || currentSession(api) !== owner) return
-            if (!accepted) return notify(CANCELLED)
+            if (!accepted) {
+              notify(CANCELLED)
+              // The 1.x confirmation replaces the pane. Recover its cursor
+              // unless another dialog has taken over in the meantime.
+              if (!api.ui.dialog.open) from.back()
+              return
+            }
             void run(request, undefined, from).catch(error => notify(errorMessage(error)))
           },
         })
-        dialogScroll(api, () => scroll)
+        const [guide, setGuide] = createSignal(false)
+        let guideScroll: ScrollBoxRenderable | undefined
+        const snapshotKey = (key: string, repeated = false) => {
+          if (!visible || currentSession(api) !== owner) return true
+          if (key === 'escape') {
+            if (!repeated) {
+              if (guide()) setGuide(false)
+              else api.ui.dialog.clear()
+            }
+          } else if (key === '?' || key === 'shift+/' || key === 'shift+?') {
+            if (!repeated) setGuide(open => !open)
+          } else return !guide() && nav.handle(key)
+          return true
+        }
+        dialogScroll(api, () => guide() ? guideScroll : scroll, snapshot ? snapshotKey : undefined)
         const [width, setWidth] = createSignal(0)
         const columns = () => Math.max(12, width() || size().width - 18)
         const bodyText = createMemo(() => displayed.tableSource ? resultText({ ...displayed, text }, columns(), Bun.stringWidth) : text)
+        const backLabel = () => !page?.previous ? t('Back') : lang() === 'zh-CN' ? t('Previous page') : 'Prev'
         // The native dialog reserves a quarter of the terminal above its content.
-        const showRules = () => size().height >= 24
+        const overview = () => !!facts && tab() === 0
+        // The modal already names the active tab. Reserve a separate title
+        // for saved sessions, command results and roomier terminals.
+        const titleVisible = () => !facts || !!target || size().height >= 28
+        const showRules = () => size().height >= (overview() ? 30 : 24)
+        const topRule = () => showRules() && !overview()
         const rows = () => {
-          const chrome = (snapshot ? (columns() < 82 ? 10 : 9) : 6) + (showRules() ? 2 : 0)
+          const chrome = (snapshot ? (columns() < 82 ? 10 : 9) : 6) + Number(topRule()) + Number(showRules()) - Number(!titleVisible())
           const available = Math.floor(size().height * 0.75) - chrome
           const max = full() ? available : 25
           return Math.max(3, Math.min(max, available, snapshot ? max : textRows(bodyText(), columns())))
@@ -261,8 +300,44 @@ const plugin: TuiPluginModule = {
           void run('overview', { visible: () => visible, tab: () => 0, full }, { pinID: origin?.pinID })
             .catch(error => notify(errorMessage(error)))
         }
+        const footerAction = (key: string) => {
+          if (!visible || currentSession(api) !== owner || guide()) return
+          if (key === '?') snapshotKey(key)
+          else if (key === 'l') last()
+          else if (key === 'c' && pending()) void run('cancel')
+          else if (key === 'x') api.ui.dialog.clear()
+          else if (key === 'w' && !manual) {
+            const value = preference('watch', !watch())
+            host?.track('watch')
+            notify(t(watchLabel(value)))
+          } else if (key === 'f') {
+            setFull(value => !value)
+            api.ui.dialog.setSize(full() ? 'xlarge' : 'large')
+            host?.track('pane.expand')
+          } else if (key === 'r' || key === 'd') {
+            if (host?.busy) return
+            if (key === 'r' && result.sessionID && !result.path) host?.backend.invalidate(result.sessionID)
+            const next = (key === 'r' ? 'overview' : 'dashboard') + target
+            void run(next, { visible: () => visible, tab, full, position, back }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
+          }
+        }
         useKeyboard(event => {
-          if (event.ctrl || event.meta || !visible || currentSession(api) !== owner) return
+          if (event.defaultPrevented || event.ctrl || event.meta || event.super || event.hyper || event.option ||
+            !visible || currentSession(api) !== owner) return
+          // Legacy terminals send a literal '?'. Kitty and modifyOtherKeys
+          // may instead report Shift+/ or Shift+?.
+          if (snapshot && (event.name === '?' || event.sequence === '?' || (event.shift && event.name === '/'))) {
+            event.preventDefault()
+            snapshotKey('?', event.repeated)
+            return
+          }
+          if (guide()) {
+            event.preventDefault()
+            if (event.shift) return
+            if (event.name === 'escape') snapshotKey('escape', event.repeated)
+            else if (scrollKeys.includes(event.name)) scrollDialog(guideScroll, event.name)
+            return
+          }
           if (event.name === 'tab' && snapshot) {
             event.preventDefault()
             select((tab() + TABS.length + (event.shift ? -1 : 1)) % TABS.length)
@@ -283,96 +358,83 @@ const plugin: TuiPluginModule = {
           else if (key === 'j' || key === 'k') scroll?.scrollBy(key === 'j' ? 1 : -1)
           else if (!snapshot) return
           else if (key === 'l') last()
-          else if (key === 'q' && facts && (tab() === 0 ? Boolean(qualitySummary(facts)) : tab() === 3)) nav.run('view data_quality')
-          else if (key === 'h' && facts && tab() === 3 && facts.availability?.hotspots?.status !== 'unavailable') nav.run('view hotspots')
-          else if (key === 'v' && facts && tab() === 4) nav.run('view agent_swimlane')
-          else if (key === 'g' && facts && tab() === 4) {
-            const step = facts.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)?.spawned_by_step
-            if (step !== undefined) nav.run('step ' + step)
-          }
           else if (/^[1-7]$/.test(key)) select(Number(key) - 1)
-          else if (key === 'w') {
-            const value = preference('watch', !watch())
-            host?.track('watch')
-            notify(watchLabel(value))
-          } else if (key === 'f') {
-            setFull(value => !value)
-            api.ui.dialog.setSize(full() ? 'xlarge' : 'large')
-            host?.track('pane.expand')
-          } else if (key === 'r' || key === 'd') {
-            if (host?.busy) return
-            if (key === 'r' && result.sessionID && !result.path) host?.backend.invalidate(result.sessionID)
-            const next = (key === 'r' ? 'overview' : 'dashboard') + target
-            void run(next, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
-          } else return
+          else if (['r', 'w', 'd', 'f'].includes(key)) footerAction(key)
+          else {
+            const action = detailActions(facts, tab()).find(action => action.key === key)
+            if (!action) return
+            nav.run(action.command)
+          }
           event.preventDefault()
         })
         const ascii = process.env.TERM === 'dumb'
         const issueCount = facts ? (facts.counts.issues ?? facts.issues.length) : 0
         const frags = createMemo(() => resultFragments(bodyText(), snapshot, displayed.data))
-        return <box flexDirection="column" paddingX={2} paddingBottom={1}>
-          <text fg={color('info')}>
-            <b>TrajViz Obs · {snapshot ? TABS[tab()] : safeText(args.trim() || parseArgs(args).sub)}</b>
-            <Show when={snapshot && target}><span style={{ fg: color('warning') }}> · Saved session</span></Show>
-          </text>
+        const measure = (box?: ScrollBoxRenderable) => { if (box && box.width > 2) setWidth(box.width - 2) }
+        // Keep the diagnostics mounted so the guide has its own scroll
+        // position without disturbing the selected issue or cited step.
+        const Content = () => <box visible={!guide()} flexDirection="column" paddingX={2} paddingBottom={1}>
+          <Show when={snapshot}>
+            <DiagnosticTabs lang={lang()} tab={tab()} width={columns()} color={color} issues={issueCount} select={select} />
+          </Show>
+          <Show when={titleVisible()}>
+            <Show when={snapshot} fallback={
+              <text fg={color('info')}><b>TrajViz Obs · {safeText(args.trim() || parseArgs(args).sub)}</b></text>
+            }>
+              <text fg={color(target ? 'warning' : 'muted')} wrapMode="none" truncate>
+                {t(target ? 'Saved session' : 'Current session')}{manual ? ' · ' + t('Manual refresh') : ''}{facts?.title ? ' · ' + safeText(facts.title).replace(/\s+/g, ' ').trim() : ''}
+              </text>
+            </Show>
+          </Show>
           <Show when={pending()}><text fg={color('info')} onMouseDown={() => {
             if (!visible || currentSession(api) !== owner) return
             void run('cancel').catch(error => notify(errorMessage(error)))
-          }}>{statusIcon('pending')} c Cancel · {pending()}</text></Show>
-          <Show when={snapshot}>
-            <DiagnosticTabs tab={tab()} width={columns()} color={color} issues={issueCount} select={select} />
-          </Show>
-          <Show when={showRules()}>
+          }}>{statusIcon('pending')} c {t('Cancel')} · {pending()}</text></Show>
+          <Show when={topRule()}>
             <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
           </Show>
-          <scrollbox ref={scroll} height={rows()} scrollX={false} contentOptions={{ gap: 1 }}
+          <scrollbox ref={scroll} height={rows()} scrollX={false} contentOptions={{ gap: overview() && size().height < 32 ? 0 : 1 }}
             verticalScrollbarOptions={scrollbarOptions(color('info'))}
-            onSizeChange={() => { if (scroll) setWidth(scroll.width - 2) }}>
+            onSizeChange={() => measure(scroll)}>
             <Show when={snapshot} fallback={<text fg={color()} wrapMode="word">
               <For each={frags()}>{frag => <span style={{ fg: color(frag.tone) }}><Show when={frag.emphasis} fallback={frag.text}><b>{frag.text}</b></Show></span>}</For>
             </text>}>
-              <Diagnostics snapshot={snapshot!} tab={tab()} width={columns()} color={color} nav={nav} />
+              <Diagnostics lang={lang()} snapshot={snapshot!} tab={tab()} summary={!full()} width={columns()} rows={rows()} color={color} nav={nav} />
             </Show>
           </scrollbox>
           <Show when={showRules()}>
             <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(columns(), ascii)}</text>
           </Show>
           <box flexDirection="row" flexWrap="wrap" flexShrink={0}>
-            <Show when={page?.previous || page?.next}><text fg={color('muted')}>{page?.label} </text></Show>
-            <Show when={copy && !pending()}><text fg={color('info')} onMouseDown={copyResult}>[{copy?.label}] </text></Show>
-            <Show when={saved}><text fg={color('info')} onMouseDown={live}>[0 Live] </text></Show>
-            <Show when={snapshot && results.has(owner)}><text fg={color('info')} onMouseDown={last}>[l Last] </text></Show>
-            <Show when={page?.previous || origin?.back}><text fg={color('info')} onMouseDown={() => changePage(page?.previous)}>[b Back] </text></Show>
-            <Show when={page?.next}><text fg={color('info')} onMouseDown={() => changePage(page?.next)}>[n Next] </text></Show>
-            <Show when={result.url}><text fg={color('agent')} onMouseDown={open}>o Open URL · </text></Show>
-            <Show when={snapshot} fallback={<text fg={color('muted')}>↑↓ j/k scroll · Home/End · x/Esc close</text>}>
-              <text fg={color('muted')} onMouseDown={() => {
-                if (!visible || currentSession(api) !== owner || host?.busy) return
-                if (result.sessionID && !result.path) host?.backend.invalidate(result.sessionID)
-                void run('overview' + target, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
-              }}>r Refresh</text>
-              <text fg={color('muted')}> · </text>
-              <text fg={color(watch() ? 'success' : 'muted')} onMouseDown={() => {
-                if (!visible || currentSession(api) !== owner) return
-                const value = preference('watch', !watch()); host?.track('watch'); notify(watchLabel(value))
-              }}>w {watchLabel(watch())}</text>
-              <text fg={color('muted')}> · </text>
-              <text fg={color('muted')} onMouseDown={() => {
-                if (!visible || currentSession(api) !== owner || host?.busy) return
-                void run('dashboard' + target, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
-              }}>{columns() >= 72 ? 'd Dashboard' : 'd Web'}</text>
-              <text fg={color('muted')}> · </text>
-              <text fg={color('muted')} onMouseDown={() => {
-                if (!visible || currentSession(api) !== owner) return
-                setFull(value => !value); api.ui.dialog.setSize(full() ? 'xlarge' : 'large'); host?.track('pane.expand')
-              }}>{columns() >= 72 ? `f ${full() ? 'Restore' : 'Expand'}` : 'f Full'}</text>
-              <text fg={color('muted')}> · </text>
-              <text fg={color('muted')} onMouseDown={() => {
-                if (!visible || currentSession(api) !== owner) return
-                api.ui.dialog.clear()
-              }}>x Close</text>
+            <Show when={page?.previous || page?.next}><text fg={color('muted')}>{localizedPageLabel(lang(), page!.label)} </text></Show>
+            <Show when={!pending() && copy}>{action => <text fg={color('info')} onMouseDown={copyResult}>[{keyLabel(lang(), action().label)}] </text>}</Show>
+            <Show when={saved}><text fg={color('info')} onMouseDown={live}>{columns() < 36 ? '0 ' : '[0 ' + t('Live') + '] '}</text></Show>
+            <Show when={page?.previous || origin?.back}><text fg={color('info')} onMouseDown={() => changePage(page?.previous)}>[b {backLabel()}] </text></Show>
+            <Show when={page?.next}><text fg={color('info')} onMouseDown={() => changePage(page?.next)}>[n {lang() === 'zh-CN' ? t('Next page') : 'Next'}] </text></Show>
+            <Show when={result.url}><text fg={color('agent')} onMouseDown={open}>[o {t('Open URL')}] </text></Show>
+            <Show when={snapshot} fallback={<>
+              <text fg={color('muted')} onMouseDown={() => { if (visible && currentSession(api) === owner) api.ui.dialog.clear() }}>[x {t('Close')}] </text>
+              <text fg={color('muted')}>{lang() === 'zh-CN' ? '↑↓ j/k PgUp/PgDn 滚动 · Esc 关闭' : '↑↓ j/k PgUp/PgDn scroll · Esc close'}</text>
+            </>}>
+              {/* The two cells reserved for the scroll gutter are available below it. */}
+              <TerminalToolbar width={columns() + 2 - (saved ? columns() < 36 ? 2 : 9 : 0)} lang={lang()} watch={watch()}
+                manual={manual} pending={!!pending()} expanded={full()} hasLast={results.has(owner)} guide color={color} run={footerAction} />
             </Show>
           </box>
+        </box>
+        return <box flexDirection="column">
+          <Content />
+          <Show when={guide()}>
+            <box flexDirection="column" paddingX={2} paddingBottom={1}>
+              <scrollbox ref={guideScroll} height={rows() + 1 + Number(titleVisible()) + Number(topRule()) + Number(showRules())}
+                scrollX={false} contentOptions={{ gap: 1 }}
+                verticalScrollbarOptions={scrollbarOptions(color('info'))} onSizeChange={() => measure(guideScroll)}>
+                <ShortcutGuide lang={lang()} version={1} nav={nav} tab={tab()} width={columns()} ascii={ascii} color={color}
+                  snapshot={facts} saved={saved} manual={manual} hasLast={results.has(owner)} pending={!!pending()} />
+              </scrollbox>
+              <text fg={color('info')} onMouseDown={() => snapshotKey('escape')}>Esc / ? {t('Back')}</text>
+            </box>
+          </Show>
         </box>
       }
       api.ui.dialog.replace(() => <Result />, () => { visible = false })
@@ -380,8 +442,10 @@ const plugin: TuiPluginModule = {
     }
     let progress: ReturnType<typeof setInterval> | undefined
     const refreshing = new Map<string, { owner: string; controller: AbortController }>()
-    async function run(args: string, parent?: { visible(): boolean; tab(): number; full(): boolean; position?(): Position }, origin?: Origin) {
+    async function run(args: string, parent?: { visible(): boolean; tab(): number; full(): boolean; position?(): Position; back?(): () => void }, origin?: Origin) {
       const id = currentSession(api)
+      const choice = languageCommand(args, lang())
+      if (choice) { setLang(choice.language); notify(choice.text); return }
       if (args.trim() === 'last') {
         const cached = results.get(id)
         if (!cached) return notify('No completed Obs result in this session.')
@@ -402,8 +466,8 @@ const plugin: TuiPluginModule = {
       // The prompt stays usable for /obs cancel. A concurrent cancel or busy
       // reply must not take ownership of the running command's indicator.
       const started = performance.now()
-      let activity = sub === 'overview' ? (parent ? 'Refreshing…' : 'Analyzing session…')
-        : sub === 'dashboard' && positional[0] !== 'stop' ? 'Starting dashboard…'
+      let activity = sub === 'overview' ? t(parent ? 'Refreshing…' : 'Analyzing session…')
+        : sub === 'dashboard' && positional[0] !== 'stop' ? (lang() === 'zh-CN' ? '正在启动仪表盘…' : 'Starting dashboard…')
         : 'Obs · ' + safeText(sub)
       const tick = () => {
         const elapsed = Math.floor((performance.now() - started) / 1000)
@@ -449,6 +513,7 @@ const plugin: TuiPluginModule = {
         // Keep navigation responsive while a refresh is running. Restore the
         // position from the moment the new snapshot replaces the old one.
         if (result.snapshot && parent?.position) origin = { ...origin, ...parent.position() }
+        if (!result.snapshot && parent?.back) origin = { ...origin, back: parent.back() }
         show(result, args, parent?.tab(), parent?.full(), origin)
       } finally {
         if (timer) {
@@ -488,24 +553,25 @@ const plugin: TuiPluginModule = {
         const snapshot = () => { const value = pin().snapshot; return value.empty ? undefined : value }
         const ascii = process.env.TERM === 'dumb'
         return <box flexDirection="column">
-          <text fg={color('info')}><b>TrajViz Obs</b> · <span style={{ fg: color(pin().saved ? 'warning' : watch() ? 'success' : 'muted') }}>{pin().saved ? 'Saved' : watchLabel(watch())}</span></text>
+          <text fg={color('info')}><b>TrajViz Obs</b> · <span style={{ fg: color(pin().saved ? 'warning' : watch() ? 'success' : 'muted') }}>{t(pin().saved ? 'Saved' : watchLabel(watch()))}</span></text>
           <Show when={pin().owner !== pin().sessionID}><text fg={color('muted')}>{safeText(pin().sessionID)}</text></Show>
-          <Show when={snapshot()} fallback={<text fg={color('muted')}>Awaiting first turn</text>}>{snap => <>
+          <Show when={snapshot()} fallback={<text fg={color('muted')}>{t('Awaiting first turn')}</text>}>{snap => <>
             <For each={sidebarMetrics(snap())}>{row =>
-              <text fg={color('muted')}>{row.label} <span style={{ fg: color(row.tone) }}><b>{safeText(row.value)}</b></span></text>
+              <text fg={color('muted')}>{t(row.label)} <span style={{ fg: color(row.tone) }}><b>{safeText(t(row.value))}</b></span></text>
             }</For>
             <Show when={typeof snap().context.current_pct === 'number' && Number.isFinite(snap().context.current_pct!)}>
               <text wrapMode="none">
+                <span style={{ fg: color('muted') }}>{t('Context') + ' '}</span>
                 <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).filled}</span>
                 <span style={{ fg: color('muted') }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).unfilled}</span>
-                <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{` ${Math.round(snap().context.current_pct ?? 0)}%`}</span>
+                <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{` ${panePercent(snap().context.current_pct)}`}</span>
               </text>
             </Show>
           </>}</Show>
           <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(18, ascii)}</text>
           <box flexDirection="row" columnGap={1}>
-            <text fg={color('info')} onMouseDown={() => { if (!api.ui.dialog.open) open() }}>[Open tabs]</text>
-            <text fg={color('muted')} onMouseDown={close}>[Close]</text>
+            <text fg={color('info')} onMouseDown={() => { if (!api.ui.dialog.open) open() }}>[{t('Open tabs')}]</text>
+            <text fg={color('muted')} onMouseDown={close}>[{t('Close')}]</text>
           </box>
         </box>
       }}</Show>,
@@ -514,7 +580,7 @@ const plugin: TuiPluginModule = {
         // turn can also finish before the terminal switches away from home.
         createEffect(on(() => props.session_id, id => scheduleRefresh(id, 'initial')))
         return <Show when={showStatus(props.session_id) && selected(props.session_id)}>
-          <StatusFooter snapshot={selected(props.session_id)} color={tone => color(tone ?? 'info')} />
+          <StatusFooter lang={lang()} snapshot={selected(props.session_id)} color={tone => color(tone ?? 'info')} />
         </Show>
       },
     } })
@@ -588,7 +654,7 @@ function sidebarMetrics(snapshot: Exclude<Summary, { empty: true }>) {
   return [
     { label: 'Health', tone: health.tone, value: health.value ? statusIcon(health.tone) + ' ' + health.value : UNKNOWN },
     { label: 'Issues', value: unavailable ? UNKNOWN : issues ? '! ' + issues : '0', tone: issues && !unavailable ? 'warning' as const : 'neutral' as const },
-    ...metrics(snapshot).map(item => ({ ...item, tone: metricTone(snapshot, item.label) })),
+    ...metrics(snapshot).filter(item => item.label !== 'Context' || !Number.isFinite(snapshot.context.current_pct)).map(item => ({ ...item, tone: metricTone(snapshot, item.label) })),
     { label: 'Updated', value: localTime(snapshot.generated_at), tone: 'muted' as const },
   ]
 }

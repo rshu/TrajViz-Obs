@@ -1,22 +1,26 @@
+import { localizedIssue, tr, uiText, type Language } from '../../shared/language.js'
 import { comparisonSummary } from '../../shared/comparison-summary.js'
 import { costText } from '../../shared/statusline.js'
 import { qualitySummary } from '../../shared/quality.js'
 import { patternSections } from '../../shared/patterns.js'
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from '@earendil-works/pi-tui'
-import { autoFixId, fmtSecs as duration, fmtTime, issueLabel, statusIcon, watchLabel } from '../../hooks/lib/display.js'
+import { autoFixId, issueCursorKeys, fmtCompact as compact, fmtSecs as duration, fmtTime, issueLabel, statusIcon, watchLabel } from '../../hooks/lib/display.js'
 import { timelineEntries, timelineNote } from '../../shared/timeline.js'
-import { horizontalRule, lineGaugeParts, scrollbarColumn, sectionRule } from '../../shared/tui-widgets.js'
+import { activityDirection, activityRows, contextTone, failureBadge, findingSignal, horizontalRule, lineGaugeParts, panePercent as pct,
+  PANE_TABS as TABS, paneTabs, priorityIndex, scrollbarColumn, sectionRule, sectionRuleParts, sessionReadings, shortcutRows } from '../../shared/tui-widgets.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
-export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
+export { TABS }
 const TAB_KEYS = ['1', '2', '3', '4', '5', '6', '7'] as const
 
 export type PaneState = {
+  language?: Language
   snapshot?: Snapshot | EmptySnapshot
   /** Zero based, in TABS order. */
   tab: number
   busy?: boolean
+  loading?: 'session' | 'dashboard'
   refreshing?: boolean
   setup?: string
   error?: string
@@ -38,14 +42,16 @@ export type PaneActions = {
   blur?(): void
   live?(): void
   copyUrl?(): void
+  cancel?(): void
   last?(): void
+  hasLast?(): boolean
   selectTab?(tab: number): void
   step?(step: number): void
   view?(id: string): void
   inspect?(action: 'evidence' | 'ask' | 'fix', issue: Snapshot['issues'][number], step?: number): void
 }
 
-export const paneMargin = (height: number): number => height >= 16 ? 2 : 0
+export const paneMargin = (height: number): number => height >= 28 ? 2 : height >= 16 ? 1 : 0
 
 /** Paints a complete rectangle so Pi cannot show fragments of chat around a screen. */
 export class FramedComponent implements Component {
@@ -54,10 +60,10 @@ export class FramedComponent implements Component {
     private readonly child: Component,
     private readonly theme: Theme,
     private readonly rows: () => number,
-    private readonly footer = 'Esc close',
+    private readonly footer: string | (() => string) = 'Esc close',
     private readonly inset?: () => boolean,
     private readonly title?: () => string,
-    private readonly borderTone: ThemeColor = 'border',
+    private readonly borderTone: ThemeColor = 'borderMuted',
   ) {}
 
   invalidate(): void { this.child.invalidate() }
@@ -84,13 +90,14 @@ export class FramedComponent implements Component {
   private frame(width: number, height: number): string[] {
     const ascii = process.env.TERM === 'dumb'
     const ell = ascii ? '~' : '…'
+    const footer = typeof this.footer === 'function' ? this.footer() : this.footer
     const fit = (line: string, available: number): string => {
       const clipped = truncateToWidth(line, available, ell)
       return clipped + ' '.repeat(Math.max(0, available - visibleWidth(clipped)))
     }
     if (width < 6 || height < 3) {
       const lines = this.child.render(width)
-      return Array.from({ length: height }, (_, i) => fit(i === height - 1 ? color(this.theme, 'muted', this.footer) : lines[i] ?? '', width))
+      return Array.from({ length: height }, (_, i) => fit(i === height - 1 ? color(this.theme, 'muted', footer) : lines[i] ?? '', width))
     }
     const edge = (value: string) => color(this.theme, this.borderTone, value)
     const horizontal = ascii ? '-' : '─', vertical = ascii ? '|' : '│'
@@ -107,7 +114,7 @@ export class FramedComponent implements Component {
     }
     const result = [topBorder]
     for (let i = 0; i < height - 2; i++) result.push(`${edge(vertical)} ${fit(content[i] ?? '', contentWidth)} ${edge(vertical)}`)
-    const label = truncateToWidth(width >= visibleWidth(this.footer) + 4 ? ` ${this.footer} ` : this.footer, width - 2, ell)
+    const label = truncateToWidth(width >= visibleWidth(footer) + 4 ? ` ${footer} ` : footer, width - 2, ell)
     const remaining = width - 2 - visibleWidth(label)
     result.push(edge(ascii ? '+' : '╰') + edge(horizontal.repeat(Math.floor(remaining / 2))) + color(this.theme, 'muted', label) + edge(horizontal.repeat(Math.ceil(remaining / 2))) + edge(ascii ? '+' : '╯'))
     return result
@@ -123,16 +130,6 @@ export const safeText = (value: unknown): string => stripTerminalSequences(Strin
 const inlineText = (value: unknown): string => safeText(value).replace(/\n/g, ' ')
 const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const measured = (value: number | null | undefined): string => number(value) ? value.toLocaleString('en-US') : '—'
-const compact = (value: number | null | undefined): string => {
-  if (!number(value)) return '—'
-  if (Math.abs(value) < 999.5) return String(Math.round(value))
-  let v = value
-  let unit = -1
-  const units = ['k', 'M', 'G', 'T']
-  while (Math.abs(v) >= 999.5 && unit < units.length - 1) { v /= 1000; unit++ }
-  return `${v.toFixed(Math.abs(v) < 9.95 ? 1 : 0).replace(/\.0$/, '')}${units[unit]}`
-}
-const pct = (value: number | null | undefined): string => number(value) ? `${value.toFixed(value > 0 && value < 10 ? 1 : 0)}%` : '—'
 export const quantity = (value: number | null, unit: string, plural = unit + 's') => `${compact(value)} ${value === 1 ? unit : plural}`
 const failures = (failed: number | null, unknown = 0): string => unknown > 0
   ? `${quantity(failed, 'observed failure')} · ${quantity(unknown, 'unknown outcome')}`
@@ -160,7 +157,8 @@ export function sparkline(values: readonly (number | null | undefined)[], column
 
 class Lines {
   readonly lines: string[] = []
-  constructor(readonly width: number, readonly theme: Theme) {}
+  constructor(readonly width: number, readonly theme: Theme, readonly tight = false, readonly language?: Language) {}
+  t(label: string): string { return tr(this.language, label) }
   add(value: unknown, name: ThemeColor = 'text'): void {
     const ell = process.env.TERM === 'dumb' ? '~' : '…'
     for (const line of wrapTextWithAnsi(safeText(value), this.width)) this.lines.push(color(this.theme, name, truncateToWidth(line, this.width, ell)))
@@ -170,34 +168,17 @@ class Lines {
     this.lines.push(color(this.theme, name, truncateToWidth(safeText(value).replace(/\n/g, ' '), this.width, ell)))
   }
   heading(value: string, badge = '', badgeTone: ThemeColor = 'muted'): void {
-    if (this.lines.length && this.lines[this.lines.length - 1] !== '') this.lines.push('')
+    if (!this.tight && this.lines.length && this.lines[this.lines.length - 1] !== '') this.lines.push('')
     const ascii = process.env.TERM === 'dumb'
-    const cleanVal = inlineText(value)
-    const cleanBadge = inlineText(badge)
+    const cleanVal = inlineText(this.t(value))
+    const cleanBadge = inlineText(uiText(this.language, badge))
     if (this.width < 28) { this.add(cleanVal, 'accent'); return }
-    const full = sectionRule(cleanVal, this.width, cleanBadge, ascii)
-    const rule = ascii ? '-' : '─'
-    const leadPrefix = `${rule.repeat(2)} `
-    const badgeSuffix = cleanBadge && full.endsWith(` ${cleanBadge} ${rule.repeat(2)}`) ? ` ${cleanBadge} ${rule.repeat(2)}` : ''
-    const beforeSuffix = badgeSuffix ? full.slice(0, full.length - badgeSuffix.length) : full
-    let ruleStart = beforeSuffix.length
-    while (ruleStart > leadPrefix.length && beforeSuffix[ruleStart - 1] === rule) ruleStart--
-    if (ruleStart >= beforeSuffix.length || ruleStart <= leadPrefix.length) { this.add(full, 'accent'); return }
-    const leadPart = beforeSuffix.slice(0, ruleStart)
-    const mid = beforeSuffix.slice(ruleStart)
-    if (badgeSuffix) {
-      this.lines.push(
-        color(this.theme, 'accent', leadPart) +
-        color(this.theme, 'borderMuted', mid) +
-        color(this.theme, badgeTone, ` ${cleanBadge} `) +
-        color(this.theme, 'borderMuted', rule.repeat(2)),
-      )
-      return
-    }
-    this.lines.push(color(this.theme, 'accent', leadPart) + color(this.theme, 'borderMuted', mid))
-  }
-  rule(toneName: ThemeColor = 'borderMuted'): void {
-    this.lines.push(color(this.theme, toneName, horizontalRule(this.width, process.env.TERM === 'dumb')))
+    const row = sectionRuleParts(cleanVal, this.width, cleanBadge, ascii)
+    this.lines.push(
+      color(this.theme, 'borderMuted', row.head) + boldColor(this.theme, 'text', row.label + ' ') +
+      color(this.theme, 'borderMuted', row.gap.slice(1)) +
+      (row.badge ? color(this.theme, badgeTone, row.badge) + color(this.theme, 'borderMuted', row.tail) : ''),
+    )
   }
 }
 
@@ -208,54 +189,72 @@ function boldColor(theme: Theme, name: ThemeColor, text: string): string {
   return color(theme, name, styled)
 }
 
+/** Inverse only the current tab and the single non-mutating primary action. */
+function highlighted(theme: Theme, label: string): string {
+  const padded = ` ${label} `
+  const inverse = process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb' && theme.inverse?.(padded)
+  return boldColor(theme, 'accent', inverse && inverse !== padded ? inverse : `[${label}]`)
+}
+
+function keycap(theme: Theme, label: string): string {
+  const split = label.indexOf(' ')
+  return color(theme, 'muted', '[') + boldColor(theme, 'accent', label.slice(0, split))
+    + color(theme, 'text', label.slice(split)) + color(theme, 'muted', ']')
+}
+
+function canCancel(state: PaneState, actions: PaneActions): boolean {
+  return !!actions.cancel && (state.busy ? !!state.loading : !!state.refreshing)
+}
+
+/** All tabs keep the same command order. A narrow pane drops whole shortcuts
+ * before shortening a command, and the outer frame always shows x Close. */
+function commandRow(state: PaneState, actions: PaneActions, theme: Theme, width: number, expanded: boolean): string {
+  const t = (label: string) => tr(state.language, label)
+  const wide = width >= 66
+  const pending = canCancel(state, actions)
+  const commands = [
+    pending && 'c ' + t('Cancel'),
+    !state.busy && 'd ' + t(wide ? 'Dashboard' : 'Web'),
+    !state.busy && !state.refreshing && 'r ' + t(wide ? 'Refresh' : 'Sync'),
+    state.watchPaused ? actions.live && !state.busy && '0 ' + t('Live') :
+      'w ' + t(wide ? watchLabel(state.watch) : state.watch ? 'Pause' : 'Watch'),
+    'f ' + t(expanded ? 'Restore' : wide ? 'Expand' : 'Full'),
+    !actions.blur && 'x ' + t('Close'),
+    !pending && state.dashboardUrl && actions.copyUrl && 'c ' + t('Copy URL'),
+  ]
+  let line = ''
+  for (const label of commands) {
+    if (!label) continue
+    const next = (line ? ' ' : '') + keycap(theme, label)
+    if (visibleWidth(line + next) <= width) line += next
+  }
+  return line
+}
+
 function gaugeText(ratio: number | null | undefined, width: number, shade: ThemeColor, theme: Theme): string {
   const parts = lineGaugeParts(ratio, width, process.env.TERM === 'dumb')
   return (parts.filled ? color(theme, shade, parts.filled) : '') + (parts.unfilled ? color(theme, 'borderMuted', parts.unfilled) : '')
 }
 
-function issueCallout(
-  out: Lines,
-  borderTone: ThemeColor,
-  headline: string,
-  bodyLines: { text: string; tone?: ThemeColor; raw?: string }[],
-  footer: string,
-): void {
+/** Reserve space for the inspection button. The Issues tab retains the full text. */
+function previewLines(text: string, width: number): string[] {
+  const lines = wrapTextWithAnsi(inlineText(text), width)
+  if (lines.length <= 2) return lines
+  return [lines[0]!, truncateToWidth(lines.slice(1).join(' '), width, process.env.TERM === 'dumb' ? '~' : '…')]
+}
+
+function issueTitle(out: Lines, issue: Snapshot['issues'][number], index: number, live: boolean, preview = false): string {
   const ascii = process.env.TERM === 'dumb'
-  const ell = ascii ? '~' : '…'
-  if (out.width < 40 || ascii) {
-    out.add(headline, borderTone)
-    for (const row of bodyLines) {
-      if (row.raw) out.lines.push(truncateToWidth(row.raw, out.width, ell))
-      else out.add(row.text, row.tone ?? 'text')
-    }
-    if (footer) out.clip(footer, 'accent')
-    return
+  const { mark, tone, tip } = findingSignal(issue, ascii, out.language)
+  const title = inlineText(issueLabel(issue, index, live))
+  const text = mark + (tone === 'success' ? (ascii ? ' - ' : ' · ') : ' ') + title
+  const lines = preview ? previewLines(text, out.width) : wrapTextWithAnsi(text, out.width)
+  for (const [i, line] of lines.entries()) {
+    if (i === 0 && line.startsWith(mark)) {
+      out.lines.push(boldColor(out.theme, tone, mark) + color(out.theme, 'text', line.slice(mark.length)))
+    } else out.lines.push(color(out.theme, i === 0 ? tone : 'text', line))
   }
-  const inner = out.width - 4
-  const edge = (s: string) => color(out.theme, borderTone, s)
-  const titleLabel = truncateToWidth(` ${inlineText(headline)} `, Math.max(4, out.width - 5), ell)
-  const topRem = Math.max(0, out.width - 3 - visibleWidth(titleLabel))
-  out.lines.push(edge('╭─') + boldColor(out.theme, borderTone, titleLabel) + edge('─'.repeat(topRem) + '╮'))
-  for (const row of bodyLines) {
-    if (row.raw) {
-      const clipped = truncateToWidth(row.raw.replace(/\n/g, ' '), inner, ell)
-      const pad = ' '.repeat(Math.max(0, inner - visibleWidth(clipped)))
-      out.lines.push(edge('│') + ' ' + clipped + pad + ' ' + edge('│'))
-      continue
-    }
-    for (const wrapped of wrapTextWithAnsi(safeText(row.text), inner)) {
-      const clipped = truncateToWidth(wrapped, inner, ell)
-      const pad = ' '.repeat(Math.max(0, inner - visibleWidth(clipped)))
-      out.lines.push(edge('│') + ' ' + color(out.theme, row.tone ?? 'text', clipped) + pad + ' ' + edge('│'))
-    }
-  }
-  if (footer) {
-    const footLabel = truncateToWidth(` ${inlineText(footer)} `, Math.max(4, out.width - 5), ell)
-    const botRem = Math.max(0, out.width - 3 - visibleWidth(footLabel))
-    out.lines.push(edge('╰─') + color(out.theme, 'accent', footLabel) + edge('─'.repeat(botRem) + '╯'))
-  } else {
-    out.lines.push(edge('╰' + '─'.repeat(out.width - 2) + '╯'))
-  }
+  return tip
 }
 
 /** Style the read-only proposal and approval alike. Strip terminal controls before adding color. */
@@ -289,43 +288,51 @@ export function fixPreviewLines(message: string, width: number, theme: Theme): s
 function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
   const { current_pct, peak_pct } = snap.context
   const ctxPct = number(current_pct) ? current_pct : number(peak_pct) ? peak_pct : null
-  const ctxTone: ThemeColor = ctxPct !== null && ctxPct > 85 ? 'error' : ctxPct !== null && ctxPct > 70 ? 'warning' : 'text'
-  const toolTone: ThemeColor = snap.tools.failed
-    ? (snap.tools.success_rate !== null && snap.tools.success_rate < 70 ? 'error' : 'warning')
-    : 'text'
+  const ctxTone: ThemeColor = contextTone(snap, ctxPct) ?? 'text'
   const pairs: [string, string, ThemeColor][] = [
-    ['Steps', compact(snap.counts.assistant_steps), 'text'], ['Tools', compact(snap.tools.calls), toolTone],
+    ['Steps', compact(snap.counts.assistant_steps), 'text'], ['Tools', compact(snap.tools.calls), 'text'],
     ['Tokens', compact(snap.tokens.total), 'text'], ['Elapsed', duration(snap.timing.wall_clock_s), 'text'],
     ['Agents', compact(snap.counts.agents), 'text'],
-    !number(current_pct) && number(peak_pct) ? ['Peak ctx', pct(peak_pct), ctxTone] : ['Context', pct(current_pct), ctxTone],
   ]
+  const hasContextGauge = !compactMode && number(current_pct) && snap.health.some(row =>
+    /^context$/i.test(row.metric) && tone(row.status) !== 'muted' && contextReading(row.label, current_pct))
+  if (!hasContextGauge) pairs.push(!number(current_pct) && number(peak_pct)
+    ? ['Peak ctx', pct(peak_pct), ctxTone] : ['Context', pct(current_pct), ctxTone])
   if (number(snap.engine_usage?.cost?.usd)) pairs.push(['Cost', costText(snap.engine_usage.cost), 'text'])
-  const cell = out.width >= 76 ? (pairs.length <= 6 ? 3 : 4) : out.width >= 40 ? 3 : out.width >= 25 ? 2 : 1
-  const ascii = process.env.TERM === 'dumb'
-  const ell = ascii ? '~' : '…'
-  const showDividers = !compactMode && cell >= 2 && out.width >= 56
-  const gapStr = showDividers ? (ascii ? ' | ' : ' │ ') : '  '
-  const gapW = showDividers ? 3 : 2
-  const cellWidth = Math.max(1, Math.floor((out.width - (cell - 1) * gapW) / cell))
-  const sep = showDividers ? color(out.theme, 'borderMuted', gapStr) : gapStr
-  for (let i = 0; i < pairs.length; i += cell) {
-    const row = pairs.slice(i, i + cell).map(([label, value, shade]) => {
-      const plain = truncateToWidth(`${label} ${value}`, cellWidth, ell)
-      const pad = ' '.repeat(Math.max(0, cellWidth - visibleWidth(plain)))
-      if (!plain.startsWith(label + ' ')) return color(out.theme, shade, plain) + pad
-      return color(out.theme, 'muted', label) + ' ' + boldColor(out.theme, shade, plain.slice(label.length + 1)) + pad
-    }).join(sep)
+  const groups = uiText(out.language, `${quantity(snap.counts.prompts, 'prompt')} · ${quantity(snap.counts.compactions, 'compaction')}`)
+  const p95 = duration(snap.timing.p95_step_s)
+  const inlineCounts = !compactMode && out.width >= visibleWidth(groups) + 17
+  if (!compactMode) {
+    out.heading('Session', inlineCounts ? groups : '')
+    pairs.push(['p95', p95, 'text'])
+  }
+  // A column is only usable when every value fits. Never truncate numbers or units to force a grid.
+  const gap = !compactMode && out.width >= 64 ? (process.env.TERM === 'dumb' ? ' | ' : ' │ ') : '  '
+  for (const pair of pairs) pair[0] = out.t(pair[0])
+  const widest = Math.max(...pairs.map(([key, value]) => visibleWidth(key + ' ' + value)))
+  const columns = Math.max(1, Math.min(out.width >= 76 ? 4 : 3, Math.floor((out.width + gap.length) / (widest + gap.length))))
+  const cellWidth = Math.max(1, Math.floor((out.width + gap.length) / columns) - gap.length)
+  for (let i = 0; i < pairs.length; i += columns) {
+    if (columns === 1) {
+      const [label, value, shade] = pairs[i]!
+      out.clip(label + ' ' + value, shade)
+      continue
+    }
+    const row = pairs.slice(i, i + columns).map(([label, value, shade]) => {
+      const pad = ' '.repeat(cellWidth - visibleWidth(label + ' ' + value))
+      return color(out.theme, 'muted', label) + ' ' + boldColor(out.theme, shade, value) + pad
+    }).join(color(out.theme, 'borderMuted', gap))
     out.lines.push(row.trimEnd())
   }
   const success = compactMode || !snap.health.some(row => /^tool[ _]success$/i.test(row.metric))
-    ? ' · Tool success ' + pct(snap.tools.success_rate) : ''
-  const detail = `${quantity(snap.counts.prompts, 'prompt')} · ${quantity(snap.counts.compactions, 'compaction')}${success} · p95 ${duration(snap.timing.p95_step_s)}`
-  if (compactMode) out.clip(detail, 'muted'); else out.add(detail, 'muted')
+    ? out.t('Tool success') + ' ' + sessionReadings(snap).success : ''
+  if (compactMode) out.clip(`${groups} · ${success} · p95 ${p95}`, 'muted')
+  else if (!inlineCounts || success) out.add([inlineCounts ? '' : groups, success].filter(Boolean).join(' · '), 'muted')
 }
 
 function quality(snap: Snapshot, out: Lines, canView = false): void {
-  const note = qualitySummary(snap)
-  if (note) out.add(note + (canView ? ' · v Details' : ''), 'warning')
+  const note = qualitySummary(snap, out.language)
+  if (note) out.add(uiText(out.language, note) + (canView ? ' · q ' + out.t('Details') : ''), 'warning')
 }
 
 function trends(snap: Snapshot, out: Lines): void {
@@ -333,21 +340,25 @@ function trends(snap: Snapshot, out: Lines): void {
     const values = [snap.series.tokens.fresh[i], snap.series.tokens.cache_read[i], snap.series.tokens.cache_write[i], snap.series.tokens.output[i]]
     return values.every(number) ? values.reduce((sum, value) => sum + value, 0) : null
   })
-  out.heading('Trends · earlier → later')
+  const sorted = [...snap.phases].sort((a, b) => a.start - b.start)
+  const latest = inlineText(sorted.at(-1)?.name)
+  const phaseBadge = out.tight && latest && out.width >= visibleWidth(latest) + 41 ? 'Phase ' + latest : ''
+  out.heading('Trends · earlier → later', phaseBadge)
   const items = ([
     ['Tokens/step', totals, 'success'], ['Step time', snap.series.durations.seconds, 'warning'], ['Context', snap.series.context.occupancy, 'accent'],
   ] as const).map(([label, values, shade]) => {
     const observed = values.filter(number)
     const scale = label === 'Context' ? snap.context.window : undefined
     const maximum = observed.length ? ` max ${label === 'Step time' ? duration(Math.max(...observed)) : compact(Math.max(...observed))}` : ''
-    return { label, values, shade, observed, scale, maximum }
+    return { label: out.t(label), values, shade, observed, scale, maximum }
   })
   const maxStatW = Math.max(0, ...items.map(it => visibleWidth(it.maximum)))
+  const samples = Math.max('Scale unavailable'.length, ...items.map(it => it.values.length))
   const ell = process.env.TERM === 'dumb' ? '~' : '…'
   for (const { label, values, shade, observed, scale, maximum } of items) {
     if (out.width >= 36) {
-      const prefix = label.padEnd(12)
-      const plotW = Math.max(1, out.width - visibleWidth(prefix) - maxStatW)
+      const prefix = label + ' '.repeat(Math.max(0, 12 - visibleWidth(label)))
+      const plotW = Math.max(1, Math.min(80, samples, out.width - visibleWidth(prefix) - maxStatW))
       const spark = truncateToWidth(sparkline(values, plotW, scale), plotW, ell)
       const sparkTone: ThemeColor = observed.length ? shade : 'muted'
       const padSpark = ' '.repeat(Math.max(0, plotW - visibleWidth(spark)))
@@ -357,94 +368,248 @@ function trends(snap: Snapshot, out: Lines): void {
       out.clip(sparkline(values, out.width, scale), observed.length ? shade : 'muted')
     }
   }
+  if (!latest || phaseBadge) return
+  const ascii = process.env.TERM === 'dumb'
+  const arrow = ascii ? ' -> ' : ' → '
+  const lead = ascii ? '... ' : '… '
+  let crumb = (ascii ? '> ' : '▸ ') + latest
+  for (let i = sorted.length - 2; i >= 0; i--) {
+    const next = inlineText(sorted[i]!.name) + arrow + crumb
+    if (visibleWidth('Phases: ' + (i ? lead : '') + next) > out.width) { crumb = lead + crumb; break }
+    crumb = next
+  }
+  out.clip(sorted.length > 1 ? 'Phases: ' + crumb : 'Latest phase: ' + latest, 'muted')
+}
+
+/** Some captures round the health badge to whole percentages. Keep the
+ * more precise session reading when it denotes the same measurement. */
+function contextReading(label: string, current: number | null): string | undefined {
+  if (!number(current)) return
+  const match = /^(\d+(?:\.\d+)?)%$/.exec(label.trim())
+  if (match && (pct(Number(match[1])) === pct(current) || match[1] === String(Math.round(current)))) return pct(current)
+}
+
+function health(snap: Snapshot, out: Lines): void {
+  out.heading('Health')
+  const ell = process.env.TERM === 'dumb' ? '~' : '…'
+  const readings = sessionReadings(snap)
+  const cells = snap.health.map(row => {
+    const metric = row.metric.replaceAll('_', ' ').toLowerCase()
+    // An incomplete success rate must not hide failures we did observe.
+    if (metric === 'errors' && snap.tools.unknown && number(snap.tools.failed)) {
+      return snap.tools.failed
+        ? { text: color(out.theme, 'error', '× ' + quantity(snap.tools.failed, 'observed failure')), shade: 'error' as const }
+        : { text: color(out.theme, 'muted', '— No failures observed'), shade: 'muted' as const }
+    }
+    const label = out.tight && metric === 'cache efficiency' ? 'Cache' : inlineText(metric.charAt(0).toUpperCase() + metric.slice(1))
+    const raw = inlineText(row.label)
+    const rawVal = metric === 'context' ? contextReading(raw, snap.context.current_pct) ?? raw
+      : metric === 'tool success' ? readings.success
+      : metric === 'cache efficiency' ? readings.cache ?? '—'
+      : /^\d+(?:\.\d+)?%$/.test(raw) ? pct(Number(raw.slice(0, -1))) : raw
+    const shade = !rawVal || ['?', 'N/A', '—'].includes(rawVal) ? 'muted' : tone(row.status)
+    const text = color(out.theme, shade, statusIcon(shade)) + color(out.theme, 'text', ` ${out.t(label)}: `)
+      + color(out.theme, shade, shade === 'muted' ? '—' : rawVal)
+    const match = shade !== 'muted' ? /^(\d+(?:\.\d+)?)%$/.exec(rawVal.trim()) : null
+    const ratio = match ? Number(match[1]) / 100 : undefined
+    let suffix = ''
+    if (!match && !out.tight && shade !== 'muted' && row.detail && out.width >= 64) {
+      const detail = inlineText(row.detail).replace(
+        /\. Based on (\d+\/\d+) assistant steps with measured output and generation time\.$/, ' · $1 steps measured')
+      suffix = detail === rawVal ? '' : detail.startsWith(rawVal + ' ') ? detail.slice(rawVal.length) : ' · ' + detail
+    }
+    return { text, shade, ratio, suffix }
+  })
+  // In short panes pair adjacent readings only when their labels and units fit intact.
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i]!, next = cells[i + 1]
+    const left = cell.text
+    const free = out.width - visibleWidth(cell.text)
+    if (out.tight && next && (cell.ratio === undefined) === (next.ratio === undefined)) {
+      const room = free - visibleWidth(next.text)
+      const gauge = cell.ratio === undefined ? 0 : Math.min(12, Math.floor((room - 4) / 2))
+      if (room >= 2 && (cell.ratio === undefined || gauge >= 4)) {
+        const track = (v: typeof cell) => gauge ? ' ' + gaugeText(v.ratio, gauge, v.shade, out.theme) : ''
+        out.lines.push(left + track(cell) + ' '.repeat(room - (gauge ? 2 * (gauge + 1) : 0))
+          + next.text + track(next))
+        i++
+        continue
+      }
+    }
+    if (cell.ratio !== undefined && out.width >= 36 && free >= 8) {
+      const pad = Math.max(2, 28 - visibleWidth(cell.text))
+      out.lines.push(left + ' '.repeat(pad) + gaugeText(cell.ratio, Math.min(16, free - pad), cell.shade, out.theme))
+    } else {
+      out.lines.push(truncateToWidth(left, out.width, ell) + (cell.suffix && free > 0
+        ? color(out.theme, 'muted', truncateToWidth(cell.suffix, free, ell)) : ''))
+    }
+  }
+}
+
+function comparison(snap: Snapshot, out: Lines, full: boolean): void {
+  if (!snap.auto_fix_comparison) return
+  const { status } = snap.auto_fix_comparison
+  const [title, ...details] = comparisonSummary(snap.auto_fix_comparison).split('\n')
+  out.add(title, status === 'improved' ? 'success' : status === 'regressed' ? 'error' : status === 'inconclusive' ? 'warning' : 'accent')
+  if (full) for (const line of details) out.add(line)
+}
+
+/** A fixed left rail keeps the finding, advice and its action visually connected. */
+function finding(snap: Snapshot, out: Lines, live: boolean, inspect: boolean): void {
+  const { theme, width } = out
+  const index = priorityIndex(snap.issues)
+  const issue = snap.issues[index]
+  if (issue) {
+    const ascii = process.env.TERM === 'dumb'
+    const { mark, tone, tip } = findingSignal(issue, ascii, out.language)
+    const rail = width < 28 ? '' : color(theme, tone, ascii ? '| ' : '┃ ')
+    const room = width - visibleWidth(rail)
+    const total = snap.counts.issues ?? snap.issues.length
+    const title = inlineText(issueLabel(issue, index, false))
+    const head = boldColor(theme, tone, mark)
+    if (tone === 'success') out.lines.push(rail + head)
+    const prefix = tone === 'success' ? '' : head + ' '
+    for (const [i, line] of previewLines(title, Math.max(1, room - visibleWidth(prefix))).entries()) {
+      out.lines.push(rail + (i ? ' '.repeat(visibleWidth(prefix)) : prefix) + boldColor(theme, 'text', line))
+    }
+    if (tip) for (const line of previewLines(tip, room)) out.lines.push(rail + color(theme, 'text', line))
+    const step = inspect ? issue.steps[0] : undefined
+    const action = step === undefined ? '3 ' + out.t('All issues') : `e ${out.t('Step')} ${step}`
+    let actions = highlighted(theme, action)
+    const fix = live && inspect && autoFixId(issue)
+    const more = total > 1 ? out.t('Issues') + ` (${total})` : out.t('Details')
+    for (const item of [inspect && 'i ' + out.t('Ask AI'), fix && 'a ' + out.t('Preview fix'), step !== undefined && '3 ' + more]) {
+      if (item && visibleWidth(actions + item) + 4 <= room) actions += '  ' + keycap(theme, item)
+    }
+    out.lines.push(rail + actions)
+  } else if (unavailable(snap, 'issues')) out.add('— ' + out.t('Evidence unavailable'), 'muted')
+  else out.add((process.env.TERM === 'dumb' ? '+ ' : '✓ ') + out.t('No observed issues.'), 'success')
+}
+
+/** Pair readings by meaning. A narrow pane loses gauges before it loses a value. */
+function sessionRows(snap: Snapshot, out: Lines): void {
+  const { theme, width, language } = out
+  const { context, tools } = snap
+  const ascii = process.env.TERM === 'dumb'
+  const failures = failureBadge(tools.failed, language, ascii)
+  const failureTone = tools.failed ? 'error' : 'muted'
+  out.heading('Session', failures, failureTone)
+  if (failures && (width < 28 || !sectionRuleParts(out.t('Session'), width, failures, ascii).badge)) {
+    out.add(failures, failureTone)
+  }
+  const peak = !number(context.current_pct) && number(context.peak_pct)
+  const fill = peak ? context.peak_pct : context.current_pct
+  const { success, toolTone, cache, cacheTone } = sessionReadings(snap)
+  type Reading = [string, string, ThemeColor?, number?]
+  const pairs: [Reading, Reading][] = [
+    [[peak ? 'Peak ctx' : 'Context', pct(fill), contextTone(snap, fill), fill ?? undefined], ['Tool success', success, toolTone]],
+    [['Steps', compact(snap.counts.assistant_steps)], ['Tools', compact(tools.calls)]],
+    [['Tokens', compact(snap.tokens.total)], ['Elapsed', duration(snap.timing.wall_clock_s)]],
+    [['Cost', costText(snap.engine_usage?.cost)], cache ? ['Cache', cache, cacheTone] : ['p95', duration(snap.timing.p95_step_s)]],
+  ]
+  const metric = ([name, reading, shade, ratio]: Reading, size: number) => {
+    const label = out.t(name)
+    const icon = shade && reading !== '—' ? statusIcon(shade) : ''
+    const sign = ascii && icon === '✓' ? '+' : ascii && icon === '×' ? 'x' : icon
+    const value = sign ? sign + ' ' + reading : reading
+    const room = size - visibleWidth(label + value) - 1
+    const cells = ratio !== undefined && room >= 6 ? Math.min(18, room - 1) : 0
+    const track = cells && ratio !== undefined ? gaugeText(ratio / 100, cells, shade ?? 'accent', theme) : ''
+    return color(theme, 'muted', label + ' ') + track + ' '.repeat(Math.max(0, room - cells))
+      + boldColor(theme, shade ?? 'text', value)
+  }
+  const left = Math.floor((width - 3) / 2), right = width - 3 - left
+  for (const [a, b] of pairs) {
+    const first = metric(a, left), second = metric(b, right)
+    if (visibleWidth(first) <= left && visibleWidth(second) <= right) {
+      out.lines.push(first + '   ' + second)
+    } else {
+      out.lines.push(metric(a, width), metric(b, width))
+    }
+  }
+}
+
+const peakKey = { time: 't', tokens: 'u' } as const
+
+/** Spend the remaining height on actual samples. Never displace advice or coverage warnings. */
+function triage(snap: Snapshot, out: Lines, live: boolean, actions: PaneActions | undefined, rows: number): void {
+  const { width, theme, language } = out
+  const zh = language === 'zh-CN'
+  if (rows >= 16 && width >= 44) out.lines.push('')
+  comparison(snap, out, false)
+  finding(snap, out, live, !!actions?.inspect)
+  if (out.tight && rows >= 15) out.lines.push('')
+  sessionRows(snap, out)
+  quality(snap, out, !!actions?.view)
+  const n = snap.trajviz.warnings.length
+  if (n) out.add((zh ? `${n} 条记录说明` : quantity(n, 'capture note')) + ' · f ' + out.t(width < 66 ? 'Full' : 'Expand'), 'warning')
+  const ascii = process.env.TERM === 'dumb'
+  const jump = actions?.step && width >= 32
+  const activity = activityRows(snap, width - (jump ? 2 : 0), ascii, language)
+  if (!activity.length || rows - out.lines.length < activity.length + (out.tight ? 1 : 2)) return
+  if (out.tight && rows - out.lines.length > 1 + activity.length) out.lines.push('')
+  out.heading('Activity', activityDirection(language, ascii))
+  for (const row of activity) {
+    const link = jump ? boldColor(theme, 'accent', peakKey[row.kind]) + ' ' : ''
+    out.lines.push(link + color(theme, 'muted', row.label) + ' ' + color(theme, row.kind === 'time' ? 'accent' : 'success', row.chart)
+      + ' ' + color(theme, 'text', row.peak))
+  }
+  const pattern = (zh ? snap.patterns?.insights_zh ?? snap.patterns?.insights : snap.patterns?.insights)?.[0]
+  if (pattern && width >= 36 && rows - out.lines.length >= 4) {
+    out.lines.push('')
+    out.lines.push(keycap(theme, '4 ' + out.t('Patterns')) + '  ' + color(theme, 'text',
+      truncateToWidth(inlineText(pattern.title), width - visibleWidth(out.t('Patterns')) - 6)))
+    out.clip(pattern.evidence, 'muted')
+  }
 }
 
 function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true, canView = false): void {
-  if (snap.auto_fix_comparison) {
-    const { status } = snap.auto_fix_comparison
-    const summary = comparisonSummary(snap.auto_fix_comparison)
-    const [title, ...details] = summary.split('\n')
-    out.add(title, status === 'improved' ? 'success' : status === 'regressed' ? 'error' : status === 'inconclusive' ? 'warning' : 'accent')
-    if (!compactMode) for (const line of details) out.add(line)
-  }
-  const top = snap.issues[0]
+  comparison(snap, out, !compactMode)
+  const index = priorityIndex(snap.issues)
+  const top = snap.issues[index]
   if (!compactMode) {
     const totalIssues = snap.counts.issues ?? snap.issues.length
-    out.heading('Top issues')
+    const count = quantity(totalIssues, 'issue') + (totalIssues === 1 ? ' · 3 Details' : ' · 3 All')
+    const badge = out.width >= visibleWidth(count) + 20
+    out.heading('Top issues', top && badge ? count : '', 'accent')
     if (top) {
-      const isErr = top.kind === 'error'
-      const bodyRows: { text: string; tone?: ThemeColor }[] = []
-      if (top.suggestion || top.why) bodyRows.push({ text: 'Next: ' + (top.suggestion || top.why) })
-      else if (top.detail) bodyRows.push({ text: top.detail, tone: 'muted' })
-      else if (top.evidence) bodyRows.push({ text: top.evidence, tone: 'muted' })
-      const foot = quantity(totalIssues, 'issue') + ' · 3 All' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : '')
-      issueCallout(out, isErr ? 'error' : 'warning', (isErr ? '× ' : '! ') + issueLabel(top, 0, live), bodyRows, foot)
+      const tip = issueTitle(out, top, index, live, true)
+      if (tip) out.add((out.language === 'zh-CN' ? '下一步' : 'Next') + ': ' + tip)
+      else if (top.detail || top.evidence) out.add(top.detail || top.evidence, 'muted')
+      const actions = [
+        badge ? '' : count, top.steps.length ? `e Step ${top.steps[0]}` : '', 'i Ask AI',
+        live && autoFixId(top) ? 'a Preview fix' : '',
+      ]
+      out.add(uiText(out.language, actions.filter(Boolean).join(' · ')), 'accent')
     } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : '✓ No observed issues.', unavailable(snap, 'issues') ? 'muted' : 'success')
-    out.lines.push('')
   }
   metrics(snap, out, compactMode)
-  if (!compactMode && snap.health.length) {
-    out.heading('Health')
-    const ascii = process.env.TERM === 'dumb'
-    const ell = ascii ? '~' : '…'
-    for (const row of snap.health) {
-      const metric = row.metric.replaceAll('_', ' ').toLowerCase()
-      // An incomplete success rate must not hide failures we did observe.
-      if (metric === 'errors' && snap.tools.unknown && number(snap.tools.failed)) {
-        out.clip(snap.tools.failed ? '× ' + quantity(snap.tools.failed, 'observed failure') : '— No failures observed',
-          snap.tools.failed ? 'error' : 'muted')
-        continue
-      }
-      const label = inlineText(metric.charAt(0).toUpperCase() + metric.slice(1))
-      const rawVal = inlineText(row.label)
-      const shade = !rawVal || ['?', 'N/A', '—'].includes(rawVal) ? 'muted' : tone(row.status)
-      const text = `${statusIcon(shade)} ${label}: ${shade === 'muted' ? '—' : rawVal}`
-      const pctMatch = shade !== 'muted' && out.width >= 48 ? /^([\d.]+)%$/.exec(rawVal.trim()) : null
-      if (pctMatch) {
-        const barW = Math.min(14, Math.max(8, out.width - 36))
-        const left = color(out.theme, shade, truncateToWidth(text, Math.max(10, out.width - barW - 2), ell))
-        const pad = ' '.repeat(Math.max(2, out.width - visibleWidth(left) - barW))
-        out.lines.push(left + pad + gaugeText(Number(pctMatch[1]) / 100, barW, shade, out.theme))
-      } else if (shade !== 'muted' && row.detail && out.width >= 64) {
-        const leftPlain = truncateToWidth(text, Math.max(10, Math.floor(out.width * 0.45)), ell)
-        const avail = out.width - visibleWidth(leftPlain) - 3
-        if (avail >= 12) {
-          out.lines.push(color(out.theme, shade, leftPlain) + color(out.theme, 'muted', ' · ' + truncateToWidth(inlineText(row.detail), avail, ell)))
-        } else {
-          out.clip(text, shade)
-        }
-      } else {
-        out.clip(text, shade)
-      }
-    }
-  }
+  if (!compactMode && snap.health.length) health(snap, out)
   quality(snap, out, !compactMode && canView)
   if (compactMode) {
-    if (top) out.clip((top.kind === 'error' ? '× ' : '! ') + top.title, top.kind === 'error' ? 'error' : 'warning')
-    out.clip(quantity(snap.counts.issues ?? snap.issues.length, 'issue') + ' · /obs pane', 'muted')
-  }
-  if (!compactMode) {
-    trends(snap, out)
-    if (snap.phases.length > 1) {
-      const sorted = [...snap.phases].sort((a, b) => a.start - b.start)
-      const arrow = process.env.TERM === 'dumb' ? ' -> ' : ' → '
-      const mark = process.env.TERM === 'dumb' ? '> ' : '▸ '
-      const crumb = sorted.map((p, i) => (i === sorted.length - 1 ? mark : '') + safeText(p.name)).join(arrow)
-      out.clip(`Phases: ${crumb}`, 'muted')
-    } else {
-      const phase = snap.phases.reduce<Snapshot['phases'][number] | undefined>((a, b) => !a || b.end >= a.end ? b : a, undefined)
-      if (phase) out.add(`Latest phase: ${phase.name}`, 'muted')
+    if (top) {
+      const signal = findingSignal(top, process.env.TERM === 'dumb', out.language)
+      out.clip(signal.mark + ' ' + top.title, signal.tone)
     }
+    out.clip(quantity(snap.counts.issues ?? snap.issues.length, 'issue') + (live ? ' · /obs pane' : ''), 'muted')
   }
+  if (!compactMode) trends(snap, out)
 }
 
 /** The optional editor widget stays compact; detailed diagnostics live in the pane. */
-export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, width: number, theme: Theme): string[] {
+function displaySnapshot(snap: Snapshot | EmptySnapshot | undefined, language?: Language) {
+  if (!snap || snap.empty || language !== 'zh-CN') return snap
+  return { ...snap, issues: snap.issues.map(issue => localizedIssue(language, issue)) }
+}
+
+export function renderOverview(source: Snapshot | EmptySnapshot | undefined, width: number, theme: Theme, language?: Language, saved = false): string[] {
+  const snapshot = displaySnapshot(source, language)
   if (width <= 0) return []
   const cols = Math.floor(width)
-  const out = new Lines(cols, theme)
+  const out = new Lines(cols, theme, false, language)
   const ascii = process.env.TERM === 'dumb'
-  if (cols >= 44) out.lines.push(color(theme, 'accent', sectionRule('TrajViz', cols, '/obs pane · /obs dashboard', ascii)))
+  if (saved) out.clip(out.t('Saved') + ' · /obs pane close', 'warning')
+  else if (cols >= 44) out.lines.push(color(theme, 'accent', sectionRule('TrajViz', cols, '/obs pane · /obs dashboard', ascii)))
   else out.clip('TrajViz · /obs pane · /obs dashboard', 'accent')
   if (!snapshot || snapshot.empty) {
     out.clip(snapshot?.empty ? snapshot.reason : 'Waiting for session activity.', 'muted')
@@ -454,97 +619,126 @@ export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, w
     out.clip(`${quantity(snapshot.counts.assistant_steps, 'step')} · ${quantity(snapshot.tools.calls, 'tool')}`)
     out.clip(`${quantity(snapshot.tokens.total, 'token')} · ctx ${pct(snapshot.context.current_pct)}`)
     out.clip(`Elapsed ${duration(snapshot.timing.wall_clock_s)}`, 'muted')
-    out.clip(`${quantity(snapshot.counts.issues ?? snapshot.issues.length, 'issue')} · /obs pane`, snapshot.issues.length ? 'warning' : 'muted')
+    out.clip(quantity(snapshot.counts.issues ?? snapshot.issues.length, 'issue') + (saved ? '' : ' · /obs pane'), snapshot.issues.length ? 'warning' : 'muted')
     return out.lines
   }
-  overview(snapshot, out, true)
+  overview(snapshot, out, true, !saved)
   return out.lines
 }
 
-function tools(snap: Snapshot, out: Lines): void {
-  out.heading('Tool calls', quantity(snap.tools.calls, 'call'))
-  out.add(`${quantity(snap.tools.calls, 'call')} · Tool success ${pct(snap.tools.success_rate)} · ${failures(snap.tools.failed, snap.tools.unknown)}`)
-  const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
+function tools(snap: Snapshot, out: Lines, canView: boolean): void {
+  out.heading('Tool calls')
+  out.add(uiText(out.language, `${quantity(snap.tools.calls, 'call')} · ${out.t('Tool success')} ${sessionReadings(snap).success} · ${failures(snap.tools.failed, snap.tools.unknown)}`))
   const totalCalls = Math.max(1, snap.tools.calls || snap.tools.by_tool.reduce((s, r) => s + r.calls, 0))
-  const barWidth = Math.max(1, Math.min(24, Math.floor(out.width / 3)))
-  for (const row of snap.tools.by_tool) {
-    const shade = row.errors ? 'error' : row.unknown || row.errors === null ? 'muted' : 'success'
-    out.add(`${statusIcon(shade)} ${row.tool} · ${quantity(row.calls, 'call')}${row.errors || row.errors === null || row.unknown ? ` · ${failures(row.errors, row.unknown)}` : ''}`, shade)
-    const share = Math.round((row.calls / totalCalls) * 100)
-    const barRow = (out.width >= barWidth + 8 ? '  ' : '') + gaugeText(row.calls / maximum, barWidth, shade, out.theme) + (out.width >= barWidth + 8 ? color(out.theme, 'muted', ` ${share}%`) : '')
-    out.lines.push(barRow)
+  // The bar encodes volume. Only a measured failure gets the error color.
+  const tools = snap.tools.by_tool.map(row => ({
+    name: inlineText(row.tool), count: compact(row.calls), share: row.calls / totalCalls,
+    detail: row.errors || row.errors === null || row.unknown
+      ? uiText(out.language, failures(row.errors, row.unknown)) : '',
+    failed: !!row.errors,
+  }))
+  const nameWidth = Math.max(0, ...tools.map(tool => visibleWidth(tool.name)))
+  const countWidth = Math.max(0, ...tools.map(tool => tool.count.length))
+  const suffixWidth = Math.max(0, ...tools.map(tool => visibleWidth(tool.detail)))
+  const barWidth = Math.min(24, out.width - nameWidth - countWidth - (suffixWidth ? suffixWidth + 3 : 0) - 9)
+  for (const tool of tools) {
+    const mark = tool.failed ? process.env.TERM === 'dumb' ? 'x ' : '× ' : ''
+    const tone = tool.failed ? 'error' : 'muted'
+    const bar = gaugeText(tool.share, barWidth >= 6 ? barWidth : Math.max(1, Math.min(24, out.width - 8)), 'accent', out.theme)
+    const visual = bar + color(out.theme, 'muted', ' ' + pct(tool.share * 100).padEnd(6))
+    const name = boldColor(out.theme, 'text', tool.name)
+    const detail = tool.detail ? color(out.theme, tone, ' ' + mark + tool.detail) : ''
+    if (barWidth >= 6) {
+      out.lines.push(name + ' '.repeat(1 + nameWidth - visibleWidth(name)) + visual + ' ' + tool.count.padStart(countWidth) + detail)
+    } else {
+      out.add(tool.name + ' · ' + tool.count)
+      out.lines.push(visual)
+      if (tool.detail) out.add(mark + tool.detail, tone)
+    }
   }
-  if (!snap.tools.by_tool.length) out.add('No tool calls recorded.', 'muted')
-  out.heading('Files', !unavailable(snap, 'file_interactions') ? quantity(snap.files.unique, 'file') : '')
+  if (!tools.length) out.add(out.t('No tool calls recorded.'), 'muted')
+  if (canView) out.add('v ' + out.t('Full tool ranking'), 'accent')
+  out.heading('Files')
   if (unavailable(snap, 'file_interactions')) out.add('Unavailable: tool inputs were not recorded.', 'muted')
   else {
     if (snap.availability?.file_interactions?.status === 'partial') out.add('Partial evidence: counts reflect recorded activity.', 'warning')
-    out.add(`${quantity(snap.files.unique, 'file')} · ${quantity(snap.files.reads, 'read')} · ${quantity(snap.files.writes, 'write')} · ${quantity(snap.files.searches, 'search', 'searches')}`)
+    out.add(uiText(out.language, `${quantity(snap.files.unique, 'file')} · ${quantity(snap.files.reads, 'read')} · ${quantity(snap.files.writes, 'write')} · ${quantity(snap.files.searches, 'search', 'searches')}`))
     const ell = process.env.TERM === 'dumb' ? '~' : '…'
     for (const file of snap.files.top) {
-      const counts = ` ${quantity(file.reads, 'read')} · ${quantity(file.writes, 'write')}`
+      const counts = uiText(out.language, ` ${quantity(file.reads, 'read')} · ${quantity(file.writes, 'write')}`)
       const nameW = Math.max(8, out.width - visibleWidth(counts) - 1)
       out.lines.push(color(out.theme, 'text', truncateToWidth(inlineText(file.file), nameW, ell)) + color(out.theme, 'muted', ':' + counts))
     }
   }
   out.heading('Skills', snap.skills.length ? quantity(snap.skills.length, 'skill') : '')
-  for (const skill of snap.skills) out.add(`${skill.skill} · ${quantity(skill.calls, 'call')}`)
-  if (!snap.skills.length) out.add(unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.', 'muted')
+  for (const skill of snap.skills) out.add(`${skill.skill} · ${uiText(out.language, quantity(skill.calls, 'call'))}`)
+  if (!snap.skills.length) out.add(unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : out.t('No skill calls recorded.'), 'muted')
 }
 
 function issues(snap: Snapshot, out: Lines, selected: number, citation: number, live: boolean, canStep = false): void {
-  const totalCount = snap.counts.issues ?? snap.issues.length
-  out.heading('Issues', totalCount ? `${selected + 1}/${snap.issues.length}` : '', totalCount ? 'warning' : 'muted')
-  if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? 'Unavailable: required evidence was not recorded.' : '✓ No observed issues.', unavailable(snap, 'issues') ? 'muted' : 'success')
+  const browse = snap.issues.length > 1 ? `j/k ${out.t('Browse')} · ${selected + 1}/${snap.issues.length}` : ''
+  const badge = out.width >= visibleWidth(browse) + 15
+  out.heading('Issues', badge ? browse : '', 'accent')
+  if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? out.t('— Issues unavailable: required evidence was not recorded.') : '✓ ' + out.t('No observed issues.'), unavailable(snap, 'issues') ? 'muted' : 'success')
   const issue = snap.issues[selected]
   if (issue) {
     const step = issue.steps[citation]
-    const fix = live && autoFixId(issue) ? 'a Preview fix' : ''
-    const parts = [
-      snap.issues.length > 1 ? `j/k Browse ${selected + 1}/${snap.issues.length}` : '',
-      fix,
-      step === undefined ? '' : (issue.steps.length > 1 ? `[/] Step ${step} · e Inspect` : `Step ${step} · e Inspect`),
-      'i Ask AI',
-    ].filter(Boolean)
-    const navBar = parts.join(' · ')
-    const isErr = issue.kind === 'error'
-    const stepsLine = (() => {
-      if (!issue.steps.length) return color(out.theme, 'muted', 'Steps: —')
-      const ascii = process.env.TERM === 'dumb'
-      const maxVisible = 8
+    issueTitle(out, issue, selected, live)
+    if (!badge && browse) out.clip(browse, 'muted')
+    let controls = step === undefined ? '' :
+      highlighted(out.theme, `e ${out.t('Step')} ${step}`)
+    for (const action of ['i ' + out.t('Ask AI'), live && autoFixId(issue) && 'a ' + out.t('Preview fix')]) {
+      if (!action) continue
+      const button = keycap(out.theme, action)
+      if (controls && visibleWidth(controls + button) + 2 > out.width) {
+        out.lines.push(controls)
+        controls = ''
+      }
+      controls += (controls ? '  ' : '') + button
+    }
+    out.lines.push(controls)
+    if (!issue.steps.length) out.clip(out.t('Steps') + ': —', 'muted')
+    if (issue.steps.length > 1) {
+      // Shrink the visible range around the selected citation before clipping any step number.
+      const more = process.env.TERM === 'dumb' ? '...' : '…'
       const total = issue.steps.length
-      const start = total <= maxVisible ? 0 : Math.min(Math.max(0, citation - Math.floor(maxVisible / 2)), total - maxVisible)
-      const end = Math.min(total, start + maxVisible)
-      const items = issue.steps.slice(start, end).map((s, offset) => {
-        const idx = start + offset
-        return idx === citation && total > 1 ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s))
-      })
-      const lead = start > 0 ? color(out.theme, 'muted', (ascii ? '... ' : '… ')) : ''
-      const tail = end < total ? color(out.theme, 'muted', (ascii ? ' ...' : ' …')) : ''
-      return color(out.theme, 'muted', 'Steps: ') + lead + items.join(color(out.theme, 'muted', ', ')) + tail
-    })()
-    const bodyRows: { text: string; tone?: ThemeColor; raw?: string }[] = [
-      { text: navBar, tone: 'accent' },
-      { text: `Steps: ${issue.steps.join(', ') || '—'}`, raw: stepsLine },
-    ]
-    if (issue.evidence) bodyRows.push({ text: issue.evidence, tone: 'muted' })
-    if (issue.detail) bodyRows.push({ text: issue.detail })
-    if (issue.suggestion) bodyRows.push({ text: 'Suggestion: ' + issue.suggestion, tone: 'success' })
-    else if (issue.why) bodyRows.push({ text: `Suggestion: ${issue.why}`, tone: 'success' })
-    issueCallout(out, isErr ? 'error' : 'warning', (isErr ? '× ' : '! ') + issueLabel(issue, selected, live), bodyRows, '')
+      for (let count = Math.min(8, total); count > 0; count--) {
+        const start = Math.min(Math.max(0, citation - Math.floor(count / 2)), total - count)
+        const visible = issue.steps.slice(start, start + count).map((s, i) =>
+          start + i === citation ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s)))
+        const prefix = boldColor(out.theme, 'accent', '[/] ') + color(out.theme, 'muted', out.t('Steps') + ': ' + (start ? more + ' ' : ''))
+        const suffix = start + count < total ? color(out.theme, 'muted', ' ' + more) : ''
+        const line = prefix + visible.join(color(out.theme, 'muted', ', ')) + suffix
+        if (visibleWidth(line) <= out.width) { out.lines.push(line); break }
+        if (count === 1) out.clip(`[${step}]`, 'accent')
+      }
+    }
+    if (issue.evidence) out.add(issue.evidence)
+    if (issue.detail && !issue.title.includes(issue.detail) && issue.detail !== issue.evidence) out.add(issue.detail)
+    const suggestion = issue.suggestion || issue.why
+    if (suggestion) {
+      const label = out.t('Suggestion') + ': '
+      for (const line of wrapTextWithAnsi(label + safeText(suggestion), out.width)) {
+        out.lines.push(line.startsWith(label)
+          ? boldColor(out.theme, 'text', label) + color(out.theme, 'text', line.slice(label.length))
+          : color(out.theme, 'text', line))
+      }
+    }
   }
   if (snap.issues.length > 1) {
     out.heading('Other issues')
     for (let i = 0; i < snap.issues.length; i++) {
       if (i === selected) continue
       const row = snap.issues[i]!
-      out.clip(`· ${row.kind === 'error' ? '×' : '!'} ${issueLabel(row, i, live)}`, row.kind === 'error' ? 'error' : 'muted')
+      const { mark, tone } = findingSignal(row, process.env.TERM === 'dumb', out.language)
+      out.lines.push(truncateToWidth(color(out.theme, tone, mark) + color(out.theme, 'muted', ' ' + inlineText(issueLabel(row, i, live))),
+        out.width, process.env.TERM === 'dumb' ? '~' : '…'))
     }
   }
   const omitted = (snap.counts.issues ?? snap.issues.length) - snap.issues.length
   if (omitted > 0) out.add(`${quantity(omitted, 'more issue')} · open Dashboard for the complete list.`, 'muted')
-  out.heading('Bottlenecks', canStep && snap.bottlenecks.length ? 'g Go to step' : '', 'accent')
-  if (!snap.bottlenecks.length) out.add(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.', 'muted')
+  out.heading('Bottlenecks', canStep && snap.bottlenecks.length ? 'g ' + out.t('Go to step') : '', 'accent')
+  if (!snap.bottlenecks.length) out.add(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : out.t('No bottlenecks detected.'), 'muted')
   const maxDur = Math.max(1, ...snap.bottlenecks.map(r => r.duration_s))
   for (const row of snap.bottlenecks) {
     const head = `#${row.step} · ${duration(row.duration_s)} · ${row.title}`
@@ -561,20 +755,31 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
   }
 }
 
-function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView = false): void {
-  for (const section of patternSections(snap)) {
+function patternSteps(sections: ReturnType<typeof patternSections>): number[] {
+  return [...new Set(sections.flatMap(section => section.citations ?? []))]
+}
+
+function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView: boolean, selected?: number): void {
+  const sections = patternSections(snap, out.language)
+  const refs = canInspect ? patternSteps(sections) : []
+  if (refs.length) {
+    const step = selected !== undefined && refs.includes(selected) ? selected : refs[0]!
+    const browse = refs.length > 1 ? '  [/] ' + out.t('Browse') : ''
+    out.add(`e ${out.t('Step')} ${step}${browse}  g ${out.t('Go to step')}`, 'accent')
+  }
+  for (const section of sections) {
     out.heading(section.title)
     for (const line of section.lines) {
+      if (canView && section.actions?.length && line === out.t('Step rankings · /obs view hotspots')) continue
       const shade: ThemeColor = line.startsWith('→ ') ? 'success' : (canView && section.actions?.length && line.includes('/obs view ')) ? 'muted' : 'text'
       out.add(line, shade)
     }
     if (section.citations?.length) {
       const steps = section.citations
-      out.add(`${steps.length === 1 ? 'Step' : 'Steps'} ${steps.join(', ')}${canInspect ? ' · g Go to step' : ''}`, 'accent')
-      canInspect = false
+      out.add(`${out.t(steps.length === 1 ? 'Step' : 'Steps')} ${steps.join(', ')}`, 'accent')
     }
     if (canView && section.actions?.length) {
-      const cues = section.actions.map(a => a.command === 'view hotspots' ? 'h Hotspots' : a.command === 'view data_quality' ? 'v Data quality' : a.label)
+      const cues = section.actions.map(a => a.command === 'view hotspots' ? 'h ' + out.t('Hotspots') : a.command === 'view data_quality' ? 'q ' + out.t('Data quality') : a.label)
       out.add(cues.join(' · '), 'accent')
     }
   }
@@ -582,27 +787,30 @@ function patterns(snap: Snapshot, out: Lines, canInspect: boolean, canView = fal
 
 function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false): void {
   out.heading('Agents', snap.agents.length ? quantity(snap.agents.length, 'agent') : '')
-  if (!snap.agents.length) out.add('No agent activity recorded.', 'muted')
+  if (!snap.agents.length) out.add(out.t('No agent activity recorded.'), 'muted')
   const ascii = process.env.TERM === 'dumb'
   const bullet = ascii ? '* ' : '● '
   for (const [idx, agent] of snap.agents.entries()) {
     if (idx > 0) out.lines.push('')
     out.lines.push(boldColor(out.theme, 'accent', truncateToWidth(bullet + inlineText(`${agent.label}${agent.type ? ` (${agent.type})` : ''}`), out.width, ascii ? '~' : '…')))
     const extra = [
-      number(agent.cache_pct) ? `cache ${pct(agent.cache_pct)}` : '',
+      number(agent.cache_pct) ? out.t('Cache') + ' ' + pct(agent.cache_pct) : '',
       number(agent.gen_tps) ? `${agent.gen_tps.toFixed(1)} tok/s` : '',
     ].filter(Boolean).join(' · ')
-    out.add(`  ${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}${extra ? ' · ' + extra : ''}`)
+    out.add(uiText(out.language, `  ${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}${extra ? ' · ' + extra : ''}`))
     const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     if (failed !== 0 || agent.unknown_outcomes) {
       const shade = failed ? 'error' : 'muted'
-      out.add('  ' + statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
+      out.add('  ' + statusIcon(shade) + ' ' + uiText(out.language, failures(failed, agent.unknown_outcomes)), shade)
     }
-    if (number(agent.spawned_by_step)) out.add(`  Spawned at step #${agent.spawned_by_step}${canInspect ? ' · g Go to step' : ''}`, 'accent')
+    if (number(agent.spawned_by_step)) {
+      const spawned = out.language === 'zh-CN' ? `在第 ${agent.spawned_by_step} 步启动` : `Spawned at step #${agent.spawned_by_step}`
+      out.add('  ' + spawned + (canInspect ? ' · g ' + out.t('Go to step') : ''), 'accent')
+    }
     if (agent.description) out.add('  ' + agent.description, 'muted')
   }
   if (snap.swimlane.lanes.length) {
-    out.heading('Activity by step', snap.swimlane.total_steps ? `${snap.swimlane.total_steps} steps` : '')
+    out.heading('Activity by step', snap.swimlane.total_steps ? quantity(snap.swimlane.total_steps, 'step') : '')
     const inlineLabel = out.width >= 56
     const labelW = inlineLabel ? Math.min(14, Math.max(6, ...snap.swimlane.lanes.map(l => visibleWidth(inlineText(l.label))))) : 0
     const plotW = Math.max(1, Math.min(inlineLabel ? out.width - labelW - 2 : out.width, 70))
@@ -613,7 +821,9 @@ function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false)
     for (const lane of snap.swimlane.lanes) {
       let bar = ''
       for (let i = 0; i < plotW; i++) {
-        const hit = lane.segments.some(segment => segment.start < (i + 1) / plotW * count && segment.end >= i / plotW * count)
+        // Steps are zero-based and both segment endpoints are inclusive. Compare
+        // whole products so an exact cell boundary never spills into a neighbor.
+        const hit = lane.segments.some(segment => segment.start * plotW < (i + 1) * count && (segment.end + 1) * plotW > i * count)
         bar += color(out.theme, hit ? 'accent' : 'borderMuted', hit ? activeChar : idleChar)
       }
       if (inlineLabel) {
@@ -626,41 +836,47 @@ function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false)
       }
     }
     if (plotW >= 18) {
-      const startLbl = 'Step 1', endLbl = `Step ${count}`
-      const scalePad = ' '.repeat(Math.max(1, plotW - startLbl.length - endLbl.length))
+      const startLbl = out.t('Step 0'), endLbl = count > 1 ? out.t(`Step ${count - 1}`) : ''
+      const scalePad = ' '.repeat(Math.max(1, plotW - visibleWidth(startLbl + endLbl)))
       out.lines.push((inlineLabel ? ' '.repeat(labelW + 2) : '') + color(out.theme, 'muted', startLbl + scalePad + endLbl))
     }
-    out.add(canView ? 's Agent swimlane · open Dashboard for the full workflow.' : 'Recorded step activity; open Dashboard for the full workflow.', canView ? 'accent' : 'muted')
+    out.add((canView ? 'v ' + out.t('Agent swimlane') + ' · ' : '') + 'd ' + out.t('Full workflow'), 'accent')
   }
 }
 
 function context(snap: Snapshot, out: Lines): void {
   out.heading('Context window')
   const ctxPct = number(snap.context.current_pct) ? snap.context.current_pct : number(snap.context.peak_pct) ? snap.context.peak_pct : null
-  const ctxShade: ThemeColor = ctxPct !== null && ctxPct > 85 ? 'error' : ctxPct !== null && ctxPct > 70 ? 'warning' : 'accent'
-  out.add(`Current ${pct(snap.context.current_pct)} · peak ${pct(snap.context.peak_pct)}`)
+  const ctxShade: ThemeColor = contextTone(snap, ctxPct) ?? 'accent'
+  out.add(`${out.t('Current')} ${pct(snap.context.current_pct)} · ${out.t('peak')} ${pct(snap.context.peak_pct)}`)
   if (ctxPct !== null && out.width >= 24) {
     const barW = Math.min(36, out.width - 8)
     out.lines.push(gaugeText(ctxPct / 100, barW, ctxShade, out.theme) + ' ' + boldColor(out.theme, ctxShade, pct(ctxPct)))
   }
   const { current_occupancy, peak_occupancy, window } = snap.context
   const showPeak = !number(current_occupancy) && number(peak_occupancy) && number(window)
-  out.add(`${showPeak ? 'Peak ' + measured(peak_occupancy) : measured(current_occupancy)} of ${measured(window)} tokens`)
-  out.add(`Window source: ${snap.context.window_source}`, 'muted')
+  const zh = out.language === 'zh-CN'
+  const count = showPeak ? out.t('Peak') + ' ' + measured(peak_occupancy) : measured(current_occupancy)
+  out.add(zh ? `${count} / ${measured(window)} 令牌` : `${count} of ${measured(window)} tokens`)
+  out.add(`${out.t('Window source')}: ${out.t(snap.context.window_source)}`, 'muted')
   if (snap.context.window_note) out.add(snap.context.window_note, 'muted')
-  out.add(`${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`)
-  out.clip('Occupancy (earlier → later)', 'muted')
-  out.clip(sparkline(snap.series.context.occupancy, out.width, snap.context.window), 'accent')
-  if (snap.series.context.compactions.length) out.add(`Compactions at turns: ${snap.series.context.compactions.join(', ')}`, 'warning')
+  out.add(zh ? `压缩 ${measured(snap.context.compaction_count)} 次 · 最大降幅 ${compact(snap.context.largest_drop)}`
+    : `${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`)
+  const samples = snap.series.context.occupancy
+  if (number(window) && window > 0 && samples.some(sample => number(sample) && sample >= window / 32)) {
+    out.clip(out.t('Occupancy (earlier → later)'), 'muted')
+    out.clip(sparkline(samples, out.width, window), 'accent')
+  }
+  if (snap.series.context.compactions.length) out.add(`${zh ? '压缩轮次' : 'Compactions at turns'}: ${snap.series.context.compactions.join(', ')}`, 'warning')
   out.heading('Token use')
   const totalTok = number(snap.tokens.total) && snap.tokens.total > 0 ? snap.tokens.total : 0
   const showMini = totalTok > 0 && out.width >= 44
   for (const [key, value] of Object.entries(snap.tokens)) {
-    const base = `${inlineText(key.replaceAll('_', ' '))}: ${measured(value)}`
+    const base = `${out.t(inlineText(key.replaceAll('_', ' ')))}: ${measured(value)}`
     if (showMini && key !== 'total' && number(value)) {
-      const share = Math.round((value / totalTok) * 100)
-      const right = `${gaugeText(value / totalTok, 10, 'accent', out.theme)} ${color(out.theme, 'muted', String(share).padStart(3) + '%')}`
-      const rightW = 15
+      const share = pct((value / totalTok) * 100)
+      const right = `${gaugeText(value / totalTok, 10, 'accent', out.theme)} ${color(out.theme, 'muted', share.padStart(5))}`
+      const rightW = visibleWidth(right)
       const left = color(out.theme, 'text', truncateToWidth(base, Math.max(10, out.width - rightW - 2), process.env.TERM === 'dumb' ? '~' : '…'))
       const pad = ' '.repeat(Math.max(2, out.width - visibleWidth(left) - rightW))
       out.lines.push(left + pad + right)
@@ -671,19 +887,20 @@ function context(snap: Snapshot, out: Lines): void {
   quality(snap, out)
 }
 
-function timeline(snap: Snapshot, out: Lines, errorsOnly: boolean): void {
-  const rows = timelineEntries(snap, errorsOnly, out.width)
+function timeline(snap: Snapshot, out: Lines, errorsOnly: boolean, canView: boolean): void {
+  const rows = timelineEntries(snap, errorsOnly, out.width, undefined, out.language)
   out.heading(errorsOnly ? 'Errors only' : 'Recent steps', rows.length ? quantity(rows.length, 'step') : '')
-  out.add((errorsOnly ? 'e Show all' : 'e Errors only') + ' · g Go to step · d Full workflow', 'accent')
-  if (!rows.length) out.add(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.', errorsOnly ? 'success' : 'muted')
-  const note = timelineNote(snap, errorsOnly)
+  out.add(uiText(out.language, (errorsOnly ? 'e Show all' : 'e Errors only') + ' · g Go to step · ') +
+    (canView ? 't ' + out.t('Full timeline') : 'd ' + out.t('Full workflow')), 'accent')
+  if (!rows.length) out.add(out.t(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.'), errorsOnly ? 'success' : 'muted')
+  const note = timelineNote(snap, errorsOnly, out.language)
   if (note) out.add(note, 'muted')
   const ascii = process.env.TERM === 'dumb'
   const ell = ascii ? '~' : '…'
   const pipe = ascii ? '  | ' : '  │ '
   let sawTurn = false
   for (const row of rows) {
-    if (row.earlier) out.lines.push(color(out.theme, 'muted', out.width >= 28 ? sectionRule('Earlier findings', out.width, '', ascii) : 'Earlier findings'))
+    if (row.earlier) out.lines.push(color(out.theme, 'muted', out.width >= 28 ? sectionRule(out.t('Earlier findings'), out.width, '', ascii) : out.t('Earlier findings')))
     if (row.divider) {
       if (sawTurn) out.lines.push('')
       sawTurn = true
@@ -691,12 +908,23 @@ function timeline(snap: Snapshot, out: Lines, errorsOnly: boolean): void {
       const rem = Math.max(0, out.width - visibleWidth(div))
       out.lines.push(color(out.theme, 'accent', div) + (rem >= 2 ? color(out.theme, 'borderMuted', horizontalRule(rem, ascii)) : ''))
     }
-    out.add(row.header, row.failed ? 'error' : row.unknown ? 'muted' : 'text')
+    const roleColor = row.failed ? 'error' : row.user ? 'accent' : undefined
+    out.add(row.header, roleColor ?? (row.unknown ? 'muted' : 'text'))
     if (row.preview) {
       const text = truncateToWidth(safeText(row.preview).replace(/\n/g, ' '), Math.max(1, out.width - 4), ell)
-      out.lines.push(color(out.theme, row.failed ? 'error' : 'borderMuted', pipe) + color(out.theme, 'muted', text))
+      out.lines.push(color(out.theme, roleColor ?? 'borderMuted', pipe) + color(out.theme, 'muted', text))
     }
   }
+}
+
+function scrollOffset(data: string, offset: number, page: number, max: number): number {
+  if (matchesKey(data, Key.down) || matchesKey(data, 'j')) offset++
+  else if (matchesKey(data, Key.up) || matchesKey(data, 'k')) offset--
+  else if (matchesKey(data, Key.pageDown)) offset += page
+  else if (matchesKey(data, Key.pageUp)) offset -= page
+  else if (matchesKey(data, Key.home)) offset = 0
+  else if (matchesKey(data, Key.end)) offset = max
+  return Math.max(0, Math.min(max, offset))
 }
 
 /** A Pi-owned custom screen/overlay; never replaces Pi's terminal renderer. */
@@ -706,11 +934,14 @@ export class ObsPane implements Component {
   private maxOffset = 0
   private localTab: number | undefined
   private lastTab = -1
-  private issueIndex = 0
-  private citation = 0
+  private issueKey?: string
+  private issueStep?: number
+  private patternStep?: number
+  private selection?: string
   private jump?: string
   private errorsOnly = false
   private controlsHidden = false
+  private guide?: { offset: number; page: number; max: number }
   expanded = false
 
   constructor(
@@ -722,6 +953,103 @@ export class ObsPane implements Component {
 
   invalidate(): void { /* Render from current state; no mutable frame cache. */ }
 
+  get footer(): string {
+    if (this.guide) return '? / Esc ' + tr(this.state().language, 'Back')
+    if (this.jump !== undefined) return tr(this.state().language, 'Enter inspect · Esc cancel')
+    return uiText(this.state().language, 'Esc prompt · x Close')
+  }
+
+  private canReopen(state: PaneState): boolean {
+    return !state.busy && !!this.actions.last && (this.actions.hasLast?.() ?? true)
+  }
+
+  /** Returning from a saved session reuses the mounted overlay. Never carry
+   * its selected detector, citations or error filter into another run. */
+  private syncSelection(state: PaneState): void {
+    const snap = state.snapshot
+    const key = (state.watchPaused ? 'saved:' : 'live:') + (snap && !snap.empty ? snap.transcript.session_id : '')
+    if (this.selection === key) return
+    this.selection = key
+    this.issueKey = this.issueStep = this.patternStep = this.jump = undefined
+    this.errorsOnly = false
+    this.offset = 0
+  }
+
+  private selectedIssue(items: Snapshot['issues']): number {
+    if (this.tab() === 2 && this.issueKey !== undefined) {
+      const match = issueCursorKeys(items).indexOf(this.issueKey)
+      if (match >= 0) return match
+      this.issueKey = undefined
+      this.issueStep = undefined
+    }
+    return priorityIndex(items)
+  }
+
+  private citation(steps: number[]): number {
+    return this.tab() === 2 && this.issueStep !== undefined ? Math.max(0, steps.indexOf(this.issueStep)) : 0
+  }
+
+  /** A read-only layer over the current tab. Its scrolling never moves the selected issue or step. */
+  private renderGuide(width: number, rows: number, state: PaneState): string[] {
+    const guide = this.guide!
+    const tab = this.tab()
+    const ascii = process.env.TERM === 'dumb'
+    const snap = !state.snapshot?.empty ? state.snapshot : undefined
+    const issue = snap && (tab === 0 || tab === 2) ? snap.issues[this.selectedIssue(snap.issues)] : undefined
+    const inspect = !state.busy && this.actions.inspect ? issue : undefined
+    const browse = tab === 2 && (snap?.issues.length ?? 0) > 1
+    const refs = tab === 3 && snap && this.actions.step && !state.busy ? patternSteps(patternSections(snap, state.language)) : []
+    const step = issue ? issue.steps[this.citation(issue.steps)] : refs.find(n => n === this.patternStep) ?? refs[0]
+    const view = !state.busy && this.actions.view ? snap : undefined
+    const pending = canCancel(state, this.actions)
+    const peaks = !state.busy && this.actions.step && tab === 0 && snap ? activityRows(snap, 80, ascii, state.language) : []
+    const arrows = ascii ? 'Up / Down' : '↑ / ↓'
+    const entries = shortcutRows([
+      browse && ['j / k', 'Next / previous issue'],
+      (tab === 2 && (issue?.steps.length ?? 0) > 1 || refs.length > 1) && ['[ / ]', 'Previous / next cited step'],
+      (inspect || refs.length > 0) && step !== undefined && ['e', 'Inspect step ' + step],
+      inspect && ['i', 'Ask AI about this issue'],
+      inspect && !state.watchPaused && !!autoFixId(inspect) && ['a', 'Preview fix'],
+      ...peaks.map(row => [peakKey[row.kind], state.language === 'zh-CN'
+        ? `查看${row.label.trim()}峰值 · 第${row.step}步`
+        : `Inspect peak ${row.label.trim().toLowerCase()} · step ${row.step}`] as const),
+      snap && tab === 6 && ['e', this.errorsOnly ? 'Show all steps' : 'Show errors only'],
+      snap && this.actions.step && !state.busy && [2, 3, 4, 6].includes(tab) && ['g', 'Go to step'],
+      view && (tab === 3 || (tab === 0 && !!qualitySummary(view))) && ['q', 'Inspect data quality'],
+      view && tab === 1 && ['v', 'Full tool ranking'],
+      view && tab === 3 && view.availability?.hotspots?.status !== 'unavailable' && ['h', 'Inspect hotspots'],
+      view && tab === 4 && ['v', 'Inspect agent activity'],
+      view && tab === 6 && ['t', 'Full timeline'],
+      [ascii ? '1-7' : '1–7', 'Select a tab'],
+      ['Tab / Shift+Tab', 'Next / previous tab'],
+      this.maxOffset > 0 && [browse ? arrows : arrows + (ascii ? ' or j/k' : ' · j / k'), 'Scroll'],
+      this.maxOffset > 0 && ['PgUp / PgDn', 'Scroll one page'],
+      this.maxOffset > 0 && ['Home / End', 'First / last row'],
+      !state.busy && !state.refreshing && ['r', 'Refresh session'],
+      !state.watchPaused && ['w', state.watch ? 'Turn off live watch' : 'Turn on live watch'],
+      !state.busy && ['d', 'Open dashboard'],
+      pending ? ['c', 'Cancel loading'] : !!state.dashboardUrl && this.actions.copyUrl && ['c', 'Copy dashboard URL'],
+      this.canReopen(state) && ['l', 'Reopen last result'],
+      state.watchPaused && this.actions.live && !state.busy && ['0', 'Return to live session'],
+      ['f', this.expanded ? 'Restore pane' : 'Expand pane'],
+      ['z', this.controlsHidden ? 'Show controls' : 'Hide controls'],
+      this.actions.blur && ['Esc', 'Return to prompt'],
+      [this.actions.blur ? 'x' : 'Esc / x', 'Close pane'],
+    ], width, ascii, state.language)
+    const out = new Lines(width, this.theme, false, state.language)
+    if (rows >= 3 && width >= 20) out.heading('Pane shortcuts')
+    const available = rows - out.lines.length
+    const overflow = entries.length > available && available > 1
+    guide.page = available - (overflow ? 1 : 0)
+    guide.max = Math.max(0, entries.length - guide.page)
+    guide.offset = Math.min(guide.offset, guide.max)
+    for (const { key, label } of entries.slice(guide.offset, guide.offset + guide.page)) {
+      out.lines.push(color(this.theme, 'accent', key) + color(this.theme, 'text', label))
+    }
+    if (overflow) out.clip(`${ascii ? 'Up/Down' : '↑/↓'} ${guide.offset + 1}-${guide.offset + guide.page}/${entries.length}`, 'muted')
+    return out.lines
+  }
+
   private tab(): number {
     const value = this.localTab ?? this.state().tab
     return Number.isInteger(value) ? Math.max(0, Math.min(TABS.length - 1, value)) : 0
@@ -731,13 +1059,12 @@ export class ObsPane implements Component {
     if (this.actions.selectTab) this.actions.selectTab(tab)
     else this.localTab = tab
     this.offset = 0
-    this.issueIndex = 0
-    this.citation = 0
     this.actions.changed()
   }
 
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
+    this.syncSelection(this.state())
     if (this.jump !== undefined) {
       if (matchesKey(data, Key.escape)) this.jump = undefined
       else if (matchesKey(data, Key.backspace)) this.jump = this.jump.slice(0, -1)
@@ -749,23 +1076,42 @@ export class ObsPane implements Component {
       this.actions.changed()
       return
     }
+    if (matchesKey(data, Key.question) || (this.guide && matchesKey(data, Key.escape))) {
+      if (!isKeyRepeat(data)) {
+        this.guide = this.guide ? undefined : { offset: 0, page: 1, max: 0 }
+        this.actions.changed()
+      }
+      return
+    }
+    if (this.guide) {
+      const { offset, page, max } = this.guide
+      this.guide.offset = scrollOffset(data, offset, page, max)
+      if (offset !== this.guide.offset) this.actions.changed()
+      return
+    }
+    const stateNow = this.state()
     if (this.tab() === 6 && matchesKey(data, 'e')) {
       this.errorsOnly = !this.errorsOnly
       this.offset = 0
       this.actions.changed()
       return
     }
-    if ((this.tab() === 2 || this.tab() === 3 || this.tab() === 4 || this.tab() === 6) && matchesKey(data, 'g') && this.actions.step) {
+    if (!stateNow.busy && [2, 3, 4, 6].includes(this.tab()) && matchesKey(data, 'g') && this.actions.step) {
       const currentSnap = this.state().snapshot
       if (!currentSnap || currentSnap.empty) return
       this.jump = ''
       this.actions.changed()
       return
     }
-    const stateNow = this.state()
+    if (this.tab() === 0 && this.actions.step && !stateNow.busy && stateNow.snapshot && !stateNow.snapshot.empty
+        && !isKeyRepeat(data) && (matchesKey(data, peakKey.time) || matchesKey(data, peakKey.tokens))) {
+      const target = activityRows(stateNow.snapshot, 80).find(row => matchesKey(data, peakKey[row.kind]))
+      if (target) this.actions.step(target.step)
+      return
+    }
     if (!stateNow.busy && this.actions.view && stateNow.snapshot && !stateNow.snapshot.empty) {
       const currentTab = this.tab()
-      if (matchesKey(data, 'v') && (currentTab === 0 && Boolean(qualitySummary(stateNow.snapshot)) || currentTab === 3)) {
+      if ((matchesKey(data, 'q') || matchesKey(data, 'v')) && (currentTab === 0 && Boolean(qualitySummary(stateNow.snapshot)) || currentTab === 3)) {
         this.actions.view('data_quality')
         return
       }
@@ -773,55 +1119,79 @@ export class ObsPane implements Component {
         this.actions.view('hotspots')
         return
       }
-      if (matchesKey(data, 's') && currentTab === 4) {
+      if (matchesKey(data, 'v') && currentTab === 1) return this.actions.view('tool_usage')
+      if (matchesKey(data, 't') && currentTab === 6) return this.actions.view('workflow')
+      if ((matchesKey(data, 'v') || matchesKey(data, 's')) && currentTab === 4) {
         this.actions.view('agent_swimlane')
         return
       }
     }
     for (const [i, key] of TAB_KEYS.entries()) if (matchesKey(data, key)) { this.select(i); return }
     if (matchesKey(data, Key.escape) && this.actions.blur) return this.actions.blur()
-    if (matchesKey(data, Key.escape) || matchesKey(data, 'x') || matchesKey(data, 'q')) { this.actions.close(); return }
-    if (matchesKey(data, 'f')) { this.expanded = !this.expanded; this.actions.expand?.(); this.actions.changed(); return }
+    if (matchesKey(data, Key.escape) || matchesKey(data, 'x')) { this.actions.close(); return }
+    if (matchesKey(data, 'f')) {
+      this.expanded = !this.expanded
+      if (this.tab() === 0) this.offset = 0
+      this.actions.expand?.()
+      this.actions.changed()
+      return
+    }
     if (matchesKey(data, 'z')) { this.controlsHidden = !this.controlsHidden; this.actions.changed(); return }
     if (matchesKey(data, '0') && this.state().watchPaused && !this.state().busy) return this.actions.live?.()
-    if (matchesKey(data, 'c') && this.state().dashboardUrl && !isKeyRepeat(data)) return this.actions.copyUrl?.()
+    if (matchesKey(data, 'c') && !isKeyRepeat(data)) {
+      if (canCancel(stateNow, this.actions)) return this.actions.cancel?.()
+      if (stateNow.dashboardUrl) return this.actions.copyUrl?.()
+    }
+    const change = data === '[' || matchesKey(data, Key.left) ? -1 : data === ']' || matchesKey(data, Key.right) ? 1 : 0
+    const snap = stateNow.snapshot
+    if (snap && !snap.empty && this.tab() === 3 && this.actions.step && (change || matchesKey(data, 'e'))) {
+      const refs = patternSteps(patternSections(snap, stateNow.language))
+      const index = this.patternStep === undefined ? 0 : Math.max(0, refs.indexOf(this.patternStep))
+      if (change && refs.length > 1) {
+        this.patternStep = refs[(index + change + refs.length) % refs.length]
+        this.offset = 0
+        return this.actions.changed()
+      }
+      if (!change && refs.length && !stateNow.busy) return this.actions.step(refs[index]!)
+    }
+    if (change && snap && !snap.empty && this.tab() === 2) {
+      const index = this.selectedIssue(snap.issues)
+      const steps = snap.issues[index]?.steps
+      if (steps && steps.length > 1) {
+        this.issueKey = issueCursorKeys(snap.issues)[index]
+        this.issueStep = steps[(this.citation(steps) + change + steps.length) % steps.length]
+        this.offset = 0
+        return this.actions.changed()
+      }
+    }
     if (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab'))) { this.select((this.tab() + TABS.length - 1) % TABS.length); return }
     if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) { this.select((this.tab() + 1) % TABS.length); return }
     if (matchesKey(data, 'r')) { if (!this.state().busy && !this.state().refreshing) this.actions.refresh(); return }
     if (matchesKey(data, 'l')) { if (!this.state().busy && !isKeyRepeat(data)) this.actions.last?.(); return }
-    if (matchesKey(data, 'd')) { this.actions.dashboard(); return }
-    if (matchesKey(data, 'w')) { this.actions.toggleWatch(); return }
+    if (matchesKey(data, 'd') && !stateNow.busy && !isKeyRepeat(data)) return this.actions.dashboard()
+    if (matchesKey(data, 'w') && !stateNow.watchPaused && !isKeyRepeat(data)) return this.actions.toggleWatch()
     const state = this.state()
     const items = state.snapshot && !state.snapshot.empty ? state.snapshot.issues : []
-    const active = items[this.tab() === 0 ? 0 : this.issueIndex]
-    if (active && (this.tab() === 0 || this.tab() === 2)) {
+    const selected = this.tab() === 0 || this.tab() === 2 ? this.selectedIssue(items) : -1
+    const active = items[selected]
+    if (active) {
       if (this.tab() === 2 && items.length > 1 && (matchesKey(data, 'j') || matchesKey(data, 'k'))) {
-        this.issueIndex = (this.issueIndex + (matchesKey(data, 'j') ? 1 : -1) + items.length) % items.length
-        this.citation = this.offset = 0
-        this.actions.changed()
-        return
-      }
-      if (this.tab() === 2 && active.steps.length && (data === '[' || data === ']')) {
-        this.citation = (this.citation + (data === ']' ? 1 : -1) + active.steps.length) % active.steps.length
+        const index = (selected + (matchesKey(data, 'j') ? 1 : -1) + items.length) % items.length
+        this.issueKey = issueCursorKeys(items)[index]
+        this.issueStep = undefined
         this.offset = 0
         this.actions.changed()
         return
       }
       if (!state.busy) {
-        const step = this.tab() === 0 ? active.steps[0] : active.steps[this.citation]
+        const step = active.steps[this.citation(active.steps)]
         if (matchesKey(data, 'e') && step !== undefined) return this.actions.inspect?.('evidence', active, step)
         if (matchesKey(data, 'i')) return this.actions.inspect?.('ask', active, step)
         if (matchesKey(data, 'a') && !state.watchPaused && autoFixId(active)) return this.actions.inspect?.('fix', active)
       }
     }
     const previous = this.offset
-    if (matchesKey(data, Key.down) || matchesKey(data, 'j')) this.offset++
-    else if (matchesKey(data, Key.up) || matchesKey(data, 'k')) this.offset--
-    else if (matchesKey(data, Key.pageDown)) this.offset += this.bodyRows
-    else if (matchesKey(data, Key.pageUp)) this.offset -= this.bodyRows
-    else if (matchesKey(data, Key.home)) this.offset = 0
-    else if (matchesKey(data, Key.end)) this.offset = this.maxOffset
-    this.offset = Math.max(0, Math.min(this.maxOffset, this.offset))
+    this.offset = scrollOffset(data, previous, this.bodyRows, this.maxOffset)
     if (previous !== this.offset) this.actions.changed()
   }
 
@@ -829,46 +1199,33 @@ export class ObsPane implements Component {
     if (columns < 1) return []
     const width = Math.floor(columns)
     const state = this.state()
+    this.syncSelection(state)
+    const requested = this.options.rows?.() ?? Math.max(12, (process.stdout.rows || 28) - 4)
+    const rows = Math.max(1, Number.isFinite(requested) ? Math.floor(requested) : 24)
+    if (this.guide) return this.renderGuide(width, rows, state)
     const tab = this.tab()
     if (tab !== this.lastTab) { this.offset = 0; this.lastTab = tab }
     const ascii = process.env.TERM === 'dumb'
     const ell = ascii ? '~' : '…'
-    const header = new Lines(width, this.theme)
-    const watch = state.watch && state.watchPaused ? 'Watch: Paused' : watchLabel(state.watch)
-    const caret = '▸ '
-    const title = caret + (tab + 1) + ' ' + TABS[tab]
-    const full = this.expanded ? 'f Restore' : 'f Expand'
-    const snap = state.snapshot
-    const issueCount = snap && !snap.empty ? (snap.counts.issues ?? snap.issues.length) : 0
-    let controlsLine: string | undefined
+    const header = new Lines(width, this.theme, false, state.language)
+    const t = (text: string) => tr(state.language, text)
+    const watch = t(state.watch && state.watchPaused ? 'Watch: Paused' : watchLabel(state.watch))
+    const brief = tab === 0 && !this.expanded
+    const caret = ascii ? '> ' : '▸ '
+    const title = caret + (tab + 1) + ' ' + t(TABS[tab]!)
+    const snap = displaySnapshot(state.snapshot, state.language)
     if (this.controlsHidden) {
-      header.clip(title + ' · z Show controls · ' + full + ' · x Close', 'accent')
+      header.clip(title + ' · z ' + t('Show controls') + (brief ? '' : ' · ' + watch), 'muted')
     } else {
-      const renderTabs = (withBadge: boolean, gap: string) => TABS.map((name, i) => {
-        const badge = withBadge && i === 2 && issueCount > 0 ? ` (${issueCount})` : ''
-        const label = i === tab ? `${title}${badge}` : `${i + 1} ${name}${badge}`
-        const shade: ThemeColor = i === tab ? 'accent' : (i === 2 && issueCount > 0 ? 'warning' : 'muted')
-        return i === tab ? boldColor(this.theme, shade, label) : color(this.theme, shade, label)
-      }).join(gap)
-      const candidates = [
-        renderTabs(true, '  '),
-        renderTabs(true, ' '),
-        renderTabs(false, '  '),
-        renderTabs(false, ' '),
-      ]
-      const tabs = candidates.find(line => visibleWidth(line) <= width)
-      if (tabs) header.lines.push(tabs)
-      else if (width < 48) header.clip(title + ' · 1–7 Tabs · ' + (this.expanded ? 'f Less' : 'f Full') + ' · z Hide', 'accent')
-      else header.clip(title + ' · 1–7 Tabs · ' + full + ' · z Focus', 'accent')
-      const controls = tabs ? ' · ' + full + ' · z Focus' : ''
-      const ctrlText = width < 48
-        ? 'r Sync · w ' + (state.watch ? (state.watchPaused ? 'Paused' : 'On') : 'Off') + ' · d Web · x Close'
-        : 'r Refresh · w ' + watch + ' · d Dashboard' + controls + ' · x Close'
-      controlsLine = color(this.theme, 'muted', truncateToWidth(ctrlText, width, ell))
-      header.lines.push(controlsLine)
+      // Pi's inverse or bracketed active tab uses two cells of padding.
+      const tabs = paneTabs(width, tab, state.language, 22).map((name, i) => {
+        const label = String(i + 1) + (name ? ' ' + name : '')
+        return i === tab ? highlighted(this.theme, label) : color(this.theme, 'muted', label)
+      }).join(' ')
+      header.lines.push(tabs && visibleWidth(tabs) <= width ? tabs : highlighted(this.theme, (tab + 1) + ' ' + t(TABS[tab]!)))
     }
-    if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'warning')
-    if (this.jump !== undefined) header.clip('Step ' + this.jump + '_ · Enter inspect · Esc cancel', 'accent')
+    if (state.watchPaused) header.clip(uiText(state.language, '0 Live · Saved session') + ' · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'warning')
+    if (this.jump !== undefined) header.clip(t('Step') + ' ' + this.jump + '_', 'accent')
     if (state.notice) {
       const bar = color(this.theme, state.notice.tone, ascii ? '| ' : '┃ ')
       if (state.notice.tone === 'error') {
@@ -880,7 +1237,8 @@ export class ObsPane implements Component {
       }
     }
     if (state.setup || state.busy || state.refreshing) {
-      const statusText = state.setup || (state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')
+      const statusText = state.setup || t(state.loading === 'dashboard' ? 'Opening the dashboard…'
+        : state.refreshing && !state.busy ? 'Refreshing session…' : 'Analyzing session…')
       const m = /\((\d+)\s*\/\s*(\d+)\)/.exec(statusText)
       const fullLine = '⏳ ' + inlineText(statusText)
       if (m && Number(m[2]) > 0 && visibleWidth(fullLine) + 9 <= width) {
@@ -906,29 +1264,26 @@ export class ObsPane implements Component {
         header.lines.push(bar + color(this.theme, 'error', truncateToWidth(line, errW, ell)))
       }
     }
-    if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl} · c Copy URL`, 'accent')
-    const requested = this.options.rows?.() ?? Math.max(12, (process.stdout.rows || 28) - 4)
-    const rows = Math.max(1, Number.isFinite(requested) ? Math.floor(requested) : 24)
-    const showChromeRules = rows >= 10 && width >= 20
-    if (showChromeRules) header.rule('borderMuted')
+    if (!brief && state.dashboardUrl) header.add(t('Dashboard') + ': ' + state.dashboardUrl, 'muted')
     const renderBody = (bodyWidth: number): Lines => {
-      const out = new Lines(bodyWidth, this.theme)
+      const out = new Lines(bodyWidth, this.theme, rows < 24, state.language)
       if (!snap || snap.empty) {
         if (state.setup) out.add('You can close this pane while setup continues.', 'muted')
         else if (!state.busy && !state.error) out.add(snap?.empty ? snap.reason : 'No snapshot yet. Press r, or start a turn.', 'muted')
       } else {
-        if (tab === 0) overview(snap, out, false, !state.watchPaused, !!this.actions.view)
-        else if (tab === 1) tools(snap, out)
+        if (brief) triage(snap, out, !state.watchPaused, state.busy ? undefined : this.actions, this.bodyRows)
+        else if (tab === 0) overview(snap, out, false, !state.watchPaused, !!this.actions.view)
+        else if (tab === 1) tools(snap, out, !state.busy && !!this.actions.view)
         else if (tab === 2) {
-          if (!snap.issues[this.issueIndex]) this.issueIndex = 0
-          if (snap.issues[this.issueIndex]?.steps[this.citation] === undefined) this.citation = 0
-          issues(snap, out, this.issueIndex, this.citation, !state.watchPaused, !!this.actions.step)
+          // Keep action identity independent of localized titles and suggestions.
+          const selected = this.selectedIssue(state.snapshot && !state.snapshot.empty ? state.snapshot.issues : [])
+          issues(snap, out, selected, this.citation(snap.issues[selected]?.steps ?? []), !state.watchPaused, !!this.actions.step)
         }
-        else if (tab === 3) patterns(snap, out, !!this.actions.step, !!this.actions.view)
+        else if (tab === 3) patterns(snap, out, !state.busy && !!this.actions.step, !state.busy && !!this.actions.view, this.patternStep)
         else if (tab === 4) agents(snap, out, !!this.actions.step, !!this.actions.view)
         else if (tab === 5) context(snap, out)
-        else timeline(snap, out, this.errorsOnly)
-        if (snap.trajviz.warnings.length) {
+        else timeline(snap, out, this.errorsOnly, !state.busy && !!this.actions.view)
+        if (!brief && snap.trajviz.warnings.length) {
           out.heading('Capture notes')
           for (const warning of snap.trajviz.warnings) out.add(warning, 'warning')
         }
@@ -936,17 +1291,19 @@ export class ObsPane implements Component {
       return out
     }
     // A very short terminal still gets a close hint and at least one body line.
-    if (rows === 1) return [color(this.theme, 'muted', truncateToWidth('TrajViz · x close', width, ell))]
-    let body = renderBody(width)
-    if (rows === 2) return [body.lines[0] ?? header.lines[0]!, color(this.theme, 'muted', truncateToWidth('x close', width, ell))]
-    const footerRows = showChromeRules ? 2 : 1
-    const maxHeader = Math.max(1, rows - footerRows - 1)
-    if (header.lines.length > maxHeader && controlsLine) {
-      const ctrlIdx = header.lines.indexOf(controlsLine)
-      if (ctrlIdx >= 0) header.lines.splice(ctrlIdx, 1)
+    if (rows <= 2) {
+      const hint = this.jump === undefined ? '? Keys · x close' : 'Step ' + this.jump + '_'
+      const last = color(this.theme, 'muted', truncateToWidth(hint, width, ell))
+      return rows === 1 ? [last] : [truncateToWidth(renderBody(width).lines[0] ?? header.lines[0]!, width, ell), last]
     }
+    const controls = !this.controlsHidden && rows >= 8 && header.lines.length + 3 <= rows
+      ? commandRow(state, this.actions, this.theme, width, this.expanded) : ''
+    const showFooterRule = !!controls && rows >= 24 && width >= 20
+    const footerRows = 1 + Number(showFooterRule) + Number(!!controls)
+    const maxHeader = Math.max(1, rows - footerRows - 1)
     if (header.lines.length > maxHeader) header.lines.splice(maxHeader)
     this.bodyRows = Math.max(1, rows - header.lines.length - footerRows)
+    let body = renderBody(width)
     const needsScrollbar = body.lines.length > this.bodyRows && width >= 24
     if (needsScrollbar) body = renderBody(width - 2)
     this.maxOffset = Math.max(0, body.lines.length - this.bodyRows)
@@ -967,21 +1324,20 @@ export class ObsPane implements Component {
       page = Array.from({ length: this.bodyRows }, (_, i) => slice[i] ?? '')
     }
     const stamp = snap && !snap.empty ? fmtTime(new Date(snap.generated_at)) : ''
-    const last = this.actions.last ? 'l Last result' : ''
     const range = this.maxOffset ? `↑/↓ ${this.offset + 1}–${Math.min(body.lines.length, this.offset + this.bodyRows)}/${body.lines.length}` : ''
-    const updated = stamp ? `Updated ${stamp}` : ''
-    const right = [range, updated].filter(Boolean).join(' · ')
-    let footerLine: string
-    if (last && right && visibleWidth(last) + visibleWidth(right) + 2 <= width) {
-      const gap = ' '.repeat(width - visibleWidth(last) - visibleWidth(right))
-      footerLine = color(this.theme, 'accent', last) + gap + color(this.theme, 'muted', right)
-    } else {
-      const combined = [last, right].filter(Boolean).join(' · ') || 'r Refresh · 1–7 Tabs'
-      footerLine = color(this.theme, 'muted', truncateToWidth(combined, width, ell))
-    }
-    const footerLines = showChromeRules
-      ? [color(this.theme, 'borderMuted', horizontalRule(width, ascii)), footerLine]
-      : [footerLine]
+    const updated = stamp ? `${t('Updated')} ${stamp}` : ''
+    const keys = this.jump === undefined ? '? ' + t('Keys') : ''
+    const compactStamp = [range, stamp].filter(Boolean).join(' · ')
+    const fullStamp = [range, updated].filter(Boolean).join(' · ')
+    const resultHint = ' · l ' + t('Last result')
+    const last = !brief && keys && this.canReopen(state) && visibleWidth(keys + resultHint + compactStamp) + 2 <= width ? resultHint : ''
+    const right = visibleWidth(keys + last + fullStamp) + 2 <= width ? fullStamp : compactStamp
+    const gap = ' '.repeat(Math.max(2, width - visibleWidth(keys + last + right)))
+    const footerLine = color(this.theme, 'accent', keys) + color(this.theme, 'muted', last + gap + right)
+    const footerLines = [
+      ...(showFooterRule ? [color(this.theme, 'borderMuted', horizontalRule(width, ascii))] : []),
+      ...(controls ? [controls] : []), footerLine,
+    ]
     return [...header.lines, ...page, ...footerLines].map(line => truncateToWidth(line, width, ell))
   }
 }

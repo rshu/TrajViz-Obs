@@ -32,6 +32,7 @@ def test_real_claude_trace_has_the_same_evidence_in_snapshot_and_both_languages(
                           agents_meta={}, artifacts=None)
     result = bilingual_insights(run)
     assert snap["patterns"]["insights"] == result["en"]
+    assert snap["patterns"]["insights_zh"] == result["zh"]
     assert [finding["steps"] for finding in result["en"]] == [[5, 17]]
     assert result["zh"][0]["steps"] == [5, 17]
     assert "分析" in result["zh"][0]["title"]

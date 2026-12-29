@@ -1,3 +1,4 @@
+import { commandResultText, helpText, tr, type Language } from '../../shared/language.js'
 import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -20,8 +21,8 @@ import type { PageRequest } from '../../shared/result-page.js'
 import type { UpdateResult } from './update.js'
 import { promptExplorerArgs } from '../../shared/prompt-capture.js'
 
-export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; fixReview?: { dirty: boolean; owner: string; line?: string }; retrySession?: string; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string }
-export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult> }
+export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; fixReview?: { dirty: boolean; owner: string; line?: string }; retrySession?: string; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string; dashboardWarning?: boolean }
+export type Actions = { language?: Language; watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult> }
 
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const asFlag = (value: string | true | undefined) => typeof value === 'string' ? value : undefined
@@ -49,6 +50,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   const invalid = validateArguments(input, parsed)
   if (invalid) return rejected(invalid)
   signal.throwIfAborted()
+  if (sub === 'help') return { text: helpText(actions.language, commandHelp('pi', positional[0])) }
   if (sub === 'last') return actions.last?.() ?? { text: 'No previous result for this session.' }
   if (sub === 'update') return actions.update ? actions.update(flags.check === true, signal) : rejected('Plugin updates require the direct /obs update command.')
   await backend.protect?.(ctx)
@@ -56,7 +58,6 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub !== 'analyze') await protectNativeOutput(ctx, sub === 'collect' && output === '-' ? [] : [flags.o, flags.out, flags.html])
   const source = () => backend.source(ctx, selector, signal, captured)
   const run = (argv: string[], timeout = 600_000) => backend.runtime.run<Record<string, unknown>>(argv, signal, timeout)
-  if (sub === 'help') return { text: commandHelp('pi', positional[0]) }
   if (sub === 'telemetry') return { text: await usage.control('status', signal) }
   if (sub === 'telemetry_destination') return { text: await usage.control('destination', signal, positional[0], flags['use-launch-token'] === true) }
   if (sub === 'enable_telemetry' || sub === 'disable_telemetry') return { text: await usage.control(sub === 'enable_telemetry' ? 'on' : 'off', signal) }
@@ -65,7 +66,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub === 'watch' || sub === 'statusline') {
     const current = sub === 'watch' ? actions.watch() : actions.statusline()
     const next = positional[0] === undefined ? !current : positional[0] === 'on'
-    return { text: sub === 'watch' ? watchLabel(actions.watch(next)) : statusLineLabel(actions.statusline(next)) }
+    return { text: tr(actions.language, sub === 'watch' ? watchLabel(actions.watch(next)) : statusLineLabel(actions.statusline(next))) }
   }
   if (sub === 'cancel') return { text: 'No other obs command is running.' }
   if (sub === 'pane' && positional[0] === 'close') { actions.closePane(); return { text: 'Obs pane closed.' } }
@@ -137,8 +138,12 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     }
     if (flags.finish || flags.cleanup || flags.confirm) return written(doc)
     const approval = !flags.apply && autoFixApproval(doc, flags.issue)
-    if (!approval) return fixResult(doc, selected.sessionID)
-    if (!ready()) return { text: `${approval.preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.` }
+    if (!approval) {
+      const result = fixResult(doc, selected.sessionID)
+      result.text = commandResultText(actions.language, sub, result.text, doc)
+      return result
+    }
+    if (!ready()) return { text: `${approval.preview}\nRun /obs auto_fix --issue ${approval.flags.issue} in a saved, idle Pi session to apply this fix.` }
     if (!ctx.hasUI || !actions.confirm) return written(doc)
     signal.throwIfAborted()
     const accepted = await actions.confirm('Apply fix', approval.preview, signal)
@@ -168,13 +173,13 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub === 'schemas') return written(await run(['schemas', ...((output ?? positional[0]) ? valueArgv('out', (output ?? positional[0])!) : [])]))
   if (sub === 'dashboard' || sub === 'converge') {
     let key = sub, argv: string[]
-    const dashboardSessionID = sub === 'dashboard' ? (await source()).sessionID : undefined
+    const selected = sub === 'dashboard' ? await source() : undefined
+    const dashboardSessionID = selected?.sessionID
     if (dashboardSessionID !== undefined) key += `:${dashboardSessionID}`
     if (positional[0] === 'stop') return { text: await backend.stop(key) ? 'Dashboard stopped.' : 'No matching dashboard is running.', ...(dashboardSessionID === undefined ? {} : { dashboardSessionID }) }
     if (positional.length) return rejected(`Usage: /obs ${sub} [options] | ${sub} stop`)
     if (flags.port !== undefined && dashboardPortValue(flags.port) === undefined) return rejected('--port must be from 1 to 65535.')
-    if (sub === 'dashboard') {
-      const selected = await source()
+    if (selected) {
       argv = ['dashboard', '--transcript', typeof flags.html === 'string' ? selected.transcript : selected.liveTranscript ?? selected.transcript]
       if (selected.captureSessionID !== undefined) argv.push(...valueArgv('session-id', selected.captureSessionID))
       const labels = path.join(selected.artifacts, 'labels.json')
@@ -209,7 +214,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     }
     const stop = sub === 'dashboard' && selector ? 'dashboard stop --session <id>' : sub + ' stop'
     return { text: `${sub === 'dashboard' ? 'Session' : 'Comparison'} dashboard: ${server.url}${note}\nNext: /obs ${stop}`, url: server.url,
-      ...(dashboardSessionID === undefined ? {} : { dashboardSessionID }) }
+      ...(dashboardSessionID === undefined ? {} : { dashboardSessionID, dashboardWarning: !!note }) }
   }
   if (sub === 'compare' || sub === 'scorecard') {
     if (!positional.length || (sub === 'compare' && positional.length !== 1)) return rejected(`Usage: /obs ${sub} <session|path>${sub === 'scorecard' ? ' [others...]' : ''}`)

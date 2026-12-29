@@ -78,11 +78,16 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       if(item.mode==='color')expect(item.colors).toContain('0,0,255,255')
     }
     if(item.chart==='tools') {
-      expect(item.frame).toMatch(/\b1 call\b/)
+      if (item.width >= 48) {
+        expect(item.frame).toContain('Calls  Failed  Unknown')
+        expect(item.frame).toMatch(/mixed[^\n]+ +1k +500 +0/)
+        expect(item.frame).toMatch(/partial[^\n]+ +1k +1 +—/)
+        expect(item.frame).toMatch(/one[^\n]+ +1 +0 +0/)
+      } else expect(item.frame).toMatch(/\b1 call\b/)
       expect(item.frame).not.toMatch(/\b0 failed\b/)
       expect(item.frame).not.toMatch(/\b0 unknown\b/)
-      expect(item.frame).toMatch(item.mode === 'dumb' ? /mixed +#+x+/ : /mixed +█+×+/)
-      expect(item.frame).toMatch(item.mode === 'dumb' ? /rare +#+x\s/ : /rare +█+×\s/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /mixed +#+=+x\s/ : /mixed +━+─+×\s/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /rare +#+x\s/ : /rare +━+×\s/)
       expect(item.frame).toMatch(item.mode === 'dumb' ? /partial +x-+/ : /partial +×—+/)
     }
     if(item.chart==='healthy'){

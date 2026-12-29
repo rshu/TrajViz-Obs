@@ -75,19 +75,26 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Check setup | `/obs doctor`, `/obs setup` |
 | Check or install plugin updates | `/obs update --check`, `/obs update` |
 | List every command and option | `/obs help all` |
+| Switch the interface language | `/obs language zh-CN` for Simplified Chinese or `/obs language en` for English |
 
-On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. **4 · Patterns** and `/obs patterns` explain recurring behavior and unusual spikes, with cited steps and a next check. Use `/obs view hotspots` for raw rankings. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
+On **3 · Issues**, use **j/k** to select a finding, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. On **Issues** and **4 · Patterns**, use **[** or **]** to change the cited step and **e** to inspect it. Your selection survives tab changes. On **7 · Timeline**, press **e** for errors only, **t** for the full timeline, or **g**, a step number and **Enter** to inspect a step.
 
 | Pane action | Keys |
 | --- | --- |
-| Switch tabs | **1–7**, **Tab / Shift+Tab**, **← / →** |
+| Show or hide shortcuts for this tab | **?** |
+| Switch tabs | **1–7** or **Tab / Shift+Tab**. **← / →** change citations when there are several and switch tabs otherwise. |
 | Scroll | **↑ / ↓**, **j/k** outside issue selection, **PgUp / PgDn**, **Home / End** |
 | Refresh, toggle watch, open dashboard | **r**, **w**, **d** |
-| Expand or restore, hide or show controls | **f**, **z** |
+| Inspect the slowest or most token-intensive sampled step on Overview | **t** for time, **u** for tokens |
+| Inspect data quality or rankings | **q** for data quality on Overview or Patterns, **h** for hotspots on Patterns, **v** for full tool or agent activity on the matching tab |
+| Show detailed metrics and trends or return to the summary | **f** |
+| Hide or show controls | **z** |
 | Return from a saved run to the live session | **0** |
 | Return to the prompt, close the pane | **Esc** to hide and resume with `/obs pane`, **x** to close |
 
-Use **b/n** for previous and next result pages and **c** to copy a result or dashboard URL. In confirmations, **y** approves, **Enter** reviews and prompts for another **Enter** to approve, and **Esc/n** cancels. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
+In step or dashboard results opened from the pane, **b Back** returns to your selection. On paginated results, **b/n** move between pages. Press **c** to copy a result or dashboard URL. While the pane shows **c Cancel**, that key stops the pending load or refresh.
+
+In confirmations, **y** approves, **Enter** reviews and prompts for another **Enter** to approve, and **Esc/n** cancels. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
 
 To apply a fix, use a clean checkout and a saved, idle Pi session. Review the proposed instruction and confirm. Pi forks the session and adds one line to `AGENTS.md` in a separate worktree. Press **c** to copy the launch command, then run it in a terminal.
 
@@ -95,7 +102,9 @@ In the fork, run `/obs auto_fix --retry`. Choose **Draft** to put the original p
 
 The first snapshot enables a live footer with context, cost and errors. Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
 
-Add `--session <id|prefix|path>` to inspect another session, for example `/obs pane --session "/path/to/session.jsonl"`. Imported captures also support `--session-id <id>`. Running `/obs` without a selector returns to the current session. Active-tree navigation and unsaved sessions use Pi's in-memory state, so abandoned branches do not inflate the selected run's metrics. A Pi collection retains the complete tree and active selection. Forks include their inherited branch history; elapsed time covers the displayed steps.
+Add `--session <id|prefix|path>` to inspect another session, for example `/obs pane --session "/path/to/session.jsonl"`. Imported captures also support `--session-id <id>`. While a saved pane or summary is open, live updates pause and the live footer hides. **Esc** keeps your selection for `/obs pane`. **x** or `/obs pane close` releases it and restores the live footer if enabled. Run `/obs` for a fresh reading of the current session.
+
+Active-tree navigation and unsaved sessions use Pi's in-memory state, so abandoned branches do not inflate the selected run's metrics. A Pi collection retains the complete tree and active selection. Forks include their inherited branch history and elapsed time covers the displayed steps.
 
 AI commands use Pi’s selected model and authentication by default. They estimate input tokens before running, ask before more than four calls and show reported usage afterward. Requests can incur model charges.
 

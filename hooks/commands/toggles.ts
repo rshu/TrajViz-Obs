@@ -1,3 +1,4 @@
+import { tr } from '../../shared/language'
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { statusLineLabel, watchLabel } from '../lib/display'
 import { readFlags, readLatest, setFlag } from '../lib/state'
@@ -25,5 +26,5 @@ export async function toggles($: EngineInterface, ctx: CommandContext): Promise<
       if (snap) await drawStatusLine($, snap)
     } else $.ui.status(undefined)
   }
-  return { text: name === 'watch' ? watchLabel(on) : statusLineLabel(on) }
+  return { text: tr((await readFlags($)).language, name === 'watch' ? watchLabel(on) : statusLineLabel(on)) }
 }

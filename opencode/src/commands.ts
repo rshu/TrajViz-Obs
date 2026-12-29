@@ -153,7 +153,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const snapshot = await backend.snapshot(input.sessionID, signal, selector, captureSessionID)
     const target = await backend.resolve(input.sessionID, selector, captureSessionID)
     return { text: snapshot.empty ? EMPTY : snapshot.text, snapshot, sessionID: target.sessionID,
-      ...(backend.isV1 && sub === 'pane' && target.path ? { path: target.path } : {}) }
+      ...(backend.isV1 && (sub === 'pane' || input.surface === 'terminal') && target.path ? { path: target.path } : {}) }
   }
   if (sub === 'sessions') {
     const count = positional[0] === undefined ? 20 : Number(positional[0])

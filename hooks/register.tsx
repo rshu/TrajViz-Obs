@@ -15,7 +15,7 @@ import { dismissPane, paneOpening } from './commands/pane'
 import { cardColumns, renderCard, showsButtons } from './render/card'
 import { dismissReview, renderConfirmation } from './render/confirmation'
 import { backInspection, cancelInspection, clearInspection, type Inspection } from './render/inspection'
-import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab } from './render/pane'
+import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab, showPaneKeys } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
 export const register: Register = (on, options) => {
@@ -177,7 +177,7 @@ export const register: Register = (on, options) => {
     const phase = refresh.busy ? refresh.phase ?? 'Analyzing steps…' : paneOpening() ? 'Opening session…' : undefined
     const capturedUsage = snap !== null && !isEmpty(snap) ? snap.engine_usage ?? null : null
     const usage = tab !== 1 && tab !== 6 ? null
-      : selected || phase || !snap || isEmpty(snap) ? capturedUsage : await paneUsage($, tab, capturedUsage)
+      : selected || phase || !snap || isEmpty(snap) || (e.surface === 'terminal' && inspection.keys) ? capturedUsage : await paneUsage($, tab, capturedUsage)
     return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, {
       options, inspection, selected, phase, colorless: colorless && e.surface === 'terminal', usage,
     }))
@@ -185,11 +185,13 @@ export const register: Register = (on, options) => {
 
   // No prompt, other panes, or modified chords. ui.key has a 50 ms
   // deadline, so let the tab state update independently of key handling.
-  on('ui.key', { component: 'Pane', requestId: 'obs', key: /^(tab|escape|j|k)$/ }, ($, e, next) => {
-    const action = paneShortcut(e, inspection.mode)
+  on('ui.key', { component: 'Pane', requestId: 'obs', key: /^(tab|escape|j|k|[1-7])$/ }, ($, e, next) => {
+    const action = paneShortcut(e, inspection.mode, !!inspection.keys, inspection.compactTabs)
     if (!action) return next(e)
     if (action === 'pane:scrollUp' || action === 'pane:scrollDown') return next({ ...e, action })
-    if (action === 'cancel') cancelInspection($, inspection)
+    if (action === 'stay') return {}
+    if (action === 'hideKeys') showPaneKeys($, inspection, undefined)
+    else if (action === 'cancel') void cancelInspection($, inspection, inspection.language).catch(() => $.ui.toast('Could not return. Press 1–7 to switch tabs.'))
     else if (action === 'back') void backInspection($, inspection).catch(() => $.ui.toast('Could not return. Press b to try again.'))
     else void selectTab($, action, { options, inspection }).catch(() => $.ui.toast('Could not switch tabs. Press 1–7 to try again.'))
     return {}

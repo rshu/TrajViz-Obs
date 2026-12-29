@@ -1,5 +1,24 @@
 import type { BorderCharacters, RGBA } from '@opentui/core'
-import { Show, type JSX } from 'solid-js'
+import { createMemo, Show, type JSX } from 'solid-js'
+import { sectionRuleParts } from './shared/tui-widgets.js'
+
+/** Keep the section and verdict legible without painting an entire row in
+ * an alert color. sectionRule owns clipping and the small-terminal fallback. */
+export function SectionBand(props: {
+  title: string
+  width: number
+  ascii?: boolean
+  text: string | RGBA
+  muted: string | RGBA
+  badge?: string
+  badgeColor?: string | RGBA
+}) {
+  const parts = createMemo(() => sectionRuleParts(props.title, props.width, props.badge, props.ascii))
+  return <text fg={props.muted} wrapMode="none" truncate flexShrink={0}>
+    {parts().head}<span style={{ fg: props.text }}><b>{parts().label}</b></span>{parts().gap}
+    <span style={{ fg: props.badgeColor ?? props.muted }}>{parts().badge}</span>{parts().tail}
+  </text>
+}
 
 export const ASCII_BORDER_CHARS: BorderCharacters = {
   topLeft: '+',

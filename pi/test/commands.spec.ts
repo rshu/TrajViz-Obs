@@ -524,13 +524,26 @@ describe('Pi commands through the real shared bridge', () => {
   }, 30000)
 })
 
+test('auto_fix localizes the read-only issue menu and leaves retry prompt text intact', async () => {
+  const menu = { text: 'Choose a fix\n/obs auto_fix #3', text_zh: '选择修复\n/obs auto_fix #3' }
+  const h = await harness(async () => menu)
+  expect((await h.run('auto_fix')).text).toBe(menu.text)
+  h.actions.language = 'zh-CN'
+  expect((await h.run('auto_fix')).text).toBe(menu.text_zh)
+  expect((await h.run('auto_fix --retry')).text).toBe(menu.text)
+})
+
 test('auto_fix offers the exact manual command only for eligible previews without an interactive prompt', async () => {
   const token = '0123456789abcdef01234567'
   const preview = 'Preview · #2'
   const text = `${preview}\n/obs auto_fix --issue 2 --apply ${token}`
   let doc: Record<string, unknown> = { preview, issue: 2, token, text }
   const h = await harness(async () => doc)
-  expect((await h.run('auto_fix')).text).toBe(`${preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.`)
+  expect((await h.run('auto_fix')).text).toBe(`${preview}\nRun /obs auto_fix --issue 2 in a saved, idle Pi session to apply this fix.`)
+  for (const id of ['#2', '2', '--issue #2', '--issue=2']) {
+    await h.run('auto_fix ' + id)
+    expect(h.calls.at(-1)?.slice(-2)).toEqual(['--issue', '2'])
+  }
   h.context.sessionManager.getSessionFile = () => 'saved.jsonl'
   h.context.isIdle = () => true
   h.context.hasPendingMessages = () => false

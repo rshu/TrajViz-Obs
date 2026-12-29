@@ -1,6 +1,8 @@
 import ui from '@opencode/ui'
 import { tableBlocks, displayWidth } from '../shared/terminal-tables.js'
 import { safeText, sessionPickerItems } from '../tui-model.js'
+import { caption } from '../ui-language.js'
+import type { Language } from '../shared/language.js'
 
 const plain = (text: string, color?: ui.Color) =>
   ui.text(text, { size: 13, mono: true, wrap: true, selectable: true, w: 'full', ...(color ? { color } : {}) })
@@ -22,6 +24,7 @@ export function diffNodes(text: string): UiNode[] {
 }
 
 export type ResultBodyOptions = {
+  lang?: Language
   error?: boolean
   data?: unknown
   args?: string
@@ -37,13 +40,14 @@ export function resultBody(sub: string, text: string, opts: ResultBodyOptions = 
     if (picks.length) {
       const onSelect = opts.onSelectSession
       return [
-        ui.text('Select a session to open in the live pane:', { size: 12, color: 'text-weak', w: 'full' }),
+        ui.text(caption(opts.lang, 'Select a session to open in the live pane:'), { size: 12, color: 'text-weak', w: 'full' }),
         ...picks.map(item => ui.col({
           w: 'full', gap: 2, pad: 9, radius: 7, fill: 'surface-1', hover: 'surface-hover', focusable: true,
-          help: item.current ? 'Return to live current session' : `Open ${item.title} in pane`,
+          help: opts.lang === 'zh-CN' ? item.current ? '返回当前会话' : `在面板中打开 ${item.title}`
+            : item.current ? 'Return to live current session' : `Open ${item.title} in pane`,
           onPress: () => onSelect(item.command),
         }, [
-          ui.text((item.current ? '● ' : '') + item.title + (item.current ? ' · current' : ''), {
+          ui.text((item.current ? '● ' : '') + item.title + (item.current ? opts.lang === 'zh-CN' ? ' · 当前' : ' · current' : ''), {
             size: 13, weight: 'semibold', color: item.current ? 'text-interactive' : 'text-strong', wrap: true, w: 'full',
           }),
           ...(item.meta ? [ui.text(item.meta, { size: 12, color: 'text-weak', wrap: true, w: 'full' })] : []),
@@ -57,7 +61,7 @@ export function resultBody(sub: string, text: string, opts: ResultBodyOptions = 
   return tableBlocks(text).flatMap(block => {
     if (block.kind !== 'table') return [plain(block.text)]
     const { headers, rows } = block
-    if (!rows.length) return [plain('No rows.')]
+    if (!rows.length) return [plain(caption(opts.lang, 'No rows.'))]
     const widths = headers.map((h, i) => rows.reduce((n, row) => Math.max(n, displayWidth(row[i]!)), displayWidth(h)) * 8 + 24)
     if (widths.reduce((sum, w) => sum + w, 0) <= 635 && rows.length <= 2000) {
       return [ui.table({
@@ -76,7 +80,7 @@ export type ReviewOptions = { description?: string; badge?: string; danger?: boo
 
 // The built-in confirmation focuses the affirmative action. Require deliberate
 // selection for writes and paid calls, and revoke approval when the route changes.
-export function registerReview(ctx: WindowContext) {
+export function registerReview(ctx: WindowContext, t: (label: string) => string) {
   const dialog = ctx.GetService('Dialog')
   let pending: { title: string; body: string; label: string; opts?: ReviewOptions; finish(approved: boolean): void } | undefined
   ctx.AddDialog({
@@ -87,11 +91,11 @@ export function registerReview(ctx: WindowContext) {
       const { title, body, label, opts, finish } = pending
       const content = hasDiff(body) ? diffNodes(body) : [plain(body)]
       return ui.col({ w: 'full', pad: 16, gap: 14 }, [
-        ui.dialogHeader({ title, ...(opts?.description ? { description: opts.description } : {}), ...(opts?.badge ? { badge: opts.badge } : {}) }),
+        ui.dialogHeader({ title: t(title), ...(opts?.description ? { description: opts.description } : {}), ...(opts?.badge ? { badge: opts.badge } : {}) }),
         ui.col({ w: 'full', minH: 0, scrollY: true, shrink: true, gap: 2 }, content),
         ui.row({ gap: 8 }, [
-          ui.button({ text: 'Cancel', autofocus: true, onPress: () => finish(false) }),
-          ui.button({ text: label, variant: opts?.danger ? 'danger' : 'primary', onPress: () => finish(true) }),
+          ui.button({ text: t('Cancel'), autofocus: true, onPress: () => finish(false) }),
+          ui.button({ text: t(label), variant: opts?.danger ? 'danger' : 'primary', onPress: () => finish(true) }),
         ]),
       ])
     },

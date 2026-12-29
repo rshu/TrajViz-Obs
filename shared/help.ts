@@ -33,18 +33,19 @@ function firstScreen(host: Host): string {
       '  f expand · 0 return to live · Esc prompt · x close',
       '  3 Issues · Details, step, Ask AI, Preview fix · 7 Timeline · e errors',
     ] : [
-      '  1–7 or Tab/Shift+Tab switch tabs · j/k scroll or select',
+      '  1–7 tabs · j/k scroll or select · ? shortcuts for this tab',
       '  r refresh · w watch · d dashboard · f expand · x close',
       host === 'opencode1' ? '  3 issues · a review guide · i ask AI · 7 timeline · e errors only'
         : '  3 issues · a preview · i ask AI · 7 timeline · e errors only',
     ]),
     '',
     'More commands',
+    '  /obs language        简体中文 / English',
     '  /obs view            Browse all 37 views',
     '  /obs sessions        Find a saved session',
     '  /obs analyze         Ask AI about this session',
     host === 'opencode1' ? '  /obs issue_export    Save findings and fixes'
-      : '  /obs auto_fix        Preview a fix in a copy',
+      : '  /obs auto_fix        Choose a fix to preview',
     '  /obs doctor          Check setup without installing',
     '  /obs help label      See labeling options',
     '  /obs help <command>  Show usage and options',
@@ -94,7 +95,7 @@ function catalog(host: Host): Record<string, string[]> {
     'Export and review': [
       'issue_export [-o FILE.json]  List issue IDs and save suggestions',
       ...(v1 ? [] : [
-        'auto_fix [--issue N]       Preview one fix in a separate worktree',
+        'auto_fix [--issue N]       Choose or preview a fix by issue ID',
         'auto_fix --issue N --apply TOKEN   Apply a reviewed preview',
         'auto_fix --retry           Review the original prompt in the fork',
         'auto_fix --finish          Compare results and review cleanup',
@@ -129,6 +130,7 @@ function catalog(host: Host): Record<string, string[]> {
       'help label                  Show all labeling options',
     ],
     Setup: [
+      'language [en|zh-CN]         Switch interface language · 切换界面语言',
       'setup [--extras all|none|charts,app] [--source S]',
       'doctor                      Check setup without installing packages',
       'watch [on|off]              Refresh live metrics after turns',
@@ -165,6 +167,8 @@ export function commandHelp(host: Host, topic?: string): string {
   const desktop = host === 'opencode2-desktop' || host === 'opencode2-rune'
   const rune = host === 'opencode2-rune'
   const notes: Record<string, string[]> = {
+    language: ['Use /obs language to see the current setting.',
+      'This changes the agent interface only. The dashboard has its own switch.'],
     analyze: ['Each saved answer shows its turn in this session’s analysis thread.',
       '--reset is an alias for --new. The old thread stays until a reply arrives.',
       'Quote flags or put them after -- to include them in a question.',
@@ -189,38 +193,43 @@ export function commandHelp(host: Host, topic?: string): string {
       'Use /obs view hotspots for the original table.',
       'Use /obs patterns --json for raw hotspots.'],
     timeline: ['Tab 7 shows recent steps newest first. Press e to toggle errors only.',
-      host === 'claude' ? 'Use o (older) and n (newer) to page through steps.' : host === 'pi'
-        ? 'Press g to inspect a step by number.' : desktop
-        ? 'Run /obs timeline for paged steps or click a step row.'
-        : 'Press t for the full timeline in the terminal.',
+      'Press t on Timeline to browse all steps in order, including user prompts.',
+      ...(host === 'claude' ? ['Use o (older) and n (newer) to page through steps.'] : host === 'pi'
+        ? ['Press g to inspect a step by number.'] : desktop
+        ? ['Run /obs timeline for paged steps or click a step row.'] : []),
       'Use /obs step N for any recorded step.'],
     statusline: ['The first snapshot enables the live summary unless you opt out.',
       'Errors are counted across the session. Alerts highlight the latest turn',
       'and context above 80%. A ~ marks estimated cost.'],
-    pane: rune ? [
-      'Click tabs 1–7 to switch views · use header buttons for Refresh, Watch, Dashboard',
-      'Overview · Expand Health · 7 Timeline · toggle Errors only',
-      '3 Issues · open Details to inspect a step, Ask AI, or Preview fix',
-      'Use Back to live to leave a saved session · run any /obs command below.',
-    ] : desktop ? [
+    pane: desktop ? [
       '1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
-      'f expand · l last · c cancel · / command · ? help · 0 live · Esc/x close',
+      'f expand · l last · c cancel · / command · ? help · 0 live',
+      'Esc focus prompt · x close · shortcuts pause in the command field',
       'Overview · Expand Health · 7 Timeline · e errors only',
       '3 Issues · open Details to inspect a step, Ask AI or Preview fix',
+      'On the top or open issue, e inspects the step, i asks AI, a previews a fix.',
+      'Overview · t slowest step · u most tokens · q data quality',
+      'v full Tools or Agents view · t full Timeline',
       'Run commands or switch tabs from the command field at the bottom.',
     ] : ['1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
       'j/k or ↑/↓ scroll · PgUp/PgDn page · Home/End jump to either end',
       'f expand · 0 return to live · Esc return to prompt · x close',
       ...(host === 'pi' ? ['z hide or show controls'] : []),
+      'Overview activity · t inspect slowest step · u inspect peak token use',
+      'v full Tools or Agents view · t full Timeline',
+      'Issues and Patterns · [ or ] change cited step · e inspect · b back',
       '7 Timeline · e errors only',
       ...(host === 'claude' ? ['Pin a saved session with --session ID. Press 0 to return to live.',
         'The status line and obs tool always follow the live session.'] : []),
       ...(host === 'claude' ? ['In fullscreen use 1–7. Tab moves focus between controls.',
-        'o/n timeline pages · c copy a result or dashboard URL']
+        'o/n recent timeline pages · b/n result pages · c copy result or URL']
         : ['l last result · b/n page results · c copy a result or URL']),
       '3 Issues · j/k select · e evidence · i ask AI · a ' + (host === 'opencode1' ? 'review guide' : 'preview fix')],
     step: ['Steps start at 0. Use the number shown in Issues or Timeline.'],
-    auto_fix: ['Preview first. Applying requires a clean Git checkout and confirmation.',
+    auto_fix: ['Use the issue ID marked [auto-fix] in /obs issues. Step numbers differ.',
+      '/obs auto_fix #3 and /obs auto_fix 3 both mean /obs auto_fix --issue 3.',
+      'Without an ID, you can choose when several fixes are available.',
+      'Applying requires a clean Git checkout and confirmation.',
       'Resume the fork using the displayed command. Review and repeat the prompt.',
       'Use --finish in the fork to review the verdict and promotion steps.',
       'Run cleanup in the fork for the command to use in the original session.',

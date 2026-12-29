@@ -8,6 +8,47 @@ export function patternsText(series: string): string {
 
 type Finding = { issue_id?: number | null; auto_fix_id?: number | null; title: string }
 
+type CursorIssue = {
+  category?: string; kind: string; title: string; detail: string; evidence: string; steps: readonly number[]
+}
+
+// Rollups rewrite their counts and step ranges as Watch collects more evidence.
+// Keep the query or path for independent calls that began on the same step.
+function issueIdentity(issue: CursorIssue) {
+  const { kind, evidence } = issue
+  const firstStep = issue.steps.find(step => Number.isSafeInteger(step) && step >= 0)
+  // Recovery changes the advice, not the failure that the user is inspecting.
+  const category = issue.category === 'recovered_error' ? 'tool_errors' : issue.category
+  let title = category === 'cascade' ? '' : issue.title.replace(/ \(\d+×\)$/, '')
+  if (category === 'system_error') title = title.replace(/^(?:Frequent system errors|System error): /, '')
+  let detail = issue.detail
+  switch (category) {
+    case 'fruitless': case 'oversized_output': case 'stalled_plan': case 'unvalidated_writes':
+    case 'compaction_grew': case 'compaction_premature': case 'edit_thrash': case 'cascade':
+      detail = ''
+      break
+    case 'blind_retry':
+      detail = detail.replace(/^\d+ of \d+ identical attempts failed — /, '')
+      break
+    case 'redundant_reread':
+      detail = detail.replace(/ re-read \d+×(?: with no write or compaction in between \(steps [\d, ]+\)|.*…)$/, '')
+      break
+  }
+  return JSON.stringify([kind, category, title, firstStep, evidence, detail])
+}
+
+/** Follow the original detector and evidence through rank and language changes.
+ * Restrict these keys to pane memory. The displayed ID comes from the latest snapshot. */
+export function issueCursorKeys(issues: readonly CursorIssue[]): string[] {
+  const occurrences = new Map<string, number>()
+  return issues.map(issue => {
+    const identity = issueIdentity(issue)
+    const occurrence = occurrences.get(identity) ?? 0
+    occurrences.set(identity, occurrence + 1)
+    return occurrence + ':' + identity
+  })
+}
+
 /** Only a matching, typed approval target can offer an action. Never use an array index. */
 export function autoFixId(issue: Finding): number | undefined {
   const id = issue.auto_fix_id
@@ -67,6 +108,12 @@ const nextSteps = {
 /** For successful human-readable responses only. Never append to data or copied answers. */
 export function nextCue(topic: keyof typeof nextSteps): string {
   return 'Next: ' + nextSteps[topic]
+}
+
+/** A measured total requires every component; an absent component is never zero. */
+export function sumMeasured(values: readonly (number | null | undefined)[]): number | null {
+  if (!values.length || values.some(value => typeof value !== 'number' || !Number.isFinite(value))) return null
+  return (values as readonly number[]).reduce((sum, value) => sum + value, 0)
 }
 
 /** A duration: `3.1s`, `46s`, `4m05s`, `1h02m`; `—` for null or not finite. */

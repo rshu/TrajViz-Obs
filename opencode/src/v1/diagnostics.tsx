@@ -1,12 +1,14 @@
+import { uiText, type Language } from '../shared/language.js'
+import { caption } from '../ui-language.js'
 import type { TuiPluginApi } from '@opencode-ai/plugin/tui'
-import { For, Show } from 'solid-js'
-import { agentFailureTone, comparisonTone, failureTone, healthRowLabel, healthRowTone, metricTone, type Tone } from '../presentation.js'
+import { createMemo, For, Show } from 'solid-js'
+import { agentFailureTone, comparisonTone, failureTone, metricTone, type Tone } from '../presentation.js'
 import { statusIcon } from '../shared/display.js'
-import { lineGaugeParts, sectionRule } from '../shared/tui-widgets.js'
 import { contrastOn, legibleShade } from '../tui-colors.js'
-import { FrameBox } from '../tui-frame.js'
-import { type issueNavigation, TerminalIssues, TerminalSteps } from '../tui-issues.js'
-import { duration, failures, metricName, overviewMetrics, percent, quantity, safeText, sections, tabLabel, TABS, type Section } from '../tui-model.js'
+import { FrameBox, SectionBand } from '../tui-frame.js'
+import { TerminalActivity, TerminalHealth } from '../tui-health.js'
+import { type issueNavigation, terminalHighlight, TerminalIssues, TerminalSteps } from '../tui-issues.js'
+import { duration, failures, quantity, safeText, sections, terminalTabs, TABS, type Section } from '../tui-model.js'
 import type { EmptySnapshot, Snapshot } from '../types.js'
 
 type Ink = Tone | 'muted'
@@ -29,25 +31,16 @@ export function palette(api: TuiPluginApi) {
   }
 }
 
-const shortNames = ['Main', 'Tool', 'Iss', 'Pat', 'Agt', 'Ctx', 'Log']
-const initials = ['Ov', 'Tl', 'Is', 'Pt', 'Ag', 'Cx', 'Log']
-function label(index: number, width: number, active: boolean) {
-  if (width >= 45) return tabLabel(index, width, active)
-  const name = width >= 37 ? shortNames[index]! : width >= 29 ? initials[index]! :
-    width >= 15 ? shortNames[index]![0] : active ? shortNames[index]! : ''
-  return (active ? '▸' : '') + (index + 1) + name
-}
-
-export function DiagnosticTabs(props: { tab: number; width: number; color: Color; issues?: number; select(index: number): void }) {
-  return <box flexDirection="row" flexShrink={0} columnGap={props.width < 21 ? 0 : 1}>
+export function DiagnosticTabs(props: { lang?: Language; tab: number; width: number; color: Color; issues?: number; select(index: number): void }) {
+  const tabs = createMemo(() => terminalTabs(props.width, props.tab, props.issues, process.env.TERM === 'dumb', props.lang))
+  const highlight = createMemo(() => terminalHighlight(props.color('info')))
+  return <box flexDirection="row" flexShrink={0} columnGap={tabs().gap}>
     <For each={TABS}>{(_, index) => {
       const active = () => index() === props.tab
       const hasAlert = () => index() === 2 && (props.issues ?? 0) > 0 && !active()
-      const text = () => {
-        const base = label(index(), props.width, active())
-        return index() === 2 && (props.issues ?? 0) > 0 && props.width >= 76 ? `${base} (${props.issues})` : base
-      }
-      return <text fg={props.color(active() ? 'agent' : hasAlert() ? 'warning' : 'muted')} onMouseDown={() => props.select(index())}>
+      const text = () => tabs().labels[index()]
+      return <text fg={active() ? highlight().fg : props.color(hasAlert() ? 'warning' : 'muted')}
+        bg={active() ? highlight().bg : undefined} onMouseDown={() => props.select(index())}>
         <Show when={active()} fallback={text()}><b>{text()}</b></Show>
       </text>
     }}</For>
@@ -59,34 +52,7 @@ function marked(value: string, tone: Ink) {
   return icon && !value.startsWith(icon + ' ') ? icon + ' ' + value : value
 }
 
-function Health(props: { snapshot: Snapshot; color: Color; width: number }) {
-  const ascii = process.env.TERM === 'dumb'
-  const ctxPct = () => props.snapshot.context.current_pct
-  return <>
-    <box flexDirection="row" flexWrap="wrap" columnGap={2}>
-      <For each={props.snapshot.health}>{row => {
-        const tone = healthRowTone(props.snapshot, row)
-        const value = tone === 'neutral' ? '' : safeText(row.label) + ' · '
-        return <text fg={props.color(tone === 'neutral' ? 'muted' : tone)}>{metricName(row.metric)} {value}{healthRowLabel(props.snapshot, row)}</text>
-      }}</For>
-    </box>
-    <Show when={typeof ctxPct() === 'number' && Number.isFinite(ctxPct()!) && props.width >= 34}>
-      <text wrapMode="none">
-        <span style={{ fg: props.color('muted') }}>Context </span>
-        <span style={{ fg: props.color(metricTone(props.snapshot, 'Context')) }}>{lineGaugeParts((ctxPct() ?? 0) / 100, Math.min(16, Math.max(8, props.width - 20)), ascii).filled}</span>
-        <span style={{ fg: props.color('muted') }}>{lineGaugeParts((ctxPct() ?? 0) / 100, Math.min(16, Math.max(8, props.width - 20)), ascii).unfilled}</span>
-        <span style={{ fg: props.color(metricTone(props.snapshot, 'Context')) }}><b>{` ${percent(ctxPct())}`}</b></span>
-      </text>
-    </Show>
-    <box flexDirection="row" flexWrap="wrap" columnGap={2}>
-      <For each={overviewMetrics(props.snapshot)}>{item =>
-        <text fg={props.color('muted')}>{item.label} <span style={{ fg: props.color(metricTone(props.snapshot, item.label)) }}><b>{marked(safeText(item.value), metricTone(props.snapshot, item.label))}</b></span></text>}
-      </For>
-    </box>
-  </>
-}
-
-function Agents(props: { snapshot: Snapshot; color: Color; width: number; nav: Navigation }) {
+function Agents(props: { lang?: Language; snapshot: Snapshot; color: Color; width: number; nav: Navigation }) {
   const ascii = process.env.TERM === 'dumb'
   const firstSpawn = () => props.snapshot.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)
   return <box flexDirection="column" flexShrink={0} gap={1}>
@@ -97,13 +63,13 @@ function Agents(props: { snapshot: Snapshot; color: Color; width: number; nav: N
         <text fg={props.color('agent')}><b>{safeText(agent.label + (agent.type ? ' (' + agent.type + ')' : ''))}</b></text>
         <Show when={typeof agent.spawned_by_step === 'number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step >= 0}>
           <text fg={props.color('info')} onMouseDown={() => props.nav.run('step ' + agent.spawned_by_step)}>
-            {`[${agent === firstSpawn() ? 'g ' : ''}Spawned at step #${agent.spawned_by_step}]`}
+            {`[${agent === firstSpawn() ? 'g ' : ''}${caption(props.lang, 'Spawned at step')} #${agent.spawned_by_step}]`}
           </text>
         </Show>
         <text fg={props.color()} wrapMode="word">
-          {quantity(agent.steps, 'step')} · {quantity(agent.tokens, 'token')} · {quantity(agent.tool_calls, 'tool')}
+          {uiText(props.lang, [quantity(agent.steps, 'step'), quantity(agent.tokens, 'token'), quantity(agent.tool_calls, 'tool')].join(' · '))}
           <Show when={showFail}>
-            {' · '}<span style={{ fg: props.color(agentFailureTone(agent)) }}>{marked(failures(count, agent.unknown_outcomes), agentFailureTone(agent))}</span>
+            {' · '}<span style={{ fg: props.color(agentFailureTone(agent)) }}>{marked(failures(count, agent.unknown_outcomes, props.lang), agentFailureTone(agent))}</span>
           </Show>
           {' · '}{duration(agent.duration_s)}
         </text>
@@ -136,16 +102,16 @@ function rowTone(snapshot: Snapshot, section: Section, index: number): Ink {
   }
 }
 
-export function Diagnostics(props: { snapshot: Snapshot | EmptySnapshot; tab: number; width: number; color: Color; nav: Navigation }) {
+export function Diagnostics(props: { lang?: Language; snapshot: Snapshot | EmptySnapshot; tab: number; summary: boolean; width: number; rows: number; color: Color; nav: Navigation }) {
   const facts = () => props.snapshot.empty ? undefined : props.snapshot
-  return <For each={sections(props.snapshot, props.tab, props.width, 'text', props.nav.errorsOnly())}>{section => {
+  return <For each={sections(props.snapshot, props.tab, props.width, props.summary && props.tab === 0 ? 'summary' : 'text', props.nav.errorsOnly(), props.lang)}>{section => {
     const snap = facts()
     const issues = !!snap?.issues.length && ['Top issues', 'Issues'].includes(section.title)
     const body = () => {
-      if (section.stepAt || section.citations?.length) return <TerminalSteps nav={props.nav} section={section} width={props.width} ascii={process.env.TERM === 'dumb'} color={props.color} />
-      if (issues) return <TerminalIssues nav={props.nav} overview={props.tab === 0} total={snap?.counts.issues} width={props.width} ascii={process.env.TERM === 'dumb'} color={props.color} spaced />
-      if (snap && section.title === 'Health') return <Health snapshot={snap} color={props.color} width={props.width} />
-      if (snap?.agents.length && section.title === 'Agents') return <Agents snapshot={snap} color={props.color} width={props.width} nav={props.nav} />
+      if (section.stepAt || section.citations?.length) return <TerminalSteps lang={props.lang} nav={props.nav} section={section} width={props.width} ascii={process.env.TERM === 'dumb'} color={props.color} />
+      if (issues) return <TerminalIssues lang={props.lang} nav={props.nav} overview={props.tab === 0} roomy={props.rows >= 16} total={snap?.counts.issues} width={props.width} ascii={process.env.TERM === 'dumb'} color={props.color} spaced />
+      if (snap && section.title === 'Health') return <TerminalHealth lang={props.lang} snapshot={snap} summary={props.summary} color={props.color} width={props.width} ascii={process.env.TERM === 'dumb'} />
+      if (snap?.agents.length && section.title === 'Agents') return <Agents lang={props.lang} snapshot={snap} color={props.color} width={props.width} nav={props.nav} />
       return <For each={section.lines}>{(line, index) => {
         const tone = (): Ink => snap ? rowTone(snap, section, index()) : 'neutral'
         const label = () => ['Before and after', 'Data quality', 'Notes'].includes(section.title)
@@ -154,16 +120,22 @@ export function Diagnostics(props: { snapshot: Snapshot | EmptySnapshot; tab: nu
       }}</For>
     }
     return <box flexDirection="column" flexShrink={0}>
-      <Show when={!issues && section.title !== 'Data quality' && section.title !== TABS[props.tab]}>
-        <text fg={props.color('agent')} wrapMode="none" truncate><b>{props.width >= 28 ? sectionRule(section.title, props.width, '', process.env.TERM === 'dumb') : section.title}</b></text>
+      <Show when={!issues && section.title !== 'Health' && section.title !== 'Data quality' && section.title !== TABS[props.tab]}>
+        <SectionBand title={caption(props.lang, section.title)} width={props.width} text={props.color()} muted={props.color('muted')} ascii={process.env.TERM === 'dumb'} />
       </Show>
       {body()}
+      <Show when={section.title === 'Health' && props.summary && props.rows >= 14 && snap}>{current =>
+        <box marginTop={1} flexShrink={0}>
+          <TerminalActivity lang={props.lang} snapshot={current()} width={props.width} rows={props.rows} patterns={props.nav.openPatterns} ascii={process.env.TERM === 'dumb'}
+            color={props.color} inspect={step => props.nav.run('step ' + step)} />
+        </box>
+      }</Show>
       <Show when={section.actions?.length}>
         <box flexDirection="row" columnGap={1} flexWrap="wrap" flexShrink={0}>
           <For each={section.actions}>{action => {
             const key = action.command === 'view data_quality' ? 'q' : action.command === 'view hotspots' ? 'h' : action.command === 'view agent_swimlane' ? 'v' : ''
             return <text fg={props.color('info')} onMouseDown={() => props.nav.run(action.command)}>
-              {`[${key ? key + ' ' : ''}${action.label}]`}
+              {`[${key ? key + ' ' : ''}${caption(props.lang, action.label)}]`}
             </text>
           }}</For>
         </box>

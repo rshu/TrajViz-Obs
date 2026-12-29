@@ -40,6 +40,16 @@ def test_view_payload_pages_and_writes_file(synthetic_run, tmp_artifacts):
     assert (tmp_artifacts / "views" / "steps.json").exists() and p["rows_total"] > 25 and "rows 1–25" in p["inline"]["table"]
 
 
+def test_workflow_table_pages_keep_the_complete_export(synthetic_run, tmp_artifacts):
+    doc = view_payload(synthetic_run, "workflow", {}, limit=5, offset=25, out_dir=tmp_artifacts, inline_json=False)
+    saved = json.loads(Path(doc["path"]).read_text())["data"]["steps"]
+    table = doc["inline"]["table"]
+    assert table.startswith("| Step | Activity | Calls | Time | Tokens |")
+    assert "filters" not in table and "filters" in saved[25] and "position" in saved[25]
+    assert table.splitlines()[2].startswith(f"| {saved[25]['step']} |")
+    assert doc["page"] == {"unit": "rows", "offset": 25, "count": 5, "total": len(saved)}
+
+
 def test_issues_table_prioritizes_explanations_without_changing_json(run_cli, fixture_session, tmp_artifacts):
     argv = ["view", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts), "issues"]
     code, result = run_cli(argv)

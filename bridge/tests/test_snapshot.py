@@ -435,6 +435,7 @@ def test_issue_actions_follow_export_order_and_require_exact_match(fixture_run, 
     rows = [asdict(issue), asdict(replace(issue, steps=(3,)))]
     matched, missing = issue_guidance.issue_actions(fixture_run, rows, live=True)
     assert matched["issue_id"] == matched["auto_fix_id"] == 2 and matched["suggestion"]
+    assert matched["title_zh"] == "通过命令行读取文件" and "读取工具" in matched["suggestion_zh"]
     assert missing["issue_id"] is missing["auto_fix_id"] is None
 
 

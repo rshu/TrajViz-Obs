@@ -105,6 +105,7 @@ def load_plugins() -> list[str]:
     from .shell_labels import install as install_shell_labels
 
     install_shell_labels()
+    _install_ascii_output_estimate()
     _install_native_record_filter()
     from .opencode import install as install_opencode
 
@@ -120,6 +121,30 @@ def load_plugins() -> list[str]:
 
     install_archive()
     return list(loaded)
+
+
+def _install_ascii_output_estimate() -> None:
+    """Avoid scanning every byte of large ASCII tool outputs for Chinese characters.
+
+    The 0.7.1 oversized-output detector counts CJK code points in Python on
+    every snapshot. ASCII strings have a known CJK count of zero. Keep the
+    engine estimator for every other input and leave other consumers alone.
+    """
+    if TRAJVIZ_VERSION != "0.7.1":
+        return
+    from agent_trajviz.insight import patterns, token_explain
+
+    native = token_explain._est_tokens
+    if patterns._est_tokens is not native:
+        return
+
+    @functools.wraps(native)
+    def estimate(text):
+        if type(text) is str and text and text.isascii():
+            return max(1, round(len(text) / token_explain.OTHER_CHARS_PER_TOKEN))
+        return native(text)
+
+    patterns._est_tokens = estimate
 
 
 def _install_dsh_input_tracking() -> None:

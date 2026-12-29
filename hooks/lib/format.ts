@@ -2,7 +2,7 @@
 import type { RenderElement } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { displayText, fmtInt, quantity, UNKNOWN } from './display'
-export { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtTime, fmtSecs, quantity, stepsText, watchLabel } from './display'
+export { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtTime, fmtSecs, quantity, stepsText, sumMeasured, watchLabel } from './display'
 
 /** A file size: `512 B`, `1.0 KB`, `20 KB`, `1.2 MB`, `5.0 GB` (1024-based, one decimal under 10); `—` when not finite. */
 export function fmtBytes(n: number): string {
@@ -17,12 +17,6 @@ export function fmtBytes(n: number): string {
     unit++
   }
   return `${v < 9.95 ? v.toFixed(1) : String(Math.round(v))} ${units[unit]}`
-}
-
-/** A measured total requires every component; an absent component is never zero. */
-export function sumMeasured(values: readonly (number | null | undefined)[]): number | null {
-  if (!values.length || values.some(value => typeof value !== 'number' || !Number.isFinite(value))) return null
-  return (values as readonly number[]).reduce((sum, value) => sum + value, 0)
 }
 
 /** Known failures and unrecorded outcomes remain separate, including a true zero. */

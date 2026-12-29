@@ -450,6 +450,34 @@ describe('OpenCode command adapter', () => {
     } finally { h.cleanup() }
   })
 
+  test('a one-off command for the current session does not switch tabs behind a dialog', async () => {
+    const h = host()
+    try {
+      await h.command('pane')
+      const state = h.memory.get('ui-v1') as { tab: number }
+      state.tab = 2
+      h.rpc.run.mockResolvedValueOnce({ text: 'Workflow', sessionID: 'ses_current', tab: 'timeline' })
+      await h.command('timeline')
+      expect(state.tab).toBe(2)
+    } finally { h.cleanup() }
+  })
+
+  test('watch updates the live prompt while an imported capture is pinned and after closing it', async () => {
+    const h = host({ statusline: true, watch: true })
+    try {
+      h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture', path: '/saved.json' })
+      h.rpc.run.mockResolvedValueOnce({ text: 'File', snapshot: structuredClone(SNAPSHOT), sessionID: 'capture' })
+      await h.command('pane --session /saved.json')
+      for (const close of [false, true]) {
+        if (close) await h.command('pane close')
+        h.listeners.get('changed')!({ data: { sessionID: 'ses_current' } })
+        await Bun.sleep(450)
+        expect(h.rpc.snapshot).toHaveBeenCalledTimes(close ? 2 : 1)
+        expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ sessionID: 'ses_current', progressID: expect.any(String), useSynced: true })
+      }
+    } finally { h.cleanup() }
+  })
+
   test('a TUI scorecard without self synchronizes both other sessions and skips the current one', async () => {
     const h = host()
     try {
@@ -594,6 +622,10 @@ describe('OpenCode command adapter', () => {
       await h.command('label --max-steps 5')
       expect(h.rpc.run).toHaveBeenCalledTimes(3)
       expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      const state = h.memory.get('ui-v1') as { jobs: Record<string, { dialog: boolean; text: string }> }
+      expect(Object.values(state.jobs).filter(job => job.dialog).map(job => job.text)).toEqual(['Done'])
+      await h.command('last')
+      expect(h.rpc.run).toHaveBeenCalledTimes(3)
     } finally { h.cleanup() }
   })
 

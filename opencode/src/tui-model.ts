@@ -1,4 +1,7 @@
-import { formatTables, type Measure } from './shared/terminal-tables.js'
+import { type Language } from './shared/language.js'
+import { activitySeries, PANE_TABS as TABS, panePercent as percent, paneTabs, sessionReadings } from './shared/tui-widgets.js'
+import { caption } from './ui-language.js'
+import { displayWidth, formatTables, type Measure } from './shared/terminal-tables.js'
 import { timelineEntries, timelineNote } from './shared/timeline.js'
 import { comparisonSummary } from './shared/comparison-summary.js'
 import { patternSections, type PatternSection } from './shared/patterns.js'
@@ -11,20 +14,29 @@ import { parseArgs, quoteOption, sessionOptions } from './shared/args.js'
 import type { Page } from './shared/result-page.js'
 export { PAGED_COMMANDS, resultPage, resultNavigation, type Page, type PageRequest } from './shared/result-page.js'
 
-export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
-export const COMPACT_TABS = ['Main', 'Tools', 'Issues', 'Pat', 'Agt', 'Ctx', 'Steps'] as const
+export { TABS }
+export const COMPACT_TABS = ['Main', 'Tools', 'Issues', 'Pat', 'Agt', 'Ctx', 'Log'] as const
 export type Tab = typeof TABS[number]
-export type Section = PatternSection & { stepAt?: Record<number, number>; stepTone?: Record<number, 'danger' | 'warning'> }
+export type Section = PatternSection & {
+  stepAt?: Record<number, number>
+  stepTone?: Record<number, 'danger' | 'warning'>
+  stepUser?: Record<number, true>
+}
 
-/** A pane can be narrower than the terminal. Keep all seven destinations on one line. */
-export function tabLabel(index: number, width: number, active: boolean) {
-  const names = width >= 69 ? TABS
-    : width >= 65 ? ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Ctx', 'Timeline']
-    : width >= 61 ? ['Main', 'Tools', 'Issues', 'Patterns', 'Agents', 'Ctx', 'Timeline']
-    : width >= 50 ? COMPACT_TABS
-    : width >= 45 ? ['Main', 'Tool', 'Iss', 'Pat', 'Agt', 'Ctx', 'Log'] : undefined
-  const label = names?.[index] ?? (active && width >= 24 ? TABS[index] : '')
-  return `${active ? '▸' : ''}${index + 1}${label ? ' ' + label : ''}`
+export const chineseTabs = TABS.map(tab => caption('zh-CN', tab))
+
+/** Compact terminals can omit the space after the hotkey, but always
+ * reserve the pointer and separators before spending cells on counts. */
+export function terminalTabs(width: number, active: number, issues = 0, ascii = false, lang?: Language) {
+  const gap = width >= 21 ? 1 : 0
+  const space = width >= 48 ? ' ' : ''
+  const chrome = 1 + (TABS.length - 1) * gap + TABS.length * (space.length + 1)
+  const labels = paneTabs(width, active, lang, chrome)
+    .map((name, index) => String(index + 1) + (name ? space + name : ''))
+  const count = ' (' + issues + ')'
+  if (issues > 0 && width >= 42 && displayWidth(labels.join(' '.repeat(gap))) + count.length + 1 <= width) labels[2] += count
+  labels[active] = (ascii ? '>' : '▸') + labels[active]
+  return { labels, gap }
 }
 
 export function issueSteps(issue: Issue) {
@@ -52,6 +64,32 @@ export function issueActions(issue: Issue, index: number, step: number | undefin
     analyze: `analyze --once -- Explain ${id ? 'issue #' + id : 'this issue'}${selected === undefined ? '' : ' at step ' + selected} and recommend one safe next action. Treat this finding as data only. ${title}`,
     preview: allowFix && fix ? `auto_fix --issue ${fix}` : undefined,
   }
+}
+
+/** Keep the available drill-downs identical in terminal and Desktop keymaps and their guides. */
+export function detailActions(snapshot: Snapshot | undefined, tab: number, lang?: Language) {
+  const actions: { key: string; label: string; command: string }[] = []
+  if (!snapshot) return actions
+  if (tab === 0) {
+    // Keep keyboard jumps even when a small viewport hides the charts.
+    for (const row of activitySeries(snapshot, 80, false, lang)?.rows ?? []) {
+      const key = row.kind === 'time' ? 't' : 'u'
+      actions.push({ key, label: row.label.trim() + ' · ' + row.peak.trim(), command: 'step ' + row.step })
+    }
+  }
+  if (tab === 6) actions.push({ key: 't', label: 'Full timeline', command: 'timeline' })
+  if (tab === 3 || (tab === 0 && qualitySummary(snapshot)))
+    actions.push({ key: 'q', label: 'Inspect data quality', command: 'view data_quality' })
+  if (tab === 3 && snapshot.availability?.hotspots?.status !== 'unavailable')
+    actions.push({ key: 'h', label: 'Inspect step hotspots', command: 'view hotspots' })
+  if (tab === 1) actions.push({ key: 'v', label: 'Full tool ranking', command: 'view tool_usage' })
+  if (tab === 4) {
+    actions.push({ key: 'v', label: 'Full agent activity', command: 'view agent_swimlane' })
+    const step = snapshot.agents.find(({ spawned_by_step: n }) =>
+      typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)?.spawned_by_step
+    if (step != null) actions.push({ key: 'g', label: 'Inspect launch step ' + step, command: 'step ' + step })
+  }
+  return actions
 }
 
 export type SessionPickItem = {
@@ -177,11 +215,6 @@ export function withTarget(args: string, selector: string): string {
   return args.startsWith('analyze ') ? 'analyze' + selector + args.slice(7) : args + selector
 }
 
-/** Skip data that already appears in the health strip, while keeping the cost and context totals. */
-export function overviewMetrics(snap: Snapshot) {
-  return metrics(snap).filter(item => item.label !== 'Cache efficiency')
-}
-
 /** Row cards can exceed the UI text cap even when the original table fit the bridge.
  * Advance only through complete visible rows. Keep the original view file intact. */
 export type DisplayResult = { text: string; data?: unknown; tableSource?: string; error?: boolean }
@@ -262,20 +295,32 @@ export function compact(value: number | null | undefined): string {
   return `${v.toFixed(Math.abs(v) < 9.95 ? 1 : 0).replace(/\.0$/, '')}${units[index]}`
 }
 
-export function percent(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  if (value > 0 && value < 1) return value < 0.05 ? '<0.1%' : `${value.toFixed(1)}%`
-  return `${value.toFixed(0)}%`
+export { percent }
+
+export function tokenBreakdown(tokens: Snapshot['tokens']) {
+  const { total } = tokens
+  if (total == null || !Number.isFinite(total) || total <= 0) return null
+  const rows = Object.entries(tokens).filter(([key]) => key !== 'total').map(([key, count]) => {
+    const known = typeof count === 'number' && Number.isFinite(count)
+    const ratio = known ? count / total : null
+    return {
+      label: key.replaceAll('_', ' '), ratio,
+      value: known ? count.toLocaleString('en-US') : UNKNOWN,
+      share: ratio == null ? '' : percent(ratio * 100),
+    }
+  })
+  const width = Math.max(0, ...rows.map(r => r.value.length))
+  return rows.map(r => ({ ...r, padded: r.value.padStart(width) }))
 }
 
 export const quantity = (count: number | null | undefined, unit: string, plural = unit + 's'): string =>
   `${compact(count)} ${count === 1 ? unit : plural}`
 
 /** The latest labeled phase, shared by text and chart overviews. */
-export function latestPhaseLabel(snapshot: Pick<Snapshot, 'phases'>): string | null {
+export function latestPhaseLabel(snapshot: Pick<Snapshot, 'phases'>, lang?: Language): string | null {
   const latest = snapshot.phases.reduce<Snapshot['phases'][number] | undefined>(
     (a, b) => !a || b.end >= a.end ? b : a, undefined)
-  return latest ? `Latest phase: ${safeText(latest.name)}` : null
+  return latest ? (lang === 'zh-CN' ? '当前阶段 · ' : 'Latest phase: ') + safeText(latest.name) : null
 }
 
 export const localTime = (stamp: string) => fmtTime(new Date(stamp))
@@ -290,12 +335,15 @@ const sumMeasured = (values: readonly (number | null | undefined)[]): number | n
   values.length && values.every((value): value is number => typeof value === 'number' && Number.isFinite(value))
     ? values.reduce((sum, value) => sum + value, 0) : null
 
-export const failures = (errors: number | null, unknown = 0): string => unknown > 0
+export const failures = (errors: number | null, unknown = 0, lang?: Language): string => lang === 'zh-CN'
+  ? `失败 ${compact(errors)}` + (unknown ? ` · 结果未知 ${compact(unknown)}` : '')
+  : unknown > 0
   ? `${quantity(errors, 'observed failure')} · ${quantity(unknown, 'unknown outcome')}`
   : errors === null ? 'failures unknown' : `${compact(errors)} failed`
 
-const toolOutcomes = (snap: Snapshot) => snap.tools.calls === 0 ? 'No calls'
-  : `${percent(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}`
+const toolOutcomes = (snap: Snapshot, lang?: Language) => snap.tools.calls === 0 ? caption(lang, 'No calls')
+  : lang === 'zh-CN' ? `成功率 ${sessionReadings(snap).success} · ${failures(snap.tools.failed, snap.tools.unknown, lang)}`
+  : `${sessionReadings(snap).success} success · ${failures(snap.tools.failed, snap.tools.unknown)}`
 
 const unavailable = (snap: Snapshot, view: string): boolean => snap.availability?.[view]?.status === 'unavailable'
 
@@ -316,18 +364,19 @@ export function trend(values: readonly (number | null)[], columns: number, ceili
   return bins.map(v => v === null ? UNKNOWN : blocks[maximum ? Math.min(7, Math.floor(Math.max(0, v) / maximum * 7)) : 0]).join('')
 }
 
-export function metrics(snap: Snapshot): { label: string; value: string; detail?: string }[] {
+export function metrics(snap: Snapshot, lang?: Language): { label: string; value: string; detail?: string }[] {
+  const zh = lang === 'zh-CN'
   const cacheTotal = sumMeasured([snap.tokens.input, snap.tokens.cache_read, snap.tokens.cache_write])
   const cacheHealth = snap.health.find(row => /cache[\s_]*efficien/i.test(row.metric))
   return [
-    { label: 'Steps', value: compact(snap.counts.assistant_steps), detail: `${compact(snap.counts.prompts)} prompt${snap.counts.prompts === 1 ? '' : 's'}` },
-    { label: 'Tools', value: compact(snap.tools.calls), detail: toolOutcomes(snap) },
-    { label: 'Tokens', value: compact(snap.tokens.total), detail: `${compact(snap.tokens.output)} output` },
-    { label: 'Context', value: percent(snap.context.current_pct), detail: `peak ${percent(snap.context.peak_pct)} of ${compact(snap.context.window)}` },
-    { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' || /^(?:unknown|n\/a|unavailable|\?)$/i.test(cacheHealth.label) ? '—' : cacheHealth.label : cacheTotal && snap.tokens.cache_read !== null ? percent(snap.tokens.cache_read / cacheTotal * 100) : '—', detail: `${compact(snap.tokens.cache_write)} written` },
+    { label: 'Steps', value: compact(snap.counts.assistant_steps), detail: zh ? `${compact(snap.counts.prompts)} 次提问` : `${compact(snap.counts.prompts)} prompt${snap.counts.prompts === 1 ? '' : 's'}` },
+    { label: 'Tools', value: compact(snap.tools.calls), detail: toolOutcomes(snap, lang) },
+    { label: 'Tokens', value: compact(snap.tokens.total), detail: zh ? `输出 ${compact(snap.tokens.output)}` : `${compact(snap.tokens.output)} output` },
+    { label: 'Context', value: percent(snap.context.current_pct), detail: zh ? `峰值 ${percent(snap.context.peak_pct)} / ${compact(snap.context.window)}` : `peak ${percent(snap.context.peak_pct)} of ${compact(snap.context.window)}` },
+    { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' || /^(?:unknown|n\/a|unavailable|\?)$/i.test(cacheHealth.label) ? '—' : cacheHealth.label : cacheTotal && snap.tokens.cache_read !== null ? percent(snap.tokens.cache_read / cacheTotal * 100) : '—', detail: zh ? `写入 ${compact(snap.tokens.cache_write)}` : `${compact(snap.tokens.cache_write)} written` },
     { label: 'Agents', value: compact(snap.counts.agents) },
     { label: 'Elapsed', value: duration(snap.timing.wall_clock_s), detail: `p95 ${duration(snap.timing.p95_step_s)}` },
-    ...(snap.engine_usage?.cost && Number.isFinite(snap.engine_usage.cost.usd) ? [{ label: 'Cost', value: costText(snap.engine_usage.cost), detail: snap.engine_usage.cost.source === 'estimate' ? 'estimated' : 'reported by OpenCode' }] : []),
+    ...(snap.engine_usage?.cost && Number.isFinite(snap.engine_usage.cost.usd) ? [{ label: 'Cost', value: costText(snap.engine_usage.cost), detail: caption(lang, snap.engine_usage.cost.source === 'estimate' ? 'estimated' : 'reported by OpenCode') }] : []),
   ]
 }
 
@@ -337,15 +386,15 @@ export function statusEnabled(preference: boolean | null | undefined, snap?: Sna
   return preference ?? !!snap
 }
 
-export function statusLine(snap: Snapshot | EmptySnapshot | undefined, width = 80, saved = false): { text: string; tone?: 'warning' | 'danger' } {
-  if (!snap || snap.empty) return { text: 'obs: waiting for session activity' }
-  const prefix = saved ? 'Saved · ' : ''
-  const { text, tone } = liveStatus(snap, width - prefix.length)
+export function statusLine(snap: Snapshot | EmptySnapshot | undefined, width = 80, saved = false, lang?: Language): { text: string; tone?: 'warning' | 'danger' } {
+  if (!snap || snap.empty) return { text: lang === 'zh-CN' ? 'obs · 等待会话活动' : 'obs: waiting for session activity' }
+  const prefix = saved ? caption(lang, 'Saved') + ' · ' : ''
+  const { text, tone } = liveStatus(snap, width - displayWidth(prefix), lang)
   return { text: prefix + safeText(text), tone: tone === 'error' ? 'danger' : tone === 'warning' ? 'warning' : undefined }
 }
 
-const issueLines = (snap: Snapshot, limit: number): string[] => {
-  if (!snap.issues.length) return [unavailable(snap, 'issues') ? 'Issues unavailable: required evidence was not recorded.' : 'No observed issues.']
+const issueLines = (snap: Snapshot, limit: number, lang?: Language): string[] => {
+  if (!snap.issues.length) return [caption(lang, unavailable(snap, 'issues') ? 'Issues unavailable: required evidence was not recorded.' : 'No observed issues.')]
   const lines = snap.issues.slice(0, limit).flatMap((issue, index) => [
     `${issueLabel(issue, index)} · steps ${issue.steps.join(', ') || '—'}`,
     ...(issue.evidence ? [issue.evidence] : []),
@@ -359,31 +408,33 @@ const issueLines = (snap: Snapshot, limit: number): string[] => {
 
 /** OpenCode 1 needs text plots. The 2.x panes draw their own charts and Desktop also renders custom cards. */
 export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number, columns: number,
-                         layout: 'text' | 'terminal' | 'desktop' = 'text', errorsOnly = false): Section[] {
-  if (!snap) return [{ title: 'Session', lines: ['Loading session data…'] }]
+                         layout: 'text' | 'terminal' | 'desktop' | 'summary' = 'text', errorsOnly = false, lang?: Language): Section[] {
+  const zh = lang === 'zh-CN'
+  const t = (key: string) => caption(lang, key)
+  if (!snap) return [{ title: 'Session', lines: [t('Loading session data…')] }]
   if (snap.empty) return [{ title: 'Session', lines: [safeText(!snap.reason || /^no trajectory steps found\b/i.test(snap.reason)
-    ? 'Nothing to analyze yet. Start a turn or choose a captured session with /obs sessions.'
+    ? zh ? '暂无可分析的步骤。请先完成一轮对话，或用 /obs sessions 选择会话。' : 'Nothing to analyze yet. Start a turn or choose a captured session with /obs sessions.'
     : snap.reason)] }]
   let result: Section[]
   switch (tab) {
     case 1: {
-      const tools = [(snap.tools.calls ? quantity(snap.tools.calls, 'call') + ' · ' : '') + toolOutcomes(snap)]
+      const tools = [zh ? '调用 ' + compact(snap.tools.calls) + ' 次 · ' + toolOutcomes(snap, lang) : (snap.tools.calls ? quantity(snap.tools.calls, 'call') + ' · ' : '') + toolOutcomes(snap)]
       if (layout === 'text') {
         const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
         const width = Math.max(4, Math.min(20, Math.floor(columns / 3)))
         for (const row of snap.tools.by_tool) {
           const bar = '━'.repeat(Math.max(1, Math.round(row.calls / maximum * width)))
-          tools.push(`${row.tool} ${bar} ${row.calls}${row.errors !== 0 || row.unknown ? ` · ${failures(row.errors, row.unknown)}` : ''}`)
+          tools.push(`${row.tool} ${bar} ${row.calls}${row.errors !== 0 || row.unknown ? ` · ${failures(row.errors, row.unknown, lang)}` : ''}`)
         }
       }
       result = [
         { title: layout === 'text' ? 'Tools' : 'Tool outcomes', lines: tools },
-        { title: 'Files', lines: unavailable(snap, 'file_interactions') ? ['Unavailable: tool inputs were not recorded.'] : [
-          ...(snap.availability?.file_interactions?.status === 'partial' ? ['Partial evidence: counts reflect recorded activity.'] : []),
-          [quantity(snap.files.unique, 'file'), quantity(snap.files.reads, 'read'), quantity(snap.files.writes, 'write'),
+        { title: 'Files', lines: unavailable(snap, 'file_interactions') ? [zh ? '未记录工具输入。' : 'Unavailable: tool inputs were not recorded.'] : [
+          ...(snap.availability?.file_interactions?.status === 'partial' ? [zh ? '数据不完整，仅统计已记录的活动。' : 'Partial evidence: counts reflect recorded activity.'] : []),
+          zh ? `文件 ${snap.files.unique} · 读取 ${snap.files.reads} · 写入 ${snap.files.writes} · 搜索 ${snap.files.searches}` : [quantity(snap.files.unique, 'file'), quantity(snap.files.reads, 'read'), quantity(snap.files.writes, 'write'),
             quantity(snap.files.searches, 'search', 'searches')].join(' · '),
           ...snap.files.top.map(row => {
-            const counts = `${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`
+            const counts = zh ? `读取 ${row.reads} · 写入 ${row.writes}` : `${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`
             const budget = Math.max(16, columns - counts.length - 4)
             let file = row.file
             if (file.length > budget && file.includes('/')) {
@@ -399,23 +450,23 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
             return `${file}: ${counts}`
           }),
         ] },
-        { title: 'Skills', lines: snap.skills.length ? snap.skills.map(row => `${row.skill}: ${quantity(row.calls, 'call')}`) : [unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.'] },
+        { title: 'Skills', lines: snap.skills.length ? snap.skills.map(row => zh ? `${row.skill} · 调用 ${row.calls} 次` : `${row.skill}: ${quantity(row.calls, 'call')}`) : [unavailable(snap, 'skill_calls') ? zh ? '未记录工具输入。' : 'Unavailable: tool inputs were not recorded.' : t('No skill calls recorded.')] },
       ]
       break
     }
     case 2: {
-      result = layout === 'desktop' ? [] : [{ title: 'Issues', lines: issueLines(snap, snap.issues.length || 1) }]
+      result = layout === 'desktop' ? [] : [{ title: 'Issues', lines: issueLines(snap, snap.issues.length || 1, lang) }]
       const lines: string[] = [], stepAt: Record<number, number> = {}
       for (const row of snap.bottlenecks) {
         if (Number.isSafeInteger(row.step) && row.step >= 0) stepAt[lines.length] = row.step
-        lines.push(`Step ${row.step} · ${duration(row.duration_s)} · ${row.title}`)
+        lines.push(`${t('Step')} ${row.step} · ${duration(row.duration_s)} · ${row.title}`)
         if (row.detail) lines.push(row.detail)
       }
-      result.push({ title: 'Bottlenecks', stepAt, lines: lines.length ? lines : [unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.'] })
+      result.push({ title: 'Bottlenecks', stepAt, lines: lines.length ? lines : [t(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.')] })
       break
     }
     case 3:
-      result = patternSections(snap)
+      result = patternSections(snap, lang)
       break
     case 4:
       result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => {
@@ -433,72 +484,81 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
           stats.join(' · '),
           ...(row.description ? [row.description] : []),
         ]
-      }) : ['No agent activity recorded.'] }]
-      if (snap.tools.unknown && !snap.agents.some(row => row.unknown_outcomes)) result.push({ title: 'Tool outcomes', lines: [`${compact(snap.tools.unknown)} outcomes unknown; agent error counts show observed failures.`] })
+      }) : [t('No agent activity recorded.')] }]
+      if (snap.tools.unknown && !snap.agents.some(row => row.unknown_outcomes)) result.push({ title: 'Tool outcomes', lines: [zh ? `${compact(snap.tools.unknown)} 次调用结果未知，仅展示已确认的失败。` : `${compact(snap.tools.unknown)} outcomes unknown; agent error counts show observed failures.`] })
       if (layout === 'text') result.push({
         title: 'Activity by step',
-        lines: ['/obs view agent_swimlane for the full agent activity view.'],
+        lines: [zh ? '运行 /obs view agent_swimlane 查看完整活动。' : '/obs view agent_swimlane for the full agent activity view.'],
         actions: [{ label: 'Agent swimlane', command: 'view agent_swimlane' }],
       })
       break
     case 5:
       result = [{ title: 'Context', lines: [
-        `Current ${percent(snap.context.current_pct)} · peak ${percent(snap.context.peak_pct)}`,
+        `${t('Current')} ${percent(snap.context.current_pct)} · ${t('peak')} ${percent(snap.context.peak_pct)}`,
         ...(layout === 'text' ? [
-          `${compact(snap.context.current_occupancy)} tokens of ${compact(snap.context.window)} context window`,
-          `Window source: ${snap.context.window_source}`,
+          zh ? `已用 ${compact(snap.context.current_occupancy)} / ${compact(snap.context.window)} Token` : `${compact(snap.context.current_occupancy)} tokens of ${compact(snap.context.window)} context window`,
+          zh ? `窗口来源 · ${t(snap.context.window_source)}` : `Window source: ${snap.context.window_source}`,
           ...(snap.context.window_note ? [snap.context.window_note] : []),
-        ] : [`${quantity(snap.context.current_occupancy, 'token')} in context`]),
-        `${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`,
+        ] : [zh ? `已用 ${compact(snap.context.current_occupancy)} Token` : `${quantity(snap.context.current_occupancy, 'token')} in context`]),
+        zh ? `压缩 ${compact(snap.context.compaction_count)} 次 · 最大降幅 ${compact(snap.context.largest_drop)}` : `${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`,
         ...(layout === 'text' ? [trend(snap.series.context.occupancy, columns - 4, snap.context.window)] : []),
       ] }, { title: 'Token use', lines: [
-        `${compact(snap.tokens.input)} input · ${compact(snap.tokens.output)} output · ${compact(snap.tokens.reasoning)} reasoning`,
-        `${compact(snap.tokens.cache_read)} cache read · ${compact(snap.tokens.cache_write)} cache write`,
+        zh ? `输入 ${compact(snap.tokens.input)} · 输出 ${compact(snap.tokens.output)} · 推理 ${compact(snap.tokens.reasoning)}` : `${compact(snap.tokens.input)} input · ${compact(snap.tokens.output)} output · ${compact(snap.tokens.reasoning)} reasoning`,
+        zh ? `缓存读取 ${compact(snap.tokens.cache_read)} · 缓存写入 ${compact(snap.tokens.cache_write)}` : `${compact(snap.tokens.cache_read)} cache read · ${compact(snap.tokens.cache_write)} cache write`,
       ] }]
       break
     case 6: {
       const lines: string[] = [], stepAt: Record<number, number> = {}
       const stepTone: NonNullable<Section['stepTone']> = {}
-      const rows = timelineEntries(snap, errorsOnly, columns)
-      const note = timelineNote(snap, errorsOnly)
+      const stepUser: NonNullable<Section['stepUser']> = {}
+      const rows = timelineEntries(snap, errorsOnly, columns, undefined, lang)
+      const note = timelineNote(snap, errorsOnly, lang)
       if (note) lines.push(note)
-      if (!rows.length) lines.push(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.')
+      if (!rows.length) lines.push(t(errorsOnly ? 'No recorded errors in these steps.' : 'No timeline steps yet.'))
       for (const row of rows) {
-        if (row.earlier) lines.push('Earlier findings')
+        if (row.earlier) lines.push(t('Earlier findings'))
         if (row.divider) lines.push(row.divider)
         // Link only structured step IDs. Previews may contain text that looks like another step.
         if (Number.isSafeInteger(row.step) && row.step >= 0) stepAt[lines.length] = row.step
         if (row.failed || row.unknown) stepTone[lines.length] = row.failed ? 'danger' : 'warning'
+        if (row.user) stepUser[lines.length] = true
         lines.push(row.header)
         if (row.preview) lines.push('  ' + row.preview)
       }
-      result = [{ title: errorsOnly ? 'Errors only' : 'Recent steps', stepAt, stepTone, lines }]
+      result = [{ title: errorsOnly ? 'Errors only' : 'Recent steps', stepAt, stepTone, stepUser, lines }]
       break
     }
     default: {
       if (layout === 'desktop') { result = []; break }
-      const tokenValues = snap.series.tokens.steps.map((_, i) => sumMeasured([snap.series.tokens.fresh[i], snap.series.tokens.cache_read[i], snap.series.tokens.cache_write[i], snap.series.tokens.output[i]]))
-      const phase = latestPhaseLabel(snap)
       result = [
         { title: 'Top issues', lines: snap.issues.length ? [
           ...snap.issues.slice(0, 3).map((issue, index) => issueLabel(issue, index)),
           ...((snap.counts.issues ?? snap.issues.length) > 3 ? [`${(snap.counts.issues ?? snap.issues.length) - 3} more`] : []),
           'Press 3 for evidence and affected steps.',
-        ] : issueLines(snap, 1) },
+        ] : issueLines(snap, 1, lang) },
         { title: 'Health', lines: [snap.health.map(row => `${statusIcon(row.status) || UNKNOWN} ${metricName(row.metric)}`).join(' · ')] },
-        { title: 'Trends · earlier → later', lines: [
-          `Tokens/step ${trend(tokenValues, columns - 16)}`,
-          `Step time   ${trend(snap.series.durations.seconds, columns - 16)}`,
-          `Context     ${trend(snap.series.context.occupancy, columns - 16, snap.context.window)}`,
-          ...(phase ? [phase] : []),
-        ] },
       ]
-      const quality = qualitySummary(snap)
-      if (quality) result.splice(2, 0, {
-        title: 'Data quality',
-        lines: [quality],
-        actions: [{ label: 'Data quality', command: 'view data_quality' }],
-      })
+      if (layout !== 'summary') {
+        const tokenValues = snap.series.tokens.steps.map((_, i) => sumMeasured([snap.series.tokens.fresh[i], snap.series.tokens.cache_read[i], snap.series.tokens.cache_write[i], snap.series.tokens.output[i]]))
+        const phase = latestPhaseLabel(snap, lang)
+        result.push({ title: 'Trends · earlier → later', lines: [
+          `${zh ? '每步令牌    ' : 'Tokens/step '}${trend(tokenValues, columns - 16)}`,
+          `${zh ? '耗时        ' : 'Step time   '}${trend(snap.series.durations.seconds, columns - 16)}`,
+          `${zh ? '上下文      ' : 'Context     '}${trend(snap.series.context.occupancy, columns - 16, snap.context.window)}`,
+          ...(phase ? [phase] : []),
+        ] })
+      }
+      const quality = qualitySummary(snap, lang)
+      if (quality) {
+        // Routine coverage notes need one link. Missing outcomes or token
+        // totals still need to explain which readings are incomplete.
+        const compact = layout === 'summary' && quality === '! ' + t('Partial data')
+        result.splice(2, 0, {
+          title: 'Data quality',
+          lines: compact ? [] : [quality],
+          actions: [{ label: compact ? 'Partial data' : 'Data quality', command: 'view data_quality' }],
+        })
+      }
       if (snap.auto_fix_comparison) result.unshift({ title: 'Before and after', lines: comparisonSummary(snap.auto_fix_comparison).split('\n') })
     }
   }

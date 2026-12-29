@@ -455,6 +455,20 @@ describe('Desktop command coordination', () => {
     } finally { ui.dispose() }
   })
 
+  test('watch never refreshes a pinned session, even when a live event is already queued', async () => {
+    const h = connection(), { ui } = controller()
+    try {
+      ui.schedule(h.origin)
+      ui.view(h.origin).selected = { id: 'ses_saved' }
+      await Bun.sleep(400)
+      ui.schedule(h.origin)
+      await Bun.sleep(400)
+      expect(h.rpc.snapshot).not.toHaveBeenCalled()
+      await ui.refreshPane(h.origin)
+      expect(h.rpc.snapshot.mock.calls[0]?.[0]).toMatchObject({ sessionID: 'ses_saved' })
+    } finally { ui.dispose() }
+  })
+
   test('following a saved capture preserves explicit selectors and leaves setup commands sessionless', async () => {
     const h = connection(), { ui } = controller()
     h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: '/server/capture.json' })
@@ -621,6 +635,7 @@ describe('Desktop command coordination', () => {
       expect(h.rpc.run).toHaveBeenCalledTimes(1)
       expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: job.id })
       expect(ui.jobs.get(job.id)?.text).toContain('Cancelled: no model call was made.')
+      expect(ui.view(h.origin).latest).toBeUndefined()
     } finally { ui.dispose() }
   })
 
@@ -1166,6 +1181,11 @@ describe('built Desktop GUI contract', () => {
       expect(current()?.label).toContain('$1.42')
       expect(current()?.label).toContain('7 failed')
       expect(pill.show({ session: h.sessionB })).toBeUndefined()
+      h.a.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_saved', path: '/private/capture.json' })
+      h.a.rpc.run.mockResolvedValueOnce({ text: 'Saved', sessionID: 'capture_saved', snapshot: structuredClone(h.a.snapshot) })
+      await h.command('pane --session /private/capture.json')
+      expect(h.a.rpc.resolve.mock.calls.at(-1)?.[0]).toMatchObject({ selector: '/private/capture.json' })
+      expect(current()).toBeUndefined()
       h.a.snapshot.tools.failed = 0
       h.a.snapshot.context.current_pct = 81
       await h.command()
@@ -1297,4 +1317,29 @@ test('Desktop routes setup phases to the owning snapshot and cancels without a w
     expect(await ui.refresh(h.origin)).toBe('success')
     expect(ui.error(h.origin)).toBeUndefined()
   } finally { ui.dispose() }
+})
+
+test('Electron keeps the UI language local to this instance and never invokes the server for a switch', async () => {
+  const h = desktop()
+  try {
+    await h.command('/obs language zh-CN')
+    expect(h.notify.mock.calls.at(-1)?.[0]).toMatchObject({ description: expect.stringContaining('简体中文') })
+    await h.command('lang en')
+    expect(h.notify.mock.calls.at(-1)?.[0]).toMatchObject({ description: expect.stringContaining('Interface language') })
+    expect(h.a.rpc.run).not.toHaveBeenCalled()
+    expect(h.a.rpc.snapshot).not.toHaveBeenCalled()
+    expect(h.dialogs).not.toHaveBeenCalled()
+  } finally { h.dispose() }
+})
+
+test('Electron localizes the approval controls and preserves the exact model plan', async () => {
+  const h = desktop()
+  try {
+    await h.command('lang zh')
+    h.a.rpc.run.mockResolvedValueOnce({ text: 'Plan', confirmation: { id: 'plan', title: 'Confirm', message: '5 calls · custom-model' } })
+    h.confirm.mockResolvedValueOnce(false)
+    await h.command('label --max-steps 5')
+    expect(h.confirm.mock.calls[0]?.[0]).toMatchObject({ description: '5 calls · custom-model', confirm: '运行', cancel: '取消' })
+    expect(h.a.rpc.run).toHaveBeenCalledTimes(1)
+  } finally { h.dispose() }
 })

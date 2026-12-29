@@ -313,7 +313,8 @@ def issue_actions(run: Trajectory, rows: list[dict], *, live: bool) -> list[dict
         category = category_for(issue)
         guide = guidance_for(issue)
         number = numbers.get((issue.source_id, issue.kind, issue.title, tuple(issue.steps)))
-        actions.append({"issue_id": number, "category": category, "suggestion": guide.fix[0],
+        actions.append({"issue_id": number, "category": category, "title_zh": guide.title[1],
+                        "suggestion": guide.fix[0], "suggestion_zh": guide.fix[1],
                         "auto_fix_id": number if live and guide.auto_fix and category != applied else None})
     return actions
 

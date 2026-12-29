@@ -351,12 +351,30 @@ def normalize(payload: Any) -> Any:
             "_trajviz_obs_normalizer_version": NORMALIZER_VERSION}
 
 
+def _confirmed_idle(result: dict, clock: dict, end: float) -> float | None:
+    """Desktop retains the previous busy timestamp even after the turn has ended."""
+    idle, busy = clock.get("idle"), clock.get("busy")
+    if not _number(idle) or not end <= idle <= clock["updated"]:
+        return None
+    if busy and (not _number(busy) or not clock["created"] <= busy < idle):
+        return None
+    # The normalized steps omit idle events. Require corroboration in the
+    # native root stream, never an earlier turn's marker or a child's idle.
+    messages = _list(_dict(result.get(NATIVE_KEY)).get("messages"))
+    last = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("type") in {
+        "idle", "busy", "user", "assistant", "shell", "compaction", "skill"}), {})
+    if (last.get("type") == "idle" and last.get("outcome") in {"succeeded", "failed", "interrupted"}
+            and _dict(last.get("time")).get("created") == idle):
+        return idle
+    return None
+
+
 def _trim_metadata_tail(result: dict) -> None:
     """OpenCode imports and renames can update an old session's write clock."""
     timing = _dict(result.get("timing"))
     clock = _dict(_dict(result.get("info")).get("time"))
     created, updated = clock.get("created"), clock.get("updated")
-    if (not timing.get("started_at") or not timing.get("finished_at") or clock.get("busy")
+    if (not timing.get("started_at") or not timing.get("finished_at")
             or not _number(created) or not _number(updated)):
         return
     # The normalized family is in creation order. Keep gaps between turns
@@ -379,15 +397,21 @@ def _trim_metadata_tail(result: dict) -> None:
             settled[sid] = _number(finish) and finish >= start
             if settled[sid]:
                 end = max(end, finish)
-    # Allow a minute for normal host finalization. Only discard long idle
-    # tails after the last observed completion, never the native timestamps.
-    if settled and all(settled.values()) and end > created and updated - end > 60_000:
-        try:
-            finished = datetime.fromtimestamp(end / 1000, tz=UTC).isoformat()
-        except (OSError, OverflowError, ValueError):
-            return
-        timing["total_duration"] = round((end - created) / 1000, 3)
-        timing["finished_at"] = finished
+    if not settled or not all(settled.values()) or end <= created:
+        return
+    idle = _confirmed_idle(result, clock, end)
+    if idle is not None:
+        end = idle
+    elif clock.get("busy") or updated - end <= 60_000:
+        # Without a verified idle boundary, keep active sessions and allow
+        # a minute for normal host finalization on older imports.
+        return
+    try:
+        finished = datetime.fromtimestamp(end / 1000, tz=UTC).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return
+    timing["total_duration"] = round((end - created) / 1000, 3)
+    timing["finished_at"] = finished
 
 
 def install() -> None:

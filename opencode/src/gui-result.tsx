@@ -3,6 +3,8 @@ import { resultFragments } from './presentation.js'
 import { parseArgs } from './shared/args.js'
 import { tableBlocks } from './shared/terminal-tables.js'
 import { safeText, sessionPickerItems } from './tui-model.js'
+import { caption } from './ui-language.js'
+import type { Language } from './shared/language.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 export const resultStyles = `
@@ -77,6 +79,7 @@ const tables = new Set(['view', 'issues', 'health', 'patterns', 'agents', 'conte
 const replies = new Set(['analyze', 'fixes', 'brief'])
 
 export function DesktopResult(props: {
+  lang?: Language
   text: string
   args: string
   snapshot?: Snapshot | EmptySnapshot
@@ -87,17 +90,17 @@ export function DesktopResult(props: {
   const content = () => {
     const { sub } = parseArgs(props.args)
     const model = replies.has(sub)
-    const text = safeText(props.text || 'Loading…')
+    const text = safeText(props.text || caption(props.lang, 'Loading…'))
     if (sub === 'sessions' && props.onOpenSession) {
       const picks = sessionPickerItems(props.data, props.args, props.currentSessionID)
       if (picks.length) {
         const open = props.onOpenSession
-        return <div class="obs-session-list" role="list" aria-label="Sessions">
-          <p class="obs-small obs-muted">Select a session to open in the live pane:</p>
+        return <div class="obs-session-list" role="list" aria-label={props.lang === 'zh-CN' ? '会话列表' : 'Sessions'}>
+          <p class="obs-small obs-muted">{caption(props.lang, 'Select a session to open in the live pane:')}</p>
           <For each={picks}>{item =>
             <button type="button" class="obs-button obs-session-pick" onClick={() => open(item.command)}>
               <span class={`obs-session-pick-title${item.current ? ' obs-tone-info' : ''}`}>
-                {item.current ? '● ' : ''}{item.title}{item.current ? ' · current' : ''}
+                {item.current ? '● ' : ''}{item.title}{item.current ? props.lang === 'zh-CN' ? ' · 当前' : ' · current' : ''}
               </span>
               {item.meta ? <span class="obs-session-pick-meta">{item.meta}</span> : null}
             </button>

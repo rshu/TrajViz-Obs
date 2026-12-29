@@ -106,4 +106,11 @@ test('sessions picker validates IDs for native and capture lists and renders cli
   expect(html).toContain('obs-session-pick')
   expect(html).toContain('Live work')
   expect(html).toContain('Earlier run')
+  const zh = renderToString(() => DesktopResult({
+    lang: 'zh-CN', args: 'sessions', text: 'OpenCode sessions', currentSessionID: 'ses_cur',
+    data: [{ id: 'ses_cur', title: 'Live work' }], onOpenSession: () => {},
+  }))
+  expect(zh).toContain('选择要在实时面板中打开的会话')
+  expect(zh).toContain('Live work')
+  expect(zh).toContain(' · 当前')
 })

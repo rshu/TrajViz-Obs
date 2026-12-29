@@ -2,6 +2,7 @@ import { expect, mock, test, type Engine, type MockClock } from 'claude-code/tes
 import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, PaneOpenArgs, RenderSurface, UiOpenResult } from 'claude-code'
 import { parseArgs } from './lib/args'
+import { localizedPageLabel } from '../shared/language'
 import { SNAPSHOT } from './testdata/snapshot'
 import { PARTIAL_SNAPSHOT } from './testdata/quality'
 import { adjacentTab, paneShortcut, PANE_USAGE_TIMEOUT_MS } from './render/pane'
@@ -21,7 +22,8 @@ const BREAKDOWN = {
     breakdown: {
       categories: [
         { name: 'System prompt', tokens: 12_000, color: 'promptBorder', isDeferred: false, kind: 'used' },
-        { name: 'Messages', tokens: 228_000, color: 'inactive', isDeferred: false, kind: 'used' },
+        { name: 'MCP tools', tokens: 262, color: 'inactive', isDeferred: false, kind: 'used' },
+        { name: 'Messages', tokens: 227_738, color: 'inactive', isDeferred: false, kind: 'used' },
         { name: 'Free space', tokens: 760_000, color: 'permission', isDeferred: false, kind: 'free' },
       ],
       totalTokens: 240_000,
@@ -140,16 +142,19 @@ const obs = ($: { command: { run: (args: never) => Promise<{ text?: string }> } 
   $.command.run({ command: 'obs', args, origin: { kind: 'composer' }, presentation } as never).then(r => r.text ?? '')
 
 /** The pane as a surface mounts it, `bodyColumns` wide. */
-const pane = (surface: RenderSurface, bodyColumns: number) =>
+const pane = (surface: RenderSurface, bodyColumns: number, placement: 'dock' | 'inline' | 'full' = 'dock', bodyRows = 40) =>
   ({
     plugin: 'trajviz-obs',
     surface,
     component: 'Pane',
     requestId: 'obs',
-    props: { title: 'obs', isFocused: true, bodyColumns, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+    props: { title: 'obs', isFocused: true, bodyColumns, placement, scroll: { offset: 0, bodyRows }, view: {} },
   }) as const
 
 const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline']
+// The Claude host flattens nested Text nodes and drops their keys. Count only
+// composed fill + track rows, excluding their individual spans and separators.
+const GAUGE = /^━+─+ *$/
 
 function gate() {
   let start: () => void = () => {}
@@ -378,17 +383,30 @@ test('docked pane keys wrap around without taking confirmation focus or overridi
   expect(paneShortcut({ ...pane, key: 'j' }, 'issues')).toBeUndefined()
   expect(paneShortcut({ ...pane, key: 'j' }, 'detail')).toBe('pane:scrollDown')
   expect(paneShortcut({ ...pane, key: 'k' }, undefined)).toBe('pane:scrollUp')
+  expect(paneShortcut({ ...pane, key: 'tab', shift: true }, 'issues', true)).toBe('stay')
+  expect(paneShortcut({ ...pane, key: 'j' }, 'issues', true)).toBe('pane:scrollDown')
+  expect(paneShortcut({ ...pane, key: 'escape' }, 'detail', true)).toBe('hideKeys')
+  expect(paneShortcut({ ...pane, key: 'escape' }, 'review', true)).toBe('cancel')
+  expect(paneShortcut({ ...pane, key: 'escape', ctrl: true }, undefined, true)).toBeUndefined()
   expect(paneShortcut({ ...pane, key: 'k', ctrl: true }, undefined)).toBeUndefined()
   expect(paneShortcut({ ...pane, key: 'tab', meta: true }, undefined)).toBeUndefined()
+  for (let n = 1; n <= 7; n++) {
+    const digit = { ...pane, key: String(n) }
+    expect(paneShortcut(digit, 'issues', false, true)).toBe(n)
+    expect(paneShortcut(digit, undefined)).toBeUndefined()
+    expect(paneShortcut(digit, 'review', false, true)).toBeUndefined()
+    expect(paneShortcut(digit, undefined, true, true)).toBeUndefined()
+    expect(paneShortcut({ ...digit, ctrl: true }, undefined, false, true)).toBeUndefined()
+  }
 })
 
-test('the pane draws the latest snapshot with its tabs, on terminal and desktop', async ($, on) => {
+test('the expanded terminal and desktop show the complete snapshot with all seven tabs', async ($, on) => {
   host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount(pane(surface, 80))
+    const ui = await $.ui.mount(pane(surface, 80, surface === 'terminal' ? 'full' : 'dock'))
     // The tab bar: seven plain Buttons with hotkeys 1–7, the open one primary.
     for (const [i, label] of TABS.entries()) {
       const tab = await ui.find({ key: `tab:${i + 1}` })
@@ -401,21 +419,76 @@ test('the pane draws the latest snapshot with its tabs, on terminal and desktop'
     expect((await ui.find({ key: 'refresh' }))?.props).toMatchObject({ hotkey: 'r' })
     expect((await ui.find({ key: 'watch' }))?.props).toMatchObject({ hotkey: 'w', label: 'Watch: On' })
     expect((await ui.find({ key: 'dashboard' }))?.props).toMatchObject({ hotkey: 'd' })
-    // The overview uses aligned metrics and compact trends at every dock width.
-    expect(await ui.find({ type: 'Text', text: /Tool success 96%/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /✓ 96%, 7 failed/ })).toBeDefined()
+    // The expanded view includes the aligned metrics, trends and phase history.
+    expect(await ui.find({ type: 'Text', text: /Tool success 96\.4%/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /✓ 96\.4%, 7 failed/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^24%$/ })).toBeDefined()
     expect(await ui.find({ key: 'pane-metrics' })).toBeDefined()
+    expect(await ui.findAll({ type: 'Text', text: GAUGE })).toHaveLength(2)
+    expect(await ui.find({ type: 'Text', text: 'Cache read' })).toBeDefined()
+    expect(await ui.findAll({ type: 'Text', text: '95%' })).toHaveLength(1)
     expect(await ui.find({ type: 'Text', text: /^Phases .*explore .*→ implement .*→ verify/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Edit loop on hooks\/lib\/state\.ts/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /skipped sub-agent log/ }))?.props['color']).toBe('warning')
     for (const key of ['tokens', 'durations', 'context']) expect(await ui.find({ key: `trend:${key}` })).toBeDefined()
     expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
     // The footer exposes freshness and watch state without repeating the metrics above.
-    expect(await ui.find({ type: 'Text', text: /^Updated \d\d:\d\d:\d\d(?: · Esc to return to prompt)? · \/obs help$/ })).toBeDefined()
+    const footer = surface === 'terminal' ? /^Updated \d\d:\d\d:\d\d · Esc restore$/ : /^Updated \d\d:\d\d:\d\d · \/obs help$/
+    expect(await ui.find({ type: 'Text', text: footer })).toBeDefined()
+    expect(!!await ui.find({ key: 'show-keys' })).toBe(surface === 'terminal')
     await ui.unmount()
   }
+})
+
+test('the focused keyboard guide replaces pane actions and preserves the selected issue and review', async ($, on) => {
+  const h = host(on, [ACTIONABLE])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 40))
+  expect((await ui.find({ key: 'show-keys' }))?.props.hotkey).toBe('?')
+  const usageReads = h.usageArgs.length
+  await ui.press({ key: 'show-keys' })
+  expect(h.usageArgs).toHaveLength(usageReads)
+  expect((await ui.find({ key: 'hide-keys' }))?.props.hotkey).toBe('?')
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: /^a +Preview #3/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^e +Step 0/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Scroll down/ })).toBeDefined()
+  await ui.press({ key: 'hide-keys' })
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'issue-next' })
+  await ui.press({ key: 'show-keys' })
+  expect(await ui.find({ type: 'Text', text: /^e +Step 139/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /previous issue/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Preview/ })).toBeUndefined()
+  await ui.press({ key: 'hide-keys' })
+  expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 139')
+  await ui.press({ key: 'ask-ai' })
+  expect(await ui.find({ key: 'show-keys' })).toBeUndefined()
+  expect((await ui.find({ key: 'cancel' }))?.props.autoFocus).toBe(true)
+  await ui.press({ key: 'cancel' })
+  expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot'])
+  await ui.unmount()
+})
+
+test('full-screen and pinned keyboard guides omit unavailable actions and reset on blur', async ($, on) => {
+  host(on, [{ ...ACTIONABLE, transcript: { ...ACTIONABLE.transcript, session_id: 'other', path: '/outside/my run.jsonl' } }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'pane --session other')
+  const event = pane('terminal', 56)
+  const ui = await $.ui.mount({ ...event, props: { ...event.props, placement: 'full' } })
+  await ui.press({ key: 'show-keys' })
+  expect((await ui.find({ key: 'hide-keys' }))?.props.label).toBe('Back')
+  expect(await ui.find({ type: 'Text', text: /^0 +Return to live/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Esc|Tab|watch|Preview|Scroll down/ })).toBeUndefined()
+  await ui.redraw({ ...event.props, isFocused: false })
+  expect(await ui.find({ key: 'show-keys' })).toBeUndefined()
+  expect(await ui.find({ key: 'hide-keys' })).toBeUndefined()
+  await ui.redraw(event.props)
+  expect(await ui.find({ key: 'unpin' })).toBeDefined()
+  await ui.unmount()
 })
 
 /** Opens tab `n` as a hotkey does (a press on a mounted pane) and mounts the pane afresh on it. */
@@ -450,7 +523,11 @@ test('Patterns opens only the cited steps in order and returns to the same pane'
   expect(await ui.find({ key: 'step-next' })).toBeUndefined()
   expect((await ui.find({ key: 'back' }))?.props.label).toBe('Patterns')
   await ui.press({ key: 'back' })
-  expect(await ui.find({ key: 'pattern:0:142' })).toBeDefined()
+  expect((await ui.find({ key: 'pattern:0:142' }))?.props.hotkey).toBe('e')
+  await ui.press({ key: 'citation-prev' })
+  expect((await ui.find({ key: 'pattern:0:0' }))?.props.hotkey).toBe('e')
+  await ui.press({ key: 'citation-prev' })
+  expect((await ui.find({ key: 'pattern:0:142' }))?.props.hotkey).toBe('e')
   await ui.unmount()
 })
 
@@ -588,15 +665,16 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
   expect(await ui.find({ type: 'Text', text: /steps 140, 142, 144/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Edit: hooks\/lib\/state\.ts/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /same file was edited 6 times/ })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: /2. claude plugin validate failed/ }))?.props['color']).toBe('error')
-  expect(await ui.find({ type: 'Text', text: /step 231 3m04s/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^× 2\. claude plugin validate failed/ }))?.props.weight).toBe('regular')
+  expect((await ui.find({ type: 'Text', text: /^× $/ }))?.props.color).toBe('error')
+  expect(await ui.find({ type: 'Text', text: /Step 231  3m04s/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
   await ui.unmount()
 
   // Tools: the totals, the bars and the files.
   ui = await openTab($, 2)
-  expect(await ui.find({ type: 'Text', text: /^196 calls · Tool success 96% · 7 failed$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^196 calls · Tool success 96\.4% · 7 failed$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Bash/ })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /× 5 failed/ }))?.props['color']).toBe('error')
   expect((await ui.find({ type: 'Markdown' }))?.text).toContain('| hooks/lib/state.ts | 4 | 7 |')
@@ -623,11 +701,16 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
 
   // Context: TrajViz's numbers and series beside the engine's own breakdown.
   ui = await openTab($, 6)
-  expect(await ui.find({ type: 'Text', text: /window 1M \(engine\) · now 71% \(712k\) · peak 75% \(745k\) · 1 compaction · largest drop 402k/ })).toBeDefined()
+  for (const text of ['Context window', '1M (engine)', 'Current', '712k', 'Peak', '745k', 'Remaining', '288k', '1 compaction · largest drop 402k']) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
   expect(await ui.find({ type: 'Text', text: /compactions at turns 209/ })).toBeDefined()
   expect((await ui.find({ key: 'context' }))?.type).toBe('Raster')
+  // The gauge belongs to the recorded series. Live usage has its own heading.
+  expect(await ui.find({ type: 'Text', text: /^ 71\.2%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Claude Code context · 24% of 1M$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^System prompt\s+12k$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /<0\.1%$/ })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /^Free space\s+760k$/ }))?.props['dimColor']).toBe(true)
   await ui.unmount()
 
@@ -649,17 +732,17 @@ test('unavailable health metrics remain unavailable rather than becoming good', 
   host(on, [{ ...SNAPSHOT, health: [{ metric: 'throughput', status: 'good', label: 'N/A', detail: 'No timing data' }] }])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const ui = await $.ui.mount(pane('terminal', 80))
+  const ui = await $.ui.mount(pane('terminal', 80, 'full'))
   expect(await ui.find({ type: 'Text', text: '— throughput' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '● throughput good' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('a narrow overview keeps readable metrics and trends with a route to detailed charts', async ($, on) => {
+test('a narrow expanded overview keeps readable metrics and trends with a route to detailed charts', async ($, on) => {
   host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const ui = await $.ui.mount(pane('terminal', 40))
+  const ui = await $.ui.mount(pane('terminal', 40, 'full'))
   expect(await ui.find({ key: 'pane-metrics' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^95%$/ })).toBeDefined()
   const drag = await ui.find({ type: 'Text', text: /Open Dashboard for detailed charts/ })
@@ -686,62 +769,204 @@ test('the overview shows the auto-fix verdict inside a resumed worktree', async 
   await ui.unmount()
 })
 
-test('the dock shows session identity, paired metrics and an actionable finding before trends', async ($, on) => {
+test('the dock leads with one framed finding, a native step button and a compact session summary', async ($, on) => {
   host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 56))
-  expect(await ui.find({ key: 'pane-metrics' })).toBeDefined()
-  for (const value of ['311', '24%', '~$1.25']) expect(await ui.find({ type: 'Text', text: value })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^3 issues/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Edit loop on hooks\/lib\/state\.ts/ })).toBeDefined()
-  const texts = (await ui.findAll({ type: 'Text' })).map(item => String(item.text))
-  const next = texts.findIndex(text => text.startsWith('Try: Run the test after each edit'))
-  expect(next).toBeGreaterThan(0)
+  const frames = (await ui.findAll({ type: 'Box' })).filter(box => box.props.borderStyle)
+  expect(frames).toHaveLength(1)
+  expect((await ui.find({ key: 'top-issues' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: 'warning' })
+  expect(await ui.find({ type: 'Text', text: '3 issues' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^! 1\. Edit loop/ }))?.props.weight).toBe('bold')
+  expect(await ui.find({ key: 'issue:1' })).toBeUndefined()
+  const primary = await ui.find({ key: 'overview-step' })
+  expect(primary?.props).toMatchObject({ variant: 'primary', label: 'Inspect step 140', hotkey: 'e' })
+  expect(primary?.props.plain).not.toBe(true) // Claude Code supplies the button brackets.
+  expect((await ui.find({ type: 'Text', text: /e Step 140/ }))?.props).toMatchObject({ weight: 'bold', inverse: true })
+  expect((await ui.find({ key: 'show-keys' }))?.props).toMatchObject({ label: 'Keys', hotkey: '?' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(item => item.text)
+  const next = texts.findIndex(text => text?.startsWith('Run the test after each edit'))
   expect(texts).toContain('Live · Build the obs plugin')
-  expect(next).toBeGreaterThan(texts.indexOf('311'))
-  expect(next).toBeLessThan(texts.indexOf('Trends · earlier → later'))
+  expect(next).toBeGreaterThan(texts.indexOf('Live · Build the obs plugin'))
+  expect(next).toBeLessThan(texts.indexOf('311'))
+  for (const value of ['311', '4.8M', '52m02s', '~$1.25', '24%']) {
+    expect((await ui.find({ type: 'Text', text: value }))?.props.weight).toBe('bold')
+  }
+  expect(await ui.findAll({ type: 'Text', text: GAUGE })).toHaveLength(1)
+  expect(await ui.find({ key: 'pane-trends' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Phases |^95%$/ })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
-  expect(await ui.find({ type: 'Text', text: /press 3 for evidence/ })).toBeDefined()
+  await ui.press({ key: 'show-keys' })
+  expect(await ui.find({ type: 'Text', text: /^e +Inspect step 140/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^f +Expand pane/ })).toBeDefined()
+  await ui.press({ key: 'hide-keys' })
   await ui.press({ key: 'tab:3' })
+  expect(await ui.find({ type: 'Text', text: /Run the test after each edit/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /steps 140, 142, 144/ })).toBeDefined()
   await ui.unmount()
-  const details = await $.ui.mount(pane('terminal', 56))
-  expect(await details.find({ type: 'Text', text: /Run the test after each edit/ })).toBeDefined()
-  expect(await details.find({ type: 'Text', text: /steps 140, 142, 144/ })).toBeDefined()
-  await details.unmount()
 })
 
-test('cache efficiency appears exactly once in docked and short panes, including missing measurements', async ($, on) => {
+test('the dock inspects activity peaks in place and returns to Overview without losing the session', async ($, on) => {
+  const series = {
+    ...SNAPSHOT.series,
+    durations: { steps: [0, 302], seconds: [3.1, 1.2], outliers: [] },
+    tokens: { steps: [0, 302], fresh: [0, 120], cache_read: [50, 140], cache_write: [0, 0], output: [12, 41] },
+  }
+  const insights = [{ title: 'Large response', evidence: 'Load rose in this turn.', action: 'Review it.', steps: [302] }]
+  const h = host(on, [{ ...ACTIONABLE, series, patterns: { ...SNAPSHOT.patterns, insights } }])
+  h.responses.step = { text: 'Measured peak evidence' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56, 'dock', 24))
+  for (const [key, hotkey, step] of [['peak:time', 't', '0'], ['peak:tokens', 'u', '302']] as const) {
+    expect((await ui.find({ key }))?.props.hotkey).toBe(hotkey)
+    await ui.press({ key })
+    await h.clock.settle()
+    expect(h.bridgeCalls.at(-1)?.at(-1)).toBe(step)
+    expect(await ui.find({ type: 'Text', text: 'Measured peak evidence' })).toBeDefined()
+    expect((await ui.find({ key: 'back' }))?.props.label).toBe('Overview')
+    await ui.press({ key: 'back' })
+    expect((await ui.find({ key: 'tab:1' }))?.props.variant).toBe('primary')
+  }
+  await ui.press({ key: 'activity-pattern' })
+  expect((await ui.find({ key: 'tab:4' }))?.props.variant).toBe('primary')
+  await ui.press({ key: 'tab:1' })
+  await ui.redraw(pane('terminal', 40, 'inline', 12).props)
+  expect(await ui.find({ key: 'activity' })).toBeUndefined()
+  expect(await ui.find({ key: 'overview-step' })).toBeDefined()
+  expect(h.snapshots).toBe(1)
+  await ui.unmount()
+})
+
+test('the dock keeps a known failure visible when another tool is still running', async ($, on) => {
+  const tools = { ...SNAPSHOT.tools, calls: 2, failed: 1, unknown: 1, success_rate: null }
+  host(on, [{ ...SNAPSHOT, tools }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  expect((await ui.find({ type: 'Text', text: '× 1 failed' }))?.props.color).toBe('error')
+  expect(await ui.find({ type: 'Text', text: '2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 unknown tool outcome/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /96%|96\.4%/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('an entirely recovered session keeps its evidence and a distinct success signal', async ($, on) => {
+  const first = { ...ACTIONABLE.issues[0]!, kind: 'error', category: 'recovered_error', title: 'Test failed once' }
+  host(on, [{ ...SNAPSHOT, issues: [first] }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  for (const width of [40, 56, 84]) {
+    const ui = await $.ui.mount(pane('terminal', width))
+    expect((await ui.find({ type: 'Text', text: /^✓ Recovery seen .*Test failed once/ }))?.props.weight).toBe('bold')
+    expect((await ui.find({ type: 'Text', text: /^✓ Recovery seen $/ }))?.props.color).toBe('success')
+    expect(await ui.find({ type: 'Text', text: /Verify the result before retrying/ })).toBeDefined()
+    expect((await ui.find({ key: 'overview-step' }))?.props.label).toBe(width < 52 ? 'Step 0' : 'Inspect step 0')
+    expect((await ui.find({ key: 'overview-ai' }))?.props.hotkey).toBe('i')
+    expect((await ui.find({ key: 'preview' }))?.props.hotkey).toBe('a')
+    await ui.unmount()
+  }
+  const ui = await openTab($, 3)
+  expect(await ui.find({ type: 'Text', text: /^✓ Recovery seen .*Test failed once/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Narrow the next read/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the dock and Issues skip recovered findings on entry without changing export IDs or citations', async ($, on) => {
+  const recovered = { ...SNAPSHOT.issues[1]!, category: 'recovered_error', issue_id: 1 }
+  const h = host(on, [{ ...SNAPSHOT, issues: [recovered, ACTIONABLE.issues[0]!] }])
+  h.responses.step = { text: 'Evidence from step zero' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  expect(await ui.find({ key: 'issue:0' })).toBeUndefined()
+  expect((await ui.find({ key: 'issue:1' }))?.props.label).toBe('! #3 Edit loop on hooks/lib/state.ts')
+  expect(await ui.find({ type: 'Text', text: 'Narrow the next read.' })).toBeDefined()
+  expect((await ui.find({ key: 'preview' }))?.props.label).toBe('Preview #3')
+  await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 0')
+  expect(await ui.find({ type: 'Text', text: /^! #3 \[auto-fix\] Edit loop/ })).toBeDefined()
+  await ui.press({ key: 'issue-prev' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 139')
+  await ui.press({ key: 'tab:1' })
+  await ui.press({ key: 'overview-step' })
+  await h.clock.settle()
+  expect(h.bridgeCalls.filter(c => c[0] === 'step').map(c => c.at(-1))).toEqual(['0'])
+  expect(await ui.find({ type: 'Text', text: 'Evidence from step zero' })).toBeDefined()
+  expect((await ui.find({ key: 'back' }))?.props.label).toBe('Overview')
+  await ui.press({ key: 'back' })
+  expect((await ui.find({ key: 'overview-step' }))?.props.label).toBe('Inspect step 0')
+  await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 139')
+  await ui.unmount()
+})
+
+test('expanded Overview follows the dock priority when the first saved finding recovered', async ($, on) => {
+  const recovered = { ...SNAPSHOT.issues[1]!, category: 'recovered_error', issue_id: 1 }
+  const active = ACTIONABLE.issues[0]!
+  const h = host(on, [{ ...SNAPSHOT, issues: [recovered, active] }])
+  h.responses.step = { text: 'The active finding' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 80, 'full'))
+  expect((await ui.find({ key: 'overview-step' }))?.props.label).toBe('Step 0')
+  expect((await ui.find({ key: 'preview' }))?.props.label).toBe('Preview #3')
+  expect(await ui.find({ type: 'Text', text: /Narrow the next read/ })).toBeDefined()
+  await ui.press({ key: 'overview-step' })
+  await h.clock.settle()
+  expect(h.bridgeCalls.at(-1)?.at(-1)).toBe('0')
+  await ui.press({ key: 'back' })
+  expect((await ui.find({ key: 'overview-step' }))?.props.label).toBe('Step 0')
+  await ui.unmount()
+})
+
+test('a finding without a cited step opens its own issue instead of borrowing another citation', async ($, on) => {
+  const issue = { ...SNAPSHOT.issues[0]!, steps: [] }
+  const h = host(on, [{ ...SNAPSHOT, issues: [issue, SNAPSHOT.issues[1]!] }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 40))
+  expect((await ui.find({ key: 'overview-step' }))?.props).toMatchObject({ hotkey: 'e', label: 'View issue' })
+  await ui.press({ key: 'overview-step' })
+  expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
+  expect(await ui.find({ type: 'Text', text: issue.evidence! })).toBeDefined()
+  expect(await ui.find({ key: 'evidence' })).toBeUndefined()
+  expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot'])
+  await ui.unmount()
+})
+
+test('unknown cache efficiency is omitted in the dock and shown once after expansion', async ($, on) => {
   const cache = { metric: 'Cache Efficiency', status: 'unavailable', label: 'N/A', detail: 'Cache usage missing' }
   host(on, [{ ...PARTIAL_SNAPSHOT, health: [...PARTIAL_SNAPSHOT.health, cache] }])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const event = pane('terminal', 56)
-  const dock = await $.ui.mount(event)
-  expect(await dock.find({ type: 'Text', text: /^Cache$/ })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: /^— Cache efficiency$/ })).toBeUndefined()
-  await dock.unmount()
-  const inline = await $.ui.mount({ ...event, props: { ...event.props, placement: 'inline', scroll: { offset: 0, bodyRows: 14 } } })
-  expect(await inline.find({ type: 'Text', text: /Cache efficiency —/ })).toBeDefined()
-  expect(await inline.find({ type: 'Text', text: /^— Cache$/ })).toBeUndefined()
-  await inline.unmount()
+  const ui = await $.ui.mount(pane('terminal', 56))
+  expect(await ui.find({ type: 'Text', text: /Cache/ })).toBeUndefined()
+  await ui.redraw(pane('terminal', 56, 'full').props)
+  expect(await ui.findAll({ type: 'Text', text: /Cache/ })).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: /^Cache$/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: GAUGE })).toHaveLength(1)
+  await ui.unmount()
 })
 
-test('a short inline pane avoids chart stacks and long issue evidence even on a wide terminal', async ($, on) => {
+test('a short inline pane shows one unframed finding and expands to the full breakdown', async ($, on) => {
   host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const event = pane('terminal', 100)
-  const ui = await $.ui.mount({ ...event, props: { ...event.props, placement: 'inline', scroll: { offset: 0, bodyRows: 14 } } })
+  const ui = await $.ui.mount(pane('terminal', 100, 'inline', 14))
   expect(await ui.find({ key: 'pane-metrics' })).toBeDefined()
   expect(await ui.find({ key: 'pane-trends' })).toBeUndefined()
-  expect(await ui.find({ key: 'latest-phase' })).toBeUndefined()
+  expect(await ui.findAll({ type: 'Text', text: GAUGE })).toHaveLength(1)
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
-  expect(await ui.findAll({ type: 'Text', text: /^[!×] \d\. / })).toHaveLength(2)
-  expect(await ui.find({ type: 'Text', text: '✓ Tools 96%' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: ' · 7 failed' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /press 3 for evidence/ })).toBeDefined()
-  expect((await ui.find({ key: 'dashboard' }))?.props['variant']).toBe('primary')
+  expect((await ui.find({ key: 'top-issues' }))?.props.borderStyle).toBeUndefined()
+  expect(await ui.findAll({ type: 'Text', text: /^[!×] \d\. / })).toHaveLength(1)
+  for (const text of ['196', '✓ 96.4%', '× 7 failed']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  expect((await ui.find({ key: 'dashboard' }))?.props.variant).toBe('secondary')
+  await ui.redraw(pane('terminal', 100, 'inline', 32).props)
+  expect(await ui.findAll({ type: 'Text', text: GAUGE })).toHaveLength(2)
+  expect(await ui.find({ key: 'pane-trends' })).toBeDefined()
+  expect(await ui.find({ key: 'issue:1' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -749,20 +974,17 @@ test('a resized inline overview keeps its top issue and route to evidence above 
   host(on, [{ ...PARTIAL_SNAPSHOT, issues: SNAPSHOT.issues, counts: { ...PARTIAL_SNAPSHOT.counts, issues: SNAPSHOT.counts.issues } }])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const event = pane('terminal', 88)
-  const ui = await $.ui.mount({ ...event, props: { ...event.props, placement: 'inline', scroll: { offset: 0, bodyRows: 9 } } })
+  const ui = await $.ui.mount(pane('terminal', 88, 'inline', 9))
   expect(await ui.find({ type: 'Text', text: /^! 1\. Edit loop/ })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: /^Try:/ }))?.props['wrap']).toBe('truncate-end')
-  expect(await ui.find({ type: 'Text', text: /press 3 for evidence/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^Run the test after each edit/ }))?.props.wrap).toBe('truncate-end')
+  expect((await ui.find({ key: 'overview-step' }))?.props.hotkey).toBe('e')
   expect(await ui.find({ type: 'Text', text: /Token total incomplete/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Overview$/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^Updated / })).toBeDefined()
   expect(await ui.find({ key: 'pane-trends' })).toBeUndefined()
   await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'tab:3' }))?.props.label).toBe('▸ Issues (3)')
   await ui.unmount()
-  const details = await $.ui.mount({ ...event, props: { ...event.props, placement: 'inline', scroll: { offset: 0, bodyRows: 9 } } })
-  expect((await details.find({ key: 'tab:3' }))?.props.label).toBe('▸ Issues (3)')
-  await details.unmount()
 })
 
 test('the action keys refresh, toggle watch, and run dashboard', async ($, on) => {
@@ -787,7 +1009,7 @@ test('the action keys refresh, toggle watch, and run dashboard', async ($, on) =
   await ui.unmount()
   ui = await $.ui.mount(pane('terminal', 80))
   expect((await ui.find({ key: 'watch' }))?.props['label']).toBe('Watch: Off')
-  expect(await ui.find({ type: 'Text', text: /^Updated \d\d:\d\d:\d\d(?: · Esc to return to prompt)? · \/obs help$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Updated \d\d:\d\d:\d\d · Esc to return to prompt$/ })).toBeDefined()
   await ui.press({ key: 'watch' })
   await ui.unmount()
   ui = await $.ui.mount(pane('terminal', 80))
@@ -918,7 +1140,7 @@ test('the default dock fits one tab line and one action line and explains how to
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   await obs($, 'watch off')
-  for (const width of [56, 72, 80]) {
+  for (const width of [40, 48, 56, 72, 80]) {
     const request = pane('terminal', width)
     const ui = await $.ui.mount({ ...request, props: { ...request.props, placement: 'full', isFocused: false } })
     expect(await ui.find({ type: 'Text', text: /Ctrl\+X Tab, then 3 for evidence/ })).toBeDefined()
@@ -935,13 +1157,14 @@ test('the default dock fits one tab line and one action line and explains how to
   }
 })
 
-test('the overview names the first eligible preview and cannot apply it in one press', async ($, on) => {
+test('only the expanded overview offers a preview for a secondary finding and still asks before applying', async ($, on) => {
   const h = host(on, [{ ...ACTIONABLE, issues: [ACTIONABLE.issues[1]!, ACTIONABLE.issues[0]!] }])
   h.responses.auto_fix = { text: 'Preview', preview: '+ - Prefer bounded reads.', issue: 3, token: '0123456789abcdef01234567' }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  const request = pane('terminal', 56)
-  const ui = await $.ui.mount({ ...request, props: { ...request.props, scroll: { offset: 0, bodyRows: 23 } } })
+  const ui = await $.ui.mount(pane('terminal', 56, 'dock', 23))
+  expect(await ui.find({ key: 'preview' })).toBeUndefined()
+  await ui.redraw(pane('terminal', 56, 'full').props)
   expect(await ui.find({ key: 'pane-trends' })).toBeDefined()
   expect((await ui.find({ key: 'preview' }))?.props).toMatchObject({ hotkey: 'a', label: 'Preview #3' })
   await ui.press({ key: 'preview' })
@@ -954,6 +1177,27 @@ test('the overview names the first eligible preview and cannot apply it in one p
   expect(h.bridgeCalls.map(call => call[0])).toEqual(['snapshot', 'auto_fix'])
   expect(h.bridgeCalls.at(-1)?.slice(-2)).toEqual(['--issue', '3'])
   expect(await ui.find({ type: 'Text', text: /^! #3 / })).toBeDefined()
+  await ui.unmount()
+})
+
+test('refresh keeps the selected detector and preview sends its new export ID', async ($, on) => {
+  const a = { ...ACTIONABLE.issues[0]!, kind: 'antipattern', category: 'bash_read', issue_id: 1, auto_fix_id: 1 }
+  const b = { ...a, title: 'Long output (1×)', category: 'oversized_output', issue_id: 2, auto_fix_id: 2 }
+  const inserted = { ...SNAPSHOT.issues[2]!, issue_id: 1 }
+  const h = host(on, [{ ...ACTIONABLE, issues: [a, b] }, { ...ACTIONABLE, issues: [
+    inserted, { ...a, issue_id: 2, auto_fix_id: 2 }, { ...b, title: 'Long output (2×)', issue_id: 3, auto_fix_id: 3 },
+  ] }])
+  h.responses.auto_fix = { text: 'Preview', preview: '+ - Keep output small.', issue: 3, token: '0123456789abcdef01234567' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'issue-next' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'auto-fix' })
+  await h.clock.settle()
+  expect(h.bridgeCalls.at(-1)?.slice(-2)).toEqual(['--issue', '3'])
+  await ui.press({ key: 'cancel' })
   await ui.unmount()
 })
 
@@ -999,6 +1243,77 @@ test('select a finding and walk its citations beyond the recent timeline without
   await ui.unmount()
 })
 
+test('each tab keeps its cursor when inspecting a different step or cancelling an Overview action', async ($, on) => {
+  const h = host(on, [ACTIONABLE])
+  h.responses.step = { text: 'Evidence' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'issue-next' })
+  expect((await ui.find({ key: 'citation-next' }))?.props.hotkey).toBe(']')
+  await ui.press({ key: 'citation-next' })
+  await ui.press({ key: 'tab:7' })
+  await ui.press({ key: 'timeline-filter' })
+  await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 143')
+  await ui.press({ key: 'evidence' })
+  await h.clock.settle()
+  expect(h.bridgeCalls.at(-1)?.at(-1)).toBe('143')
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'bottleneck:0' })
+  await h.clock.settle()
+  await ui.press({ key: 'back' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 143')
+  await ui.press({ key: 'tab:1' })
+  await ui.press({ key: 'overview-ai' })
+  await ui.press({ key: 'cancel' })
+  expect((await ui.find({ key: 'tab:1' }))?.props.variant).toBe('primary')
+  await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('Step 143')
+  await ui.press({ key: 'tab:7' })
+  expect((await ui.find({ key: 'timeline-filter' }))?.props.label).toBe('Show all')
+  expect(h.bridgeCalls.some(c => c[0] === 'analyze')).toBe(false)
+  await ui.unmount()
+})
+
+test('saved full Timeline follows clipped page sizes in both directions and keeps the capture selector', async ($, on) => {
+  const path = '/outside/my run.jsonl'
+  const saved = { ...ACTIONABLE, transcript: { ...ACTIONABLE.transcript, path, kind: 'other', session_id: 'other', capture_session_id: 'A' } }
+  const h = host(on, [saved])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'pane --session "/outside/my run.jsonl" --session-id A')
+  const ui = await $.ui.mount(pane('terminal', 56))
+  const load = async (key: string, offset: number, count: number, id = 'workflow') => {
+    h.responses.view = { view: { id, title: 'Full view', kind: 'table', description: '' },
+      path: '/tmp/rows.json', bytes: 100, rows_total: 1500, inline: { table: 'Table rows' },
+      page: { unit: 'rows', offset, count, total: 1500 } }
+    await ui.press({ key })
+    await h.clock.settle()
+    const call = h.bridgeCalls.at(-1)!
+    expect(call[0]).toBe('view')
+    expect(call).toContain(id)
+    expect(call).toContain(path)
+    expect(call[call.indexOf('--session-id') + 1]).toBe('A')
+    expect(call.includes('--offset') ? Number(call[call.indexOf('--offset') + 1]) : 0).toBe(offset)
+    expect(await ui.find({ type: 'Text', text: `Rows ${offset + 1}–${offset + count} of 1500` })).toBeDefined()
+  }
+  await ui.press({ key: 'tab:7' })
+  await load('full-timeline', 0, 13)
+  await load('page-next', 13, 12)
+  await load('page-next', 25, 25)
+  await load('page-prev', 13, 12)
+  await load('page-prev', 0, 13)
+  expect((await ui.find({ key: 'back' }))?.props.hotkey).toBe('b')
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'tab:2' })
+  await load('tool-ranking', 0, 25, 'tool_usage')
+  await ui.press({ key: 'back' })
+  expect((await ui.find({ key: 'tab:2' }))?.props.variant).toBe('primary')
+  expect(h.runs).toEqual([])
+  await ui.unmount()
+})
+
 test('a saved capture is marked pinned, keeps its ID on step lookup and has one-key return to live', async ($, on) => {
   const path = '/outside/my run.jsonl'
   const saved = { ...ACTIONABLE, transcript: { ...ACTIONABLE.transcript, path, kind: 'other', session_id: 'other', capture_session_id: 'A' } }
@@ -1040,8 +1355,11 @@ test('a small saved prompt does not round down to an empty context', async ($, o
   const ui = await $.ui.mount(pane('terminal', 56))
   expect(await ui.find({ type: 'Text', text: /^<0\.1%$/ })).toBeDefined()
   await ui.press({ key: 'tab:6' })
-  expect(await ui.find({ type: 'Text', text: /now <0\.1% \(5\) · peak <0\.1% \(5\)/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Peak <0.1% of 200k' })).toBeDefined()
+  // A sub-pixel history still exposes the capacity, current fill and peak.
+  for (const text of ['200k (engine)', '5', ' <0.1%', '5 (<0.1%)']) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  expect(await ui.find({ key: 'context' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1281,6 +1599,21 @@ test('live watch refreshes preserve open AI answers and timeline filters while b
   await ui.unmount()
 })
 
+test('a changed snapshot invalidates an outstanding Ask AI confirmation before a model call', async ($, on) => {
+  const updated = { ...ACTIONABLE, transcript: { ...ACTIONABLE.transcript, sha256: 'changed' } }
+  const h = host(on, [ACTIONABLE, updated])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  await ui.press({ key: 'overview-ai' })
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'accept' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Review the latest finding/ })).toBeDefined()
+  expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot', 'snapshot'])
+  await ui.unmount()
+})
+
 test('watch refresh during a fix review warns and rejects applying the stale preview', async ($, on) => {
   const updated = { ...ACTIONABLE, generated_at: '2026-11-18T00:05:00.000Z', transcript: { ...ACTIONABLE.transcript, sha256: 'updated-sha' } }
   const h = host(on, [ACTIONABLE, updated])
@@ -1343,5 +1676,52 @@ test('overview e/i shortcuts, embedded views, narrow tabs, and 56-col tool succe
   expect(await ui.find({ type: 'Text', text: /View output payload/ })).toBeDefined()
   await ui.press({ key: 'back' })
   expect(await ui.find({ key: 'pattern-action:1:hotspots' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('result page captions translate the range and empty states only', () => {
+  expect(localizedPageLabel('zh-CN', 'Rows 26–50 of 1500')).toBe('第 26–50 行 · 共 1500 行')
+  expect(localizedPageLabel('zh-CN', 'Lines 1–4 of 4')).toBe('第 1–4 行 · 共 4 行')
+  expect(localizedPageLabel('zh-CN', 'Findings 1–2 of 3')).toBe('第 1–2 项 · 共 3 项')
+  expect(localizedPageLabel('zh-CN', 'No findings')).toBe('未发现问题')
+  expect(localizedPageLabel('zh-CN', 'No rows at this offset · 7 total')).toBe('本页无数据 · 共 7 行')
+  expect(localizedPageLabel('zh-CN', 'echo No rows')).toBe('echo No rows')
+  expect(localizedPageLabel('en', 'Rows 1–2 of 3')).toBe('Rows 1–2 of 3')
+})
+
+test('language switches an open pane and help without rereading the session or rewriting evidence', async ($, on) => {
+  const row = { ...ACTIONABLE.issues[0]!, category: 'edit_thrash', title_zh: '反复修改同一文件', suggestion_zh: '先验证一次修改。', evidence: 'echo Tools' }
+  const h = host(on, [{ ...ACTIONABLE, issues: [row] }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect(await obs($, 'language')).toContain('English')
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  const calls = h.bridgeCalls.length
+  expect(await obs($, 'language zh-CN')).toContain('简体中文')
+  expect(await obs($, 'language invalid')).toContain('用法')
+  expect(await obs($, 'help')).toContain('快速开始')
+  expect(await obs($, 'help auto_fix')).toContain('--issue')
+  await ui.redraw(pane('terminal', 56).props)
+  expect((await ui.find({ key: 'tab:1' }))?.props.label).toContain('概览')
+  expect((await ui.find({ key: 'overview-step' }))?.props.label).toContain('步骤 0')
+  expect((await ui.find({ key: 'issue:0' }))?.props.label).toContain('#3 反复修改同一文件')
+  expect(await ui.find({ type: 'Text', text: '先验证一次修改。' })).toBeDefined()
+  await ui.press({ key: 'tab:3' })
+  expect((await ui.find({ key: 'auto-fix' }))?.props.label).toBe('预览修复')
+  expect(await ui.find({ type: 'Text', text: 'echo Tools' })).toBeDefined()
+  await ui.press({ key: 'ask-ai' })
+  expect(await ui.find({ type: 'Text', text: /确认 · Esc\/n 取消/ })).toBeDefined()
+  expect((await ui.find({ key: 'cancel' }))?.props.autoFocus).toBe(true)
+  await ui.press({ key: 'cancel' })
+  await ui.press({ key: 'tab:6' })
+  for (const text of ['上下文窗口', '1M (引擎报告)', '当前', '峰值', '剩余']) {
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  }
+  await ui.press({ key: 'tab:3' })
+  await obs($, 'lang en')
+  await ui.redraw(pane('terminal', 56).props)
+  expect((await ui.find({ key: 'auto-fix' }))?.props.label).toBe('Preview fix')
+  expect(await obs($, 'help')).toContain('Start here:')
+  expect(h.bridgeCalls.length).toBe(calls)
   await ui.unmount()
 })

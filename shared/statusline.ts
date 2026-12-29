@@ -1,3 +1,6 @@
+import { tr, type Language } from './language.js'
+import { displayWidth } from './terminal-tables.js'
+import { priorityIndex } from './tui-widgets.js'
 import type { Snapshot, TimelineRow } from '../types'
 import { fmtCompact, fmtPct, statusIcon, UNKNOWN } from '../hooks/lib/display'
 
@@ -26,7 +29,8 @@ export function costText(cost: NonNullable<Snapshot['engine_usage']>['cost'], su
 export type LiveStatus = { text: string; tone: 'normal' | 'warning' | 'error' }
 
 /** Drop secondary details as space runs out. Every retained number keeps its unit. */
-export function liveStatus(snap: Snapshot, width = 80): LiveStatus {
+export function liveStatus(snap: Snapshot, width = 80, language?: Language): LiveStatus {
+  const zh = language === 'zh-CN'
   const { tools, issues, engine_usage: usage } = snap
   const context = usage?.context?.percent ?? snap.context.current_pct
   const cost = costText(usage?.cost)
@@ -42,18 +46,19 @@ export function liveStatus(snap: Snapshot, width = 80): LiveStatus {
     : snap.timeline.some(failedThisTurn) || snap.timeline_history?.steps.some(failedThisTurn)
   const high = context != null && context > 80
   const tone = currentFailure ? 'error' : high ? 'warning' : 'normal'
-  const top = issues[0]
+  const top = issues[priorityIndex(issues)]
   const count = snap.counts.issues ?? issues.length
   const tag = top && (tags.get(top.category ?? '') ?? tags.get(top.kind))
-  const ctx = 'ctx ' + (high && context < 80.5 ? '>80%' : fmtPct(context))
-  const failures = currentFailure && failed === 0 ? 'step error' : fmtCompact(failed) + ' failed'
-  const errors = failures + (tools.unknown ? ' + ' + fmtCompact(tools.unknown) + ' unknown' : '')
-  const alert = tag ? '! ' + tag : count > 0 ? '! ' + fmtCompact(count) + (count === 1 ? ' issue' : ' issues') : ''
-  const tokens = fmtCompact(snap.tokens.total) + ' tok'
-  const calls = fmtCompact(tools.calls) + (tools.calls === 1 ? ' tool' : ' tools')
+  const ctx = (zh ? '上下文 ' : 'ctx ') + (high && context < 80.5 ? '>80%' : fmtPct(context))
+  const failures = currentFailure && failed === 0 ? tr(language, 'step error') : fmtCompact(failed) + (zh ? ' 次失败' : ' failed')
+  const errors = failures + (tools.unknown ? ' + ' + fmtCompact(tools.unknown) + (zh ? ' 次未知' : ' unknown') : '')
+  const alert = top?.category === 'recovered_error' ? zh ? '✓ 已恢复' : '✓ recovery seen'
+    : tag ? '! ' + tr(language, tag) : count > 0 ? '! ' + fmtCompact(count) + (zh ? ' 个问题' : count === 1 ? ' issue' : ' issues') : ''
+  const tokens = fmtCompact(snap.tokens.total) + (zh ? ' 令牌' : ' tok')
+  const calls = fmtCompact(tools.calls) + (zh ? ' 次调用' : tools.calls === 1 ? ' tool' : ' tools')
   const measured = cost === UNKNOWN ? '' : cost
   const shortErrors = tools.unknown || !failed ? errors : fmtCompact(failed) + '×'
-  const full = [ctx, measured || 'cost —', errors, alert]
+  const full = [ctx, measured || (zh ? '费用 —' : 'cost —'), errors, alert]
   const join = (...parts: string[]) => parts.filter(Boolean).join(' · ')
   // A host may offer only ~30 cells even when the terminal is much wider.
   const candidates = [
@@ -62,6 +67,6 @@ export function liveStatus(snap: Snapshot, width = 80): LiveStatus {
     join(ctx, measured, errors), join(ctx, errors), tone === 'error' ? failures : ctx, '…',
   ]
   const prefix = tone === 'normal' ? '' : statusIcon(tone) + ' '
-  const content = candidates.find(text => text.length + prefix.length <= width)
+  const content = candidates.find(text => (zh ? displayWidth(text) : text.length) + prefix.length <= width)
   return { text: content ? prefix + content : '', tone }
 }

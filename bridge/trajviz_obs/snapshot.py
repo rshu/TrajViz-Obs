@@ -29,7 +29,7 @@ from .fix_comparison import comparison, turn_records
 from .fix_comparison import summary as fix_summary
 from .issue_guidance import issue_actions
 from .opencode import _SPAWN_TOOLS, NATIVE_KEY, _number
-from .pattern_insights import pattern_insights, step_costs
+from .pattern_insights import bilingual_insights, step_costs
 from .sessions import _positive_int, capture_session_id
 from .sidecars import AgentMeta, TranscriptFacts, agent_meta, scan_transcript
 from .text import render_overview
@@ -431,7 +431,8 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
     duration_points = _sample_rows(durations, max_points, ("duration_s",))
     top_issues = views["issues"][:TOP_ISSUES]
     costs = list(step_costs(run))
-    insights = pattern_insights(run, built=built, costs=costs)
+    ranked = bilingual_insights(run, built=built, costs=costs)
+    insights = ranked["en"]
     snap = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -496,7 +497,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
                      "lanes": [{"id": lane["id"], "label": _label(lane["id"], lane["label"], agents_meta.get(lane["id"])),
                                 "segments": _merge_segments(lane["segments"], lane_cap)} for lane in lanes]},
         "patterns": {**{name: _top(views[name], TOP_PATTERNS) for name in PATTERN_VIEWS},
-                     "hotspots": _hotspots(costs, views["hotspots"]), "insights": insights},
+                     "hotspots": _hotspots(costs, views["hotspots"]), "insights": insights, "insights_zh": ranked["zh"]},
         "diagnostics": views["diagnostics"],
         "files": _files(views["file_interactions"]),
         "plan": {"items": plan["total_items"], "done": sum(1 for i in plan["items"] if i.get("end_step") is not None),

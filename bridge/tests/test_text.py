@@ -7,6 +7,20 @@ import copy
 from trajviz_obs.text import LINE_CHARS, _duration, render_overview, render_series, render_table
 
 
+def test_workflow_summary_preserves_step_numbers_errors_and_missing_readings():
+    rows = [
+        {"step": 0, "category": "user", "tool_calls": 0, "tokens": 0, "tokens_observed": True},
+        {"step": 92, "category": "tool_error", "tool_calls": 2, "tokens": 0, "tokens_observed": False,
+         "duration_s": 0.01, "agent": "lint | check"},
+        {"step": 94, "category": "final", "tool_calls": 0, "tokens": 32400, "duration_s": 245},
+    ]
+    table = render_table(rows, view_id="workflow", limit=2, offset=0)
+    assert "| 0 | User | 0 | — | 0 |" in table
+    assert r"| 92 | × Tool error · lint \| check | 2 | <0.1s | — |" in table
+    assert "rows 1–2 of 3" in table
+    assert "| 94 | Final | 0 | 4m05s | 32,400 |" in render_table(rows, view_id="workflow", limit=2, offset=2)
+
+
 def test_cost_distinguishes_measured_estimated_zero_and_missing(fixture_snapshot):
     for value, expected in [(None, "—"), (0, "$0.00"), (0.003, "<$0.01"), (1.42, "$1.42"),
                             (-1, "—"), (float("nan"), "—"), (False, "—")]:

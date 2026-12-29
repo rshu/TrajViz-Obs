@@ -1,5 +1,7 @@
+import { uiText, commandResultText, languageCommand, localizedPageLabel, type Language } from './shared/language.js'
+import { caption, keyLabel } from './ui-language.js'
 import { Plugin } from '@opencode/plugin/tui'
-import { ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
+import { ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js'
 import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
@@ -11,13 +13,15 @@ import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/arg
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { CANCELLED, statusIcon, statusLineLabel } from './shared/display.js'
-import { horizontalRule, lineGaugeParts, sectionRule } from './shared/tui-widgets.js'
-import { FrameBox, phaseRatio, scrollbarOptions } from './tui-frame.js'
+import { horizontalRule, lineGaugeParts } from './shared/tui-widgets.js'
+import { FrameBox, phaseRatio, scrollbarOptions, SectionBand } from './tui-frame.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, percent, qualitySummary, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
-import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
-import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, watchLabel, duration, errorMessage as errorText, failures, tokenBreakdown, terminalTabs, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { agentFailureTone, comparisonTone, fixPreviewRows, metricTone, resultFragments, type Tone } from './presentation.js'
+import { detailActions, ShortcutGuide, TerminalToolbar } from './tui-shortcuts.js'
+import { TerminalActivity, TerminalHealth } from './tui-health.js'
+import { issueNavigation, terminalHighlight, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
 import { StatusFooter } from './tui-status.js'
 import { updatePlugin } from './update.js'
@@ -27,7 +31,7 @@ import { canCheckForUpdates, UPDATE_TOAST_MS, type UpdateNoticeState } from './s
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 type SnapshotDoc = Snapshot | EmptySnapshot
-type Job = { dialog?: boolean; keepCurrent?: boolean; error?: boolean; args: string; sessionID: string; targetID?: string; text: string; tableSource?: string; started?: number; pending: boolean; url?: string; path?: string; snapshot?: SnapshotDoc; data?: unknown }
+type Job = { dialog?: boolean; keepCurrent?: boolean; error?: boolean; args: string; sessionID: string; targetID?: string; tab?: string; text: string; tableSource?: string; started?: number; pending: boolean; url?: string; path?: string; snapshot?: SnapshotDoc; data?: unknown }
 type UIState = {
   tab: number
   selected: Record<string, string>
@@ -56,6 +60,8 @@ function dialogRows(text: string, width: number, maximum: number): number {
 
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
+  const [lang, setLang] = createSignal<Language>('en')
+  const t = (label: string) => caption(lang(), label)
   let mountedPanel: Panel | undefined
   const [resultID, setResultID] = createSignal<string>()
   const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix' | 'install' | 'cleanup'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
@@ -82,7 +88,7 @@ export function setup(context: Plugin.Context): () => void {
     return generation
   }
   const selected = (base: string): string => state.selected[base] ?? base
-  const showStatus = (base: string) => statusEnabled(settings.statusline, state.snapshots[selected(base)])
+  const showStatus = (base: string) => statusEnabled(settings.statusline, state.snapshots[base])
   const location = (id: string) => context.data.session.get(id)?.location ?? context.location ?? context.data.location.default()
   const active = (): string | undefined => {
     const route = context.ui.router.current()
@@ -164,14 +170,24 @@ export function setup(context: Plugin.Context): () => void {
     timers.set(id, setTimeout(() => { timers.delete(id); void refresh(id) }, 350))
   }
 
+  // The prompt always describes the conversation the user is typing in.
+  // A pinned native session can update alongside it, a file only on request.
+  function visibleSessions() {
+    const base = active()
+    const sessions = new Set<string>()
+    if (base) {
+      if (showStatus(base)) sessions.add(base)
+      const target = selected(base)
+      if (context.ui.panel.current()?.name === PANEL && !state.files[target]) sessions.add(target)
+    }
+    return sessions
+  }
+
   function changed(id: string): void {
     if (!settings.watch) return
-    const base = active()
-    if (!base) return
-    const target = selected(base)
-    if (state.files[target]) return
-    const visible = context.ui.panel.current()?.name === PANEL || showStatus(base)
-    if (visible && (target === id || context.data.session.family(target).includes(id))) schedule(target)
+    for (const target of visibleSessions()) {
+      if (target === id || context.data.session.family(target).includes(id)) schedule(target)
+    }
   }
 
   let stopChanged = () => {}
@@ -221,8 +237,7 @@ export function setup(context: Plugin.Context): () => void {
       confirmation()?.cancel('reconnect')
       for (const id of nativeUpdates.keys()) jobs.get(id)?.abort()
       subscribe()
-      const base = active()
-      if (base && (showStatus(base) || context.ui.panel.current()?.name === PANEL)) schedule(selected(base))
+      for (const target of visibleSessions()) schedule(target)
     } else if (/^session\.(?:execution\.|compaction\.|tool\.|usage\.|revert\.|deleted|moved)/.test(details.type)) {
       const data = details.data as unknown as { sessionID?: unknown }
       if (typeof data.sessionID === 'string') changed(data.sessionID)
@@ -254,7 +269,7 @@ export function setup(context: Plugin.Context): () => void {
 
   const palette = () => terminalPalette(context.theme)
   const Action = (props: { label: string; run(): void; tone?: Tone | 'muted' }): ReturnType<typeof Text> => {
-    const parts = () => /^(\S+)(\s+.*)?$/.exec(props.label)
+    const parts = () => /^(\S+)(\s+.*)?$/.exec(keyLabel(lang(), props.label))
     const key = () => parts()?.[1] ?? props.label
     const rest = () => parts()?.[2] ?? ''
     const fg = () => props.tone === 'muted' ? palette().muted : props.tone ? palette().tone(props.tone) : palette().tone('info')
@@ -377,7 +392,7 @@ export function setup(context: Plugin.Context): () => void {
                 <Action label="x Cancel" tone="muted" run={controls.cancel} />
                 <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'r Run'} tone={accentTone()} run={accept} />
               </box>
-              <Text muted>Enter/y accept · Esc/n/x cancel · ↑↓ j/k PgUp/PgDn scroll</Text>
+              <Text muted>{lang() === 'zh-CN' ? 'Enter/y 确认 · Esc/n/x 取消 · ↑↓ j/k PgUp/PgDn 滚动' : 'Enter/y accept · Esc/n/x cancel · ↑↓ j/k PgUp/PgDn scroll'}</Text>
             </box>
           </FrameBox>
         }
@@ -436,7 +451,11 @@ export function setup(context: Plugin.Context): () => void {
     }
     const bordered = () => terminal().height >= 22 && terminal().width >= 48
     const tight = () => terminal().height < 24
-    const bodyText = createMemo(() => resultText(job(), width(), Bun.stringWidth) || 'Loading…')
+    const bodyText = createMemo(() => {
+      const current = job()
+      const body = resultText(current, width(), Bun.stringWidth) || 'Loading…'
+      return current ? commandResultText(lang(), parseArgs(current.args).sub, body, current.data) : body
+    })
     const bodyHeight = createMemo(() => {
       const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - (bordered() ? 13 : 11))
       return snapshot() || page() || props.retry?.() ? maximum : dialogRows(bodyText(), width(), maximum)
@@ -449,6 +468,9 @@ export function setup(context: Plugin.Context): () => void {
       if (!base || current?.sessionID !== base) { notice('Return to the result’s session to open its live pane.'); return }
       if (current.pending || state.running[base]) { notice('Wait for the result before opening the pane.'); return }
       if (current.targetID) selectPaneTarget(base, current.targetID)
+      // Only an explicit Open in pane should switch tabs behind a dialog.
+      const tab = TABS.findIndex(name => name.toLowerCase() === current.tab?.toLowerCase())
+      if (tab >= 0) update(draft => { draft.tab = tab })
       context.ui.dialog.clear(); void command('pane')
     }
     const browser = () => { if (!ownsModal()) return; const url = job()?.url; if (url) void openURL(url) }
@@ -468,6 +490,13 @@ export function setup(context: Plugin.Context): () => void {
     }
     const runDoctor = () => { if (!ownsModal()) return; context.ui.dialog.clear(); void command('doctor') }
     const closeModal = () => { if (!ownsModal()) return; context.ui.dialog.clear() }
+    // Returning from a step must not open or refresh the pane, which would
+    // lose the exact position the user was inspecting.
+    const backToPane = () => {
+      const current = job()
+      return current && !current.pending && !page()?.previous && current.sessionID === mountedPanel?.sessionID &&
+        current.targetID === selected(current.sessionID) && ['step', 'dashboard'].includes(parseArgs(current.args).sub)
+    }
     context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => visible && resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel running command or copy result', enabled: () => !!job()?.pending || !!copy(),
         run: () => job()?.pending ? cancelPending() : copyResult() },
@@ -475,7 +504,8 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'd', title: 'Run /obs doctor', enabled: () => !job()?.pending && !!job()?.error, run: runDoctor },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
-      { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
+      { bind: 'b', title: 'Previous rows or back to pane', enabled: () => !!page()?.previous || !!backToPane(),
+        run: () => page()?.previous ? changePage('previous') : closeModal() },
       { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
       { bind: 'x', title: 'Close result', run: closeModal },
       ...['down', 'j'].map(bind => ({ bind, title: 'Scroll down', run: () => scroll?.scrollBy(1) })),
@@ -496,7 +526,7 @@ export function setup(context: Plugin.Context): () => void {
         <text fg={palette().tone(job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral')} wrapMode="word">
           <b>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
         </text>
-        <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
+        <Show when={page()?.previous || page()?.next}><Text muted>{localizedPageLabel(lang(), page()!.label)}</Text></Show>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
       </box>
       <scrollbox ref={bindScroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}}
@@ -515,7 +545,7 @@ export function setup(context: Plugin.Context): () => void {
         }>
           {text => <Text>{text()}</Text>}
         </Show>
-        <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
+        <Show when={snapshot()}><TerminalCharts lang={lang()} snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
       <box flexDirection="column" flexShrink={0}>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
@@ -524,13 +554,15 @@ export function setup(context: Plugin.Context): () => void {
           <Show when={!job()?.pending && job()?.error}><Action label="r Retry" tone="info" run={retryFailed} /></Show>
           <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" tone="info" run={runDoctor} /></Show>
           <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
-          <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
-          <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
+          <Show when={page()?.previous}><Action label={lang() === 'zh-CN' ? 'b Previous page' : 'b Prev'} run={() => changePage('previous')} /></Show>
+          <Show when={page()?.next}><Action label={lang() === 'zh-CN' ? 'n Next page' : 'n Next'} run={() => changePage('next')} /></Show>
           <Show when={job()?.url}><Action label="o Open URL" tone="success" run={browser} /></Show>
-          <Show when={canOpenPane()}><Action label="p Open in pane" run={livePane} /></Show>
+          <Show when={backToPane()} fallback={<Show when={canOpenPane()}><Action label="p Open in pane" run={livePane} /></Show>}>
+            <Action label="b Back" run={closeModal} />
+          </Show>
           <Action label="x Close" tone="muted" run={closeModal} />
         </box>
-        <Text muted>↑↓ j/k PgUp/PgDn scroll · Esc close</Text>
+        <Text muted>{lang() === 'zh-CN' ? '↑↓ j/k PgUp/PgDn 滚动 · Esc 关闭' : '↑↓ j/k PgUp/PgDn scroll · Esc close'}</Text>
       </box>
     </FrameBox>
   }
@@ -577,7 +609,12 @@ export function setup(context: Plugin.Context): () => void {
           progress: text => { if (!disposed && context.client === client) update(draft => { draft.jobs[runID]!.text = displayResult(text) }) },
           confirm: (question, signal) => confirmAction(base, 'update', question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
         })
-        if (!disposed) update(draft => { draft.jobs[runID]!.text = displayResult(result.text); draft.jobs[runID]!.pending = false })
+        if (!disposed) update(draft => {
+          const job = draft.jobs[runID]!
+          job.text = displayResult(result.text)
+          job.pending = false
+          if (result.state === 'cancelled' || result.state === 'error') job.dialog = false
+        })
         return
       }
       if (needsSource) {
@@ -638,6 +675,7 @@ export function setup(context: Plugin.Context): () => void {
       }
       const review = fixReview(input, result)
       const cleanup = !review ? cleanupReview(input, result) : undefined
+      let declined = false
       if (review) {
         const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
         if (!current()) throw new Error('The active session changed. Preview the fix again.')
@@ -654,6 +692,7 @@ export function setup(context: Plugin.Context): () => void {
           stopFork = listenForFork(client, base, runID, options, current)
           result = await peer.run(review.apply, options)
         } else {
+          declined = true
           result = { text: 'Cancelled. No fix was applied.' }
         }
       } else if (cleanup) {
@@ -667,6 +706,7 @@ export function setup(context: Plugin.Context): () => void {
           if (!current()) throw new Error('The active session changed. Review cleanup again.')
           result = await peer.run(cleanup.remove, options)
         } else {
+          declined = true
           result = { text: 'Cancelled. Detached copy was not removed.' }
         }
       } else if (result.confirmation) {
@@ -687,6 +727,7 @@ export function setup(context: Plugin.Context): () => void {
             void peer.cancel({ runID }, { ...options, signal: AbortSignal.timeout(5000) }).catch(() => {})
           }
         }
+        declined = !confirmed
         result = confirmed ? await peer.run({ ...input, confirmationID: result.confirmation.id }, options)
           : { text: kind === 'install' ? 'Cancelled. Dashboard extra was not installed.' : kind === 'cleanup' ? 'Cancelled. Detached copy was not removed.' : `${result.text}\nCancelled: no model call was made.` }
       }
@@ -697,17 +738,20 @@ export function setup(context: Plugin.Context): () => void {
       if (pages?.add(result)) views.set(runID, pages)
       const visible = views.get(runID)?.read(args) ?? commandDisplay(result)
       const keepCurrent = state.jobs[runID]?.keepCurrent
+      const reopen = presentation === 'dialog' && !declined && canReopen(args, result.data, result.error)
       if (presentation === 'pane' && !keepCurrent) selectPaneTarget(base, target)
       update(draft => {
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, dialog: !retry && presentation === 'dialog', ...(result.error ? { error: true } : {}), sessionID: base, ...(needsSource ? { targetID: target } : {}), tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
-        if (result.tab && !keepCurrent && (draft.selected[base] ?? base) === target) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
+        draft.jobs[runID] = {
+          args, dialog: reopen, ...(result.error ? { error: true } : {}), sessionID: base, ...(needsSource ? { targetID: target } : {}),
+          tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })),
+          pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data, tab: result.tab,
+        }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
       if (parsed.sub === 'label' && result.path && selected(base) === target && !keepCurrent) await refresh(target)
       if (presentation === 'pane' && result.text && !result.snapshot) notice(result.text)
-      if (presentation === 'dialog' && !retry && openResult !== runID && active() === base
-        && !result.error && !result.text.startsWith('Cancelled') && !result.text.includes('\nCancelled:')) {
+      if (reopen && openResult !== runID && active() === base) {
         notice('Obs result ready. Press l or run /obs last.')
       }
       if (result.url && context.options.openBrowser === true) void openURL(result.url)
@@ -719,7 +763,8 @@ export function setup(context: Plugin.Context): () => void {
         const message = controller.signal.aborted ? 'Obs command cancelled.' : errorText(error)
         update(draft => {
           draft.jobs[runID]!.text = message; draft.jobs[runID]!.pending = false
-          if (!controller.signal.aborted) draft.jobs[runID]!.error = true
+          if (controller.signal.aborted) draft.jobs[runID]!.dialog = false
+          else draft.jobs[runID]!.error = true
           if (presentation === 'pane' && generations.get(target) === generation) draft.errors[target] = message
         })
       }
@@ -755,6 +800,8 @@ export function setup(context: Plugin.Context): () => void {
   async function command(raw = '', followSelection = false): Promise<void> {
     let args = raw.trim().replace(/^\/obs(?:\s+|$)/, '')
     const base = active() ?? 'home'
+    const choice = languageCommand(args, lang())
+    if (choice) { setLang(choice.language); notice(choice.text); return }
     if (followSelection && !isSessionlessCommand(parseArgs(args))) {
       const target = selected(base)
       const file = state.files[target]
@@ -789,8 +836,9 @@ export function setup(context: Plugin.Context): () => void {
       let outcome: UsageInteraction['outcome'] = 'error'
       try { await updateSettings(draft => { draft[key] = enabled }); outcome = 'success' }
       finally { finishUsage?.(key, outcome) }
-      notice(key === 'watch' ? watchLabel(enabled) : statusLineLabel(enabled))
-      if (enabled && base !== 'home' && !refreshing.has(selected(base))) await refresh(selected(base))
+      notice(t(key === 'watch' ? watchLabel(enabled) : statusLineLabel(enabled)))
+      const target = key === 'statusline' ? base : selected(base)
+      if (enabled && base !== 'home' && !refreshing.has(target)) await refresh(target)
       return
     }
     if (!args && base !== 'home') {
@@ -822,87 +870,9 @@ export function setup(context: Plugin.Context): () => void {
     await execute(args, base, 'dialog')
   }
 
-  function HealthGrid(props: { snapshot: Snapshot; width: number }) {
-    const framed = () => props.width >= 48
-    const innerWidth = () => framed() ? Math.max(12, props.width - 4) : props.width
-    const healthWidth = () => innerWidth() < 44 ? innerWidth() : Math.floor((innerWidth() - 2) / 2)
-    const rows = createMemo(() => props.snapshot.health.map(row => {
-      const tone = healthRowTone(props.snapshot, row)
-      const symbol = statusIcon(tone === 'neutral' ? 'unknown' : tone)
-      const value = tone === 'neutral' ? '' : ': ' + safeText(row.label)
-      const label = metricName(row.metric).replace(/^./, ch => ch.toUpperCase())
-      const full = `${symbol} ${label}${value}`
-      const text = Bun.stringWidth(full) <= healthWidth() ? full
-        : full.replace('Cache efficiency:', 'Cache:').replace(' gen tok/s', ' tok/s').replace('Throughput:', 'Rate:')
-      return { text, tone }
-    }))
-    const legend = createMemo(() => {
-      const tones = new Set(rows().map(row => row.tone))
-      const title = ['Health', tones.has('success') && '✓ Good', tones.has('warning') && '! Warning',
-        tones.has('danger') && '× Needs attention'].filter(Boolean).join(' · ')
-      return Bun.stringWidth(title) <= innerWidth() - 2 ? title : 'Health'
-    })
-    const gauges = createMemo(() => {
-      const items: { label: string; pctText: string; ratio: number; tone: Tone }[] = []
-      const ctxPct = props.snapshot.context.current_pct
-      const peakPct = props.snapshot.context.peak_pct
-      if (typeof ctxPct === 'number' && Number.isFinite(ctxPct)) {
-        const cur = percent(ctxPct)
-        const peak = typeof peakPct === 'number' && Number.isFinite(peakPct) && Math.round(peakPct) > Math.round(ctxPct) && innerWidth() >= 64
-          ? ` (peak ${percent(peakPct)})` : ''
-        items.push({ label: 'Context', pctText: cur + peak, ratio: ctxPct / 100, tone: metricTone(props.snapshot, 'Context') })
-      }
-      const cacheRow = props.snapshot.health.find(r => /cache[\s_]*efficien/i.test(r.metric))
-      const cacheMatch = cacheRow?.label ? /^([\d.]+)%$/.exec(cacheRow.label.trim()) : null
-      if (cacheRow && cacheMatch) {
-        items.push({ label: 'Cache', pctText: cacheRow.label.trim(), ratio: Number(cacheMatch[1]) / 100, tone: healthRowTone(props.snapshot, cacheRow) })
-      }
-      return items
-    })
-    const stats = createMemo(() => [...overviewMetrics(props.snapshot),
-      { label: 'p95', value: duration(props.snapshot.timing.p95_step_s) }].map(item => {
-      const tone = metricTone(props.snapshot, item.label), icon = statusIcon(tone)
-      return { ...item, tone, value: icon ? icon + ' ' + item.value : item.value }
-    }))
-    const cellWidth = createMemo(() => {
-      const longest = Math.max(...stats().map(item => Bun.stringWidth(item.label + ' ' + item.value)))
-      const cols = Math.min(4, Math.max(1, Math.floor((innerWidth() + 2) / (longest + 2))))
-      return Math.floor((innerWidth() + 2) / cols) - 2
-    })
-    const gaugeBarWidth = () => innerWidth() >= 68 ? 14 : innerWidth() >= 52 ? 10 : 8
-    return <FrameBox mode={framed() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
-      title={framed() ? ` ${legend()} ` : undefined} titleColor={palette().tone('info')}>
-      <Show when={!framed()}><Text tone="info">{legend()}</Text></Show>
-      <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
-        <For each={rows()}>{row => <box width={healthWidth()}><Text muted={row.tone === 'neutral'} tone={row.tone}>{chartLabel(row.text, healthWidth(), palette().ascii)}</Text></box>}</For>
-      </box>
-      <Show when={gauges().length > 0 && innerWidth() >= 26}>
-        <box flexDirection="row" flexWrap="wrap" columnGap={3} flexShrink={0}>
-          <For each={gauges()}>{g => {
-            const parts = () => lineGaugeParts(g.ratio, gaugeBarWidth(), palette().ascii)
-            return <text wrapMode="none" flexShrink={0}>
-              <span style={{ fg: palette().muted }}>{g.label + ' '}</span>
-              <span style={{ fg: palette().tone(g.tone) }}>{parts().filled}</span>
-              <span style={{ fg: palette().muted }}>{parts().unfilled}</span>
-              <span style={{ fg: palette().tone(g.tone) }}><b>{' ' + g.pctText}</b></span>
-            </text>
-          }}</For>
-        </box>
-      </Show>
-      <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
-        <For each={stats()}>{metric => <box width={cellWidth()}>
-          <text wrapMode="word" flexShrink={0}>
-            <span style={{ fg: palette().muted }}>{metric.label + ' '}</span>
-            <span style={{ fg: palette().tone(metric.tone) }}><b>{safeText(metric.value)}</b></span>
-          </text>
-        </box>}</For>
-      </box>
-    </FrameBox>
-  }
-
-  function DiagnosticSection(props: { section: Section; snapshot?: Snapshot; width: number; compact: boolean; nav: ReturnType<typeof issueNavigation> }) {
+  function DiagnosticSection(props: { section: Section; snapshot?: Snapshot; width: number; rows: number; compact: boolean; summary: boolean; nav: ReturnType<typeof issueNavigation> }) {
     const trend = () => !!props.snapshot && props.section.title.startsWith('Trends')
-    const framedTrend = () => trend() && props.width >= 72
+    const framedTrend = () => trend() && !props.summary && props.width >= 72
     // Keep each ranked step with its value when the next pair would wrap.
     const sectionText = () => props.section.lines.map(line => {
       if (props.section.title !== 'Hotspots' || Bun.stringWidth(line) <= props.width) return line
@@ -923,31 +893,21 @@ export function setup(context: Plugin.Context): () => void {
       if (title === 'Tool outcomes' && props.snapshot) return metricTone(props.snapshot, 'Tools')
       if (title === 'Context' && props.snapshot) return metricTone(props.snapshot, 'Context')
       if (title === 'Hotspots') return 'info'
-      if (['Top issues', 'Issues'].includes(title) && sectionText() === 'No observed issues.') return 'success'
+      if (['Top issues', 'Issues'].includes(title) && sectionText() === t('No observed issues.')) return 'success'
       return undefined
     }
     const tokenRows = createMemo(() => {
       if (!props.snapshot || props.section.title !== 'Token use' || props.width < 40) return null
-      const total = props.snapshot.tokens.total
-      if (!total || !Number.isFinite(total)) return null
-      const entries = Object.entries(props.snapshot.tokens).filter(([k]) => k !== 'total')
-      const rows = entries.map(([k, v]) => ({
-        label: k.replaceAll('_', ' '),
-        value: typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('en-US') : '—',
-        ratio: typeof v === 'number' && Number.isFinite(v) ? v / total : null,
-        share: typeof v === 'number' && Number.isFinite(v) ? `${Math.round((v / total) * 100)}%` : '',
-      }))
-      const valW = Math.max(0, ...rows.map(r => r.value.length))
-      return rows.map(r => ({ ...r, padded: r.value.padStart(valW) }))
+      return tokenBreakdown(props.snapshot.tokens)
     })
     const hideHeading = () => framedTrend() || issues() || ['Health', 'Data quality', 'Before and after'].includes(props.section.title)
       || (props.section.title === 'Context' && props.width >= 50)
-    const fallbackText = () => ['Top issues', 'Issues'].includes(props.section.title) && sectionText() === 'No observed issues.'
-      ? '✓ No observed issues.' : sectionText()
+    const fallbackText = () => ['Top issues', 'Issues'].includes(props.section.title) && sectionText() === t('No observed issues.')
+      ? '✓ ' + t('No observed issues.') : sectionText()
     const firstSpawnAgent = () => props.snapshot?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)
     return <box flexDirection="column" flexShrink={0}>
       <Show when={!hideHeading()}>
-        <text fg={palette().tone('info')} wrapMode="none" truncate>{props.width >= 28 ? sectionRule(props.section.title, props.width, '', palette().ascii) : props.section.title}</text>
+        <SectionBand title={t(props.section.title)} width={props.width} text={palette().base} muted={palette().muted} ascii={palette().ascii} />
       </Show>
       <Switch fallback={<Text muted={props.section.title === 'Notes' || props.section.title === 'Unavailable'} tone={sectionTone()}>{fallbackText()}</Text>}>
         <Match when={props.section.title === 'Before and after'}>
@@ -956,9 +916,11 @@ export function setup(context: Plugin.Context): () => void {
           </FrameBox>
         </Match>
         <Match when={props.section.title === 'Data quality'}>
-          <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone('warning')} ascii={palette().ascii}>
-            <Text tone="warning">{sectionText()}</Text>
-          </FrameBox>
+          <Show when={props.section.lines.length}>
+            <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone('warning')} ascii={palette().ascii}>
+              <Text tone="warning">{sectionText()}</Text>
+            </FrameBox>
+          </Show>
         </Match>
         <Match when={props.snapshot && props.section.title === 'Context'}>
           <box flexDirection="column" flexShrink={0}>
@@ -972,7 +934,7 @@ export function setup(context: Plugin.Context): () => void {
             <For each={rows()}>{row => {
               const parts = () => lineGaugeParts(row.ratio, Math.min(12, Math.max(6, props.width - 36)), palette().ascii)
               return <text wrapMode="none" flexShrink={0}>
-                <span style={{ fg: palette().muted }}>{row.label.padEnd(12)}</span>
+                <span style={{ fg: palette().muted }}>{t(row.label) + ' '.repeat(Math.max(0, 12 - Bun.stringWidth(t(row.label))))}</span>
                 <span style={{ fg: palette().tone('info') }}>{parts().filled}</span>
                 <span style={{ fg: palette().muted }}>{parts().unfilled}</span>
                 <span style={{ fg: palette().base }}>{' ' + row.padded}</span>
@@ -982,37 +944,38 @@ export function setup(context: Plugin.Context): () => void {
           </box>}
         </Match>
         <Match when={props.section.stepAt || props.section.citations?.length}>
-          <TerminalSteps nav={props.nav} section={props.section} width={props.width} ascii={palette().ascii} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
+          <TerminalSteps lang={lang()} nav={props.nav} section={props.section} width={props.width} ascii={palette().ascii} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
         </Match>
         <Match when={trend()}>
           <FrameBox mode={framedTrend() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
-            title={framedTrend() ? ' Trends · earlier → later ' : undefined} titleColor={palette().tone('info')}>
-            <TerminalCharts snapshot={props.snapshot!} width={framedTrend() ? Math.max(8, props.width - 4) : props.width} palette={palette()} mode="overview" compact={props.compact}/>
+            title={framedTrend() ? ' ' + t('Trends · earlier → later') + ' ' : undefined} titleColor={palette().tone('info')}>
+            <TerminalCharts lang={lang()} snapshot={props.snapshot!} width={framedTrend() ? Math.max(8, props.width - 4) : props.width} palette={palette()} mode="overview" compact={props.compact} summary={props.summary}/>
           </FrameBox>
         </Match>
         <Match when={props.snapshot && props.section.title === 'Health'}>
-          <HealthGrid snapshot={props.snapshot!} width={props.width} />
+          <TerminalHealth lang={lang()} snapshot={props.snapshot!} width={props.width} ascii={palette().ascii} summary={props.summary}
+            color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
         </Match>
         <Match when={issues()}>
-          <TerminalIssues nav={props.nav} overview={props.section.title === 'Top issues'}
-            total={props.snapshot?.counts.issues} width={props.width} ascii={palette().ascii}
+          <TerminalIssues lang={lang()} nav={props.nav} overview={props.section.title === 'Top issues'}
+            total={props.snapshot?.counts.issues} roomy={props.rows >= 16} width={props.width} ascii={palette().ascii}
             color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
         </Match>
         <Match when={props.snapshot && props.section.title==='Agents'}>
           <box flexDirection="column" flexShrink={0} gap={1}>
-            <For each={props.snapshot?.agents??[]} fallback={<Text muted>No agent activity recorded.</Text>}>{agent => {
+            <For each={props.snapshot?.agents??[]} fallback={<Text muted>{t('No agent activity recorded.')}</Text>}>{agent => {
               const count = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
               const showFail = count !== 0 || !!agent.unknown_outcomes
               return <FrameBox mode={props.width >= 32 ? 'left' : 'none'} color={palette().tone('agent')} ascii={palette().ascii}>
                 <text fg={palette().tone('agent')} wrapMode="word"><b>{safeText(`${agent.label}${agent.type?` (${agent.type})`:''}`)}</b></text>
                 <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}>
                   <text fg={palette().tone('info')} onMouseDown={() => props.nav.run('step ' + agent.spawned_by_step)}>
-                    {`[${agent === firstSpawnAgent() ? 'g ' : ''}Spawned at step #${agent.spawned_by_step}]`}
+                    {`[${agent === firstSpawnAgent() ? 'g ' : ''}${t('Spawned at step')} #${agent.spawned_by_step}]`}
                   </text>
                 </Show>
-                <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
+                <Text>{uiText(lang(), `${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`)}</Text>
                 <Show when={showFail}>
-                  <Text tone={agentFailureTone(agent)}>{[statusIcon(agentFailureTone(agent)), failures(count, agent.unknown_outcomes)].filter(Boolean).join(' ')}</Text>
+                  <Text tone={agentFailureTone(agent)}>{[statusIcon(agentFailureTone(agent)), failures(count, agent.unknown_outcomes, lang())].filter(Boolean).join(' ')}</Text>
                 </Show>
                 <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
               </FrameBox>
@@ -1025,7 +988,7 @@ export function setup(context: Plugin.Context): () => void {
           <For each={props.section.actions}>{action => {
             const key = action.command === 'view data_quality' ? 'q' : action.command === 'view hotspots' ? 'h' : ''
             return <text fg={palette().tone('info')} onMouseDown={() => props.nav.run(action.command)}>
-              {`[${key ? key + ' ' : ''}${action.label}]`}
+              {`[${key ? key + ' ' : ''}${t(action.label)}]`}
             </text>
           }}</For>
         </box>
@@ -1039,10 +1002,14 @@ export function setup(context: Plugin.Context): () => void {
     const snapshot = () => state.snapshots[id()]
     const known = () => { const value = snapshot(); return value && !value.empty ? value : undefined }
     const terminal = useTerminalDimensions()
+    // The host's composer and status rows can take space from a docked
+    // panel even on tall terminals. Budget against the actual scrollbox.
+    const [viewportRows, measureRows] = createSignal(0)
+    const rows = () => viewportRows() || terminal().height - 5
     const width = () => Math.max(8, props.panel.width - 4)
     const compact = () => terminal().height <= 44 || width() < 78
-    const narrow = () => width() < 78
-    const saved = () => id() !== props.panel.sessionID || !!state.files[id()]
+    const manual = () => !!state.files[id()]
+    const saved = () => id() !== props.panel.sessionID || manual()
     const focused = () => props.panel.focused && !resultID() && !confirmation()
     const pending = () => {
       // The active modal owns its spinner and cancellation keys. If it is
@@ -1052,7 +1019,7 @@ export function setup(context: Plugin.Context): () => void {
       return run ? state.jobs[run] : loading(id())
     }
     const elapsed = elapsedLabel(() => pending()?.started, true)
-    const sessionLabel = () => saved() ? 'Saved session' : 'Current session'
+    const sessionLabel = () => t(saved() ? 'Saved session' : 'Current session') + (manual() ? ' · ' + t('Manual refresh') : '')
     const sessionTitle = () => safeText(state.files[id()]?.captureSessionID || known()?.title || (saved() ? id() : '')).replace(/\s+/g, ' ').trim()
     const provenance = () => sessionLabel() + (sessionTitle() ? ' · ' + sessionTitle() : '')
     const [expandedTitle, setExpandedTitle] = createSignal(false)
@@ -1064,7 +1031,6 @@ export function setup(context: Plugin.Context): () => void {
     }
     const heading = () => !longTitle() ? provenance() : expandedTitle() ? sessionLabel() + ' [s Hide title]'
       : chartLabel(provenance(), width() - 4, palette().ascii) + ' [s]'
-    const shortActions = () => width() < (lastResult(props.panel.sessionID) ? 62 : 53)
     const selectTab = (tab: number) => {
       if (tab !== state.tab) paneAction(props.panel.sessionID, 'pane.tab', () => update(draft => { draft.tab = tab }))
       scroll?.scrollTo(0)
@@ -1103,14 +1069,29 @@ export function setup(context: Plugin.Context): () => void {
       }
       context.keymap.dispatch('pane.focus.left')
     }
-    const footer = () => {
-      const columns = width()
-      const scrollKeys = state.tab === 2 && nav.current() ? '↑↓ · j/k issues' : '↑↓ j/k scroll'
-      const hint = !props.panel.focused ? `${context.keymap.shortcuts('pane.focus.right')[0] || '/obs pane'} to focus`
-        : columns < 44 ? 'Focused · Esc prompt · Tab'
-        : `Focused · Esc prompt · ${columns >= 54 ? 'Tab/Shift+Tab' : 'Tab'} · ${scrollKeys}`
-      const timestamp = known() ? ' · ' + localTime(known()!.generated_at) : ''
-      return Bun.stringWidth(hint + timestamp) <= columns ? { hint, timestamp } : { hint: chartLabel(hint, columns, palette().ascii), timestamp: '' }
+    const details = createMemo(() => detailActions(known(), state.tab))
+    const [guide, setGuide] = createSignal(false)
+    // Refreshing the same session keeps the cursor. A different run can
+    // have identical issue titles and step numbers with unrelated evidence.
+    createEffect(on(id, () => {
+      nav.reset()
+      setExpandedTitle(false)
+      setGuide(false)
+    }, { defer: true }))
+    let keyScroll: ScrollBoxRenderable | undefined
+    const currentScroll = () => guide() ? keyScroll : scroll
+    const toggleGuide = (_: unknown, event?: { eventType?: string; repeated?: boolean }) => {
+      if ((event?.eventType && event.eventType !== 'press') || event?.repeated) return
+      setGuide(open => !open)
+    }
+    const footerTail = () => {
+      if (lang() === 'zh-CN') return ' · Esc 输入' + (width() >= 40 ? state.tab === 2 && nav.rows().length > 1 ? ' · j/k 问题' : ' · Tab 切换' : '')
+      const available = width() - (width() >= 34 ? 'Focused · ? Keys' : '? Keys').length
+      const escape = width() < 24 ? ' · Esc' : ' · Esc prompt'
+      const extra = state.tab === 2 && nav.rows().length > 1 ? ' · j/k issues' : ' · Tab switch'
+      const hint = escape + (escape.length + extra.length <= available ? extra : '')
+      const time = known() ? ' · ' + localTime(known()!.generated_at) : ''
+      return hint + (hint.length + time.length <= available ? time : '')
     }
     onMount(() => {
       const panel = props.panel
@@ -1122,6 +1103,27 @@ export function setup(context: Plugin.Context): () => void {
     context.keymap.layer(() => ({
       mode: 'base', enabled: focused,
       commands: [
+        // Standard terminals report '?'. Kitty and modifyOtherKeys can preserve Shift.
+        ...['?', 'shift+/', 'shift+?'].map(bind => ({ bind, title: 'Toggle pane shortcuts', run: toggleGuide })),
+        { bind: 'down', title: 'Scroll pane down', run: () => currentScroll()?.scrollBy(1) },
+        { bind: 'up', title: 'Scroll pane up', run: () => currentScroll()?.scrollBy(-1) },
+        { bind: 'pagedown', title: 'Next pane page', run: () => currentScroll()?.scrollBy(Math.max(1, (currentScroll()?.height ?? terminal().height) - 1)) },
+        { bind: 'pageup', title: 'Previous pane page', run: () => currentScroll()?.scrollBy(-Math.max(1, (currentScroll()?.height ?? terminal().height) - 1)) },
+        { bind: 'home', title: 'Start of pane', run: () => currentScroll()?.scrollTo(0) },
+        { bind: 'end', title: 'End of pane', run: () => currentScroll()?.scrollTo(currentScroll()?.scrollHeight ?? 0) },
+      ],
+    }))
+    context.keymap.layer(() => ({
+      mode: 'base', enabled: () => focused() && guide(),
+      commands: [
+        { bind: 'escape', title: 'Back to pane', run: () => setGuide(false) },
+        { bind: 'j', title: 'Scroll shortcuts down', run: () => keyScroll?.scrollBy(1) },
+        { bind: 'k', title: 'Scroll shortcuts up', run: () => keyScroll?.scrollBy(-1) },
+      ],
+    }))
+    context.keymap.layer(() => ({
+      mode: 'base', enabled: () => focused() && !guide(),
+      commands: [
         ...TABS.map((name, index) => ({ bind: String(index + 1), title: name, run: () => selectTab(index) })),
         { bind: 'tab', title: 'Next pane tab', run: () => selectTab((state.tab + 1) % TABS.length) },
         { bind: 'shift+tab', title: 'Previous pane tab', run: () => selectTab((state.tab + TABS.length - 1) % TABS.length) },
@@ -1129,81 +1131,65 @@ export function setup(context: Plugin.Context): () => void {
         { bind: 'escape', title: 'Return to prompt', run: returnToPrompt },
         { bind: 'j', title: 'Next issue or scroll down', run: () => { if (!nav.handle('j')) scroll?.scrollBy(1) } },
         { bind: 'k', title: 'Previous issue or scroll up', run: () => { if (!nav.handle('k')) scroll?.scrollBy(-1) } },
-        ...Object.entries({ left: 'Previous cited step', right: 'Next cited step',
-          e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Preview fix', t: 'Full timeline' }).map(([bind, title]) => ({
-          bind, title, enabled: () => state.tab === 6 ? bind === 'e' || bind === 't'
-            : state.tab === 3 ? (bind === 'e' && nav.citations().length > 0) || (['left', 'right'].includes(bind) && nav.citations().length > 1)
-            : bind !== 't' && (['left', 'right'].includes(bind) ? state.tab === 2 : [0, 2].includes(state.tab)) && !!nav.current() && (bind !== 'a' || !!nav.current()?.actions.preview),
+        ...Object.entries({ left: 'Previous cited step', right: 'Next cited step', '[': 'Previous cited step', ']': 'Next cited step',
+          e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Preview fix' }).map(([bind, title]) => ({
+          bind, title, enabled: () => {
+            if (state.tab === 6) return bind === 'e'
+            const cycle = ['left', 'right', '[', ']'].includes(bind)
+            if (state.tab === 3) return cycle ? nav.citations().length > 1 : bind === 'e' && nav.citations().length > 0
+            if (cycle) return state.tab === 2 && (nav.current()?.steps.length ?? 0) > 1
+            return [0, 2].includes(state.tab) && !!nav.current() && (bind === 'i' ||
+              (bind === 'a' ? !!nav.current()?.actions.preview : !!nav.current()?.actions.evidence))
+          },
           run: () => { nav.handle(bind) },
         })),
-        { bind: 'down', title: 'Scroll pane down', run: () => scroll?.scrollBy(1) },
-        { bind: 'up', title: 'Scroll pane up', run: () => scroll?.scrollBy(-1) },
-        { bind: 'pagedown', title: 'Next pane page', run: () => scroll?.scrollBy(Math.max(1, (scroll?.height ?? terminal().height) - 1)) },
-        { bind: 'pageup', title: 'Previous pane page', run: () => scroll?.scrollBy(-Math.max(1, (scroll?.height ?? terminal().height) - 1)) },
-        { bind: 'home', title: 'Start of pane', run: () => scroll?.scrollTo(0) },
-        { bind: 'end', title: 'End of pane', run: () => scroll?.scrollTo(scroll.scrollHeight) },
         { bind: 's', title: 'Toggle full session title', enabled: longTitle, run: toggleTitle },
-        { bind: 'q', title: 'Inspect data quality', enabled: () => {
-          const snap = known()
-          if (!snap) return false
-          return state.tab === 0 ? Boolean(qualitySummary(snap)) : state.tab === 3
-        }, run: () => nav.run('view data_quality') },
-        { bind: 'h', title: 'Inspect step hotspots', enabled: () => state.tab === 3 && known()?.availability?.hotspots?.status !== 'unavailable',
-          run: () => nav.run('view hotspots') },
-        { bind: 'g', title: 'Inspect spawned step', enabled: () => state.tab === 4 && (known()?.agents.some(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0) ?? false),
-          run: () => {
-            const step = known()?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)?.spawned_by_step
-            if (step !== undefined) nav.run('step ' + step)
-          } },
-        { bind: 'v', title: 'Inspect tool ranking or agent swimlane', enabled: () => (state.tab === 1 || state.tab === 4) && !!known(), run: () => nav.run(state.tab === 1 ? 'view tool_usage' : 'view agent_swimlane') },
+        ...['g', 'h', 'q', 't', 'u', 'v'].map(bind => {
+          const action = () => details().find(item => item.key === bind)
+          return { bind, title: 'Inspect session details', enabled: () => !!action(), run: () => {
+            const item = action()
+            if (item) nav.run(item.command)
+          } }
+        }),
         { bind: 'r', title: 'Refresh', run: manualRefresh },
         { bind: 'l', title: 'Reopen last result', run: () => command('last') },
         { bind: 'c', title: 'Cancel loading', enabled: () => !!pending(), run: () => cancel(props.panel.sessionID) },
-        { bind: 'w', title: 'Toggle watch', run: () => command('watch') },
+        { bind: 'w', title: 'Toggle watch', enabled: () => !manual(), run: () => command('watch') },
         { bind: 'd', title: 'Dashboard', run: () => command('dashboard', true) },
         { bind: 'f', title: 'Toggle fullscreen', run: fullscreen },
         { bind: 'x', title: 'Close pane', run: close },
       ],
     }))
-    const tabChartTitle = () => state.tab === 1 ? ' Tools ' : state.tab === 4 ? ' Agent activity ' : ' Context '
+    const tabChartTitle = () => ' ' + t(state.tab === 1 ? 'Tools' : state.tab === 4 ? 'Agent activity' : 'Context') + ' '
     const framedTabChart = () => width() >= 50
     const issueCount = () => known()?.counts.issues ?? known()?.issues.length ?? 0
-    const tabTitle = (index: number) => {
-      const base = tabLabel(index, width(), state.tab === index)
-      if (index === 2 && issueCount() > 0 && width() >= 76) return `${base} (${issueCount()})`
-      return base
-    }
-    const chromeRule = () => terminal().height >= 24 && width() >= 24
+    const tabs = createMemo(() => terminalTabs(width(), state.tab, issueCount(), palette().ascii, lang()))
+    const activeColors = createMemo(() => terminalHighlight(palette().tone('info')))
+    const docked = () => props.panel.presentation !== 'fullscreen'
+    const tabTitle = (index: number) => tabs().labels[index]
+    const chromeRule = () => terminal().height >= 24 && width() >= 24 && !known()
     const pendingPhaseRatio = () => phaseRatio(pending()?.text)
     const pendingPhaseParts = () => lineGaugeParts(pendingPhaseRatio(), Math.min(24, Math.max(8, width() - 10)), palette().ascii)
-    return <box flexDirection="column" flexGrow={1} minHeight={0} paddingX={1} onMouseDown={() => props.panel.focus()}>
-      <box id="obs-pane-tabs" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={1} rowGap={0}>
+    const content = <box visible={!guide()} flexDirection="column" flexGrow={1} minHeight={0} paddingX={1} onMouseDown={() => props.panel.focus()}>
+      <box id="obs-pane-tabs" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={tabs().gap} rowGap={0}>
         <For each={TABS}>{(_, index) => {
           const activeTab = () => state.tab === index()
           const hasAlert = () => index() === 2 && issueCount() > 0 && !activeTab()
-          return <text fg={activeTab() ? palette().tone('info') : hasAlert() ? palette().tone('warning') : palette().muted}
+          return <text fg={activeTab() ? activeColors().fg : hasAlert() ? palette().tone('warning') : palette().muted}
+            bg={activeTab() ? activeColors().bg : undefined}
             onMouseDown={() => selectTab(index())}>
             <Show when={activeTab()} fallback={tabTitle(index())}><b>{tabTitle(index())}</b></Show>
           </text>
         }}</For>
       </box>
-      <box id="obs-pane-actions" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={1} rowGap={0}>
-        <Show when={pending()} fallback={<Action label={shortActions() ? 'r' : 'r Refresh'} run={() => { void manualRefresh() }} />}>
-          <Action label={width() < 44 ? 'c' : 'c Cancel'} tone="warning" run={() => { void cancel(props.panel.sessionID) }} />
-        </Show>
-        <Action label={width() < 34 ? 'w' : shortActions() ? (settings.watch ? 'w On' : 'w Off') : `w ${watchLabel(settings.watch)}`}
-          tone={settings.watch ? 'success' : 'muted'} run={() => { void command('watch') }} />
-        <Action label={width() < 40 ? 'd' : narrow() ? 'd Web' : 'd Dashboard'} run={() => { void command('dashboard', true) }} />
-        <Show when={lastResult(props.panel.sessionID)}><Action label={shortActions() ? 'l' : 'l Last'} run={() => { void command('last') }} /></Show>
-        <Action label={shortActions() ? 'f' : narrow() ? 'f Full' : 'f Fullscreen'} tone="muted" run={fullscreen} />
-        <Action label="x Close" tone="muted" run={close} />
-      </box>
-      <text fg={palette().tone(saved() ? 'warning' : 'neutral')} flexShrink={0} wrapMode="word" onMouseDown={toggleTitle}>{safeText(heading())}</text>
+      <text fg={saved() ? palette().tone('warning') : palette().muted} flexShrink={0} wrapMode="word" onMouseDown={toggleTitle}>{safeText(heading())}</text>
       <Show when={chromeRule()}>
         <text fg={focused() ? palette().tone('info') : palette().muted} flexShrink={0} wrapMode="none" truncate>{horizontalRule(Math.max(8, props.panel.width - 2), palette().ascii)}</text>
       </Show>
       <Show when={pending()}><Text tone="info">{statusIcon('pending') + ' ' + chartLabel(pending()?.text || 'Loading session data…', width() * 2 - 11, palette().ascii) + elapsed()}</Text></Show>
-      <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false} contentOptions={{ gap: 1 }}
+      <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false}
+        onSizeChange={() => measureRows(scroll?.height ?? 0)}
+        contentOptions={{ gap: state.tab === 0 && (rows() < 16 || width() < 44) ? 0 : 1 }}
         verticalScrollbarOptions={scrollbarOptions(focused() ? palette().tone('info') : palette().muted)}>
         <Show when={longTitle() && expandedTitle()}><Text>{sessionTitle()}</Text></Show>
         <Show when={saved()}><Action label="0 Back to live session" tone="warning" run={() => { void command() }} /></Show>
@@ -1212,7 +1198,7 @@ export function setup(context: Plugin.Context): () => void {
             <Text tone="danger">{`× ${state.errors[id()]} Press r to retry.`}</Text>
             <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
               <Action label="r Retry" tone="info" run={() => { void manualRefresh() }} />
-              <Action label="d Doctor" tone="muted" run={() => { void command('doctor') }} />
+              <Action label="Doctor" tone="muted" run={() => { void command('doctor') }} />
             </box>
           </FrameBox>
         </Show>
@@ -1222,26 +1208,66 @@ export function setup(context: Plugin.Context): () => void {
               <span style={{ fg: palette().tone('info') }}>{pendingPhaseParts().filled}</span>
               <span style={{ fg: palette().muted }}>{pendingPhaseParts().unfilled}</span>
             </text>
-            <Text muted>Esc prompt · c cancel</Text>
+            <Text muted>{lang() === 'zh-CN' ? 'Esc 输入 · c 取消' : 'Esc prompt · c cancel'}</Text>
           </FrameBox>
         </Show>
         <Show when={known() && [1,4,5].includes(state.tab)}>
           <FrameBox mode={framedTabChart() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
             title={framedTabChart() ? tabChartTitle() : undefined} titleColor={palette().tone('info')}>
-            <TerminalCharts snapshot={known()!} width={framedTabChart() ? Math.max(8, width() - 4) : width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/>
+            <TerminalCharts lang={lang()} snapshot={known()!} width={framedTabChart() ? Math.max(8, width() - 4) : width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/>
           </FrameBox>
         </Show>
-        <For each={snapshot() ? sections(snapshot(), state.tab, width(), 'terminal', nav.errorsOnly()) : []}>{section =>
-          <DiagnosticSection section={section} snapshot={known()} width={width()} compact={compact()} nav={nav} />
-        }</For>
+        <For each={snapshot() ? sections(snapshot(), state.tab, width(), docked() && state.tab === 0 ? 'summary' : 'terminal', nav.errorsOnly(), lang()) : []}>{section => <>
+          <DiagnosticSection section={section} snapshot={known()} width={width()} rows={rows()} compact={compact()}
+            summary={docked()} nav={nav} />
+          <Show when={section.title === 'Health' && docked() && rows() >= 14 && known()}>{snap =>
+            <TerminalActivity snapshot={snap()} lang={lang()} width={width()} rows={rows()} patterns={nav.openPatterns} ascii={palette().ascii}
+              color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} inspect={step => nav.run('step ' + step)} />
+          }</Show>
+        </>}</For>
       </scrollbox>
-      <text wrapMode="none" truncate flexShrink={0}>
-        <Show when={props.panel.focused && footer().hint.startsWith('Focused')} fallback={<span style={{ fg: palette().muted }}>{footer().hint + footer().timestamp}</span>}>
-          <span style={{ fg: palette().tone('info') }}><b>Focused</b></span>
-          <span style={{ fg: palette().muted }}>{footer().hint.slice('Focused'.length) + footer().timestamp}</span>
+      <Show when={terminal().height >= 24 && known()}>
+        <text fg={palette().muted} flexShrink={0} wrapMode="none" truncate>{horizontalRule(width(), palette().ascii)}</text>
+      </Show>
+      <TerminalToolbar width={width()} lang={lang()} watch={settings.watch} manual={manual()} pending={!!pending()} expanded={!docked()}
+        hasLast={!!lastResult(props.panel.sessionID)} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)}
+        run={key => {
+          switch (key) {
+            case 'd': return void command('dashboard', true)
+            case 'c': return void cancel(props.panel.sessionID)
+            case 'r': return void manualRefresh()
+            case 'w': return void command('watch')
+            case 'l': return void command('last')
+            case 'f': return fullscreen()
+            case 'x': return close()
+          }
+        }} />
+      <box flexDirection="row" flexShrink={0}>
+        <Show when={props.panel.focused} fallback={
+          <text fg={palette().muted} wrapMode="none" truncate>{(context.keymap.shortcuts('pane.focus.right')[0] || '/obs pane') + (lang() === 'zh-CN' ? ' 聚焦' : ' to focus')}</text>
+        }>
+          <Show when={width() >= 34}><text fg={palette().muted}>{lang() === 'zh-CN' ? '已聚焦 · ' : 'Focused · '}</text></Show>
+          <text fg={palette().tone('info')} onMouseDown={() => { if (focused()) setGuide(true) }}><b>? {t('Keys')}</b></text>
+          <text fg={palette().muted} wrapMode="none" truncate>{footerTail()}</text>
         </Show>
-      </text>
+      </box>
     </box>
+    // Keep the diagnostic scrollbox mounted, including its viewport and selection.
+    return <>{content}<Show when={guide()}>
+      <box flexDirection="column" flexGrow={1} minHeight={0} paddingX={1} onMouseDown={() => props.panel.focus()}>
+        <scrollbox id="obs-pane-keys" ref={keyScroll} flexGrow={1} minHeight={0} scrollX={false}
+          verticalScrollbarOptions={scrollbarOptions(palette().tone('info'))}>
+          <ShortcutGuide lang={lang()} version={2} nav={nav} tab={state.tab} width={width()} ascii={palette().ascii}
+            color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)}
+            snapshot={known()} saved={saved()} manual={manual()} hasLast={!!lastResult(props.panel.sessionID)}
+            pending={!!pending()} longTitle={longTitle()} />
+        </scrollbox>
+        <box flexDirection="row" flexShrink={0}>
+          <text fg={palette().tone('info')} onMouseDown={() => setGuide(false)}>Esc / ? {t('Back')}</text>
+          <Show when={width() >= 26}><text fg={palette().muted}> · j/k {lang() === 'zh-CN' ? '滚动' : 'scroll'}</text></Show>
+        </box>
+      </box>
+    </Show></>
   }
 
   const stopPanel = context.ui.slot({ append: 'session.panel', render: panel => <Show when={panel.name === PANEL}>
@@ -1250,13 +1276,13 @@ export function setup(context: Plugin.Context): () => void {
     </ErrorBoundary>
   </Show> })
   const stopFooter = context.ui.slot({ append: 'prompt.footer.status', render: input => {
-    const id = () => input.sessionID ? selected(input.sessionID) : undefined
+    const id = () => input.sessionID
     createEffect(() => {
       const target = id()
       if (settings.statusline && target && !state.snapshots[target] && !state.errors[target] && !refreshing.has(target)) void refresh(target)
     })
     return <Show when={input.sessionID && showStatus(input.sessionID)}>
-      <StatusFooter snapshot={state.snapshots[id()!]} saved={id() !== input.sessionID} progress={loading(id()!)?.text}
+      <StatusFooter lang={lang()} snapshot={state.snapshots[id()!]} progress={loading(id()!)?.text}
         color={tone => tone ? palette().tone(tone) : palette().muted} />
     </Show>
   } })

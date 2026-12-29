@@ -24,8 +24,93 @@ import { SNAPSHOT } from './testdata/snapshot'
 import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from './testdata/quality'
 import { DEFAULT_COLOR, encodeCells, stackedRaster } from './lib/raster'
 import { fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, sumMeasured } from './lib/format'
+import { activityRows, cellWidth, contextTone, failureBadge, panePercent, paneTabs, sectionRule, sectionRuleParts, sessionReadings } from '../shared/tui-widgets'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+
+test('all seven tabs fit the host hotkeys in English and Chinese', () => {
+  for (const language of ['en', 'zh-CN'] as const) {
+    for (const width of [32, 37, 40, 44, 48, 52, 55, 56, 72, 76, 86]) {
+      for (const chrome of [21, 22, 28]) {
+        for (let i = 0; i < 7; i++) {
+          const labels = paneTabs(width, i, language, chrome)
+          expect(labels).toHaveLength(7)
+          expect(cellWidth(labels.join('')) + chrome).toBeLessThanOrEqual(width)
+          if (width >= 40) expect(labels[i]).not.toBe('')
+          if (width === 56) expect(labels[6]).toBe(language === 'en' ? 'Log' : '时序')
+          if (width >= 76) expect(labels[5]).toBe(language === 'en' ? 'Context' : '上下文')
+        }
+      }
+    }
+  }
+})
+
+test('session readings preserve uncertainty, partial success and the measured verdict', () => {
+  expect([null, -1, 0, 0.001, 0.06, 71.2, 78, 99.96, 100].map(panePercent))
+    .toEqual(['—', '—', '0%', '<0.1%', '0.1%', '71.2%', '78%', '>99.9%', '100%'])
+  expect(sessionReadings(SNAPSHOT)).toMatchObject({ success: '96.4%', toolTone: 'success' })
+  expect(sessionReadings(SNAPSHOT).cache).toBeUndefined()
+  const cache = { metric: 'cache_efficiency', status: 'good', label: '72.0%', detail: '' }
+  expect(sessionReadings({ ...SNAPSHOT, health: [cache] }).cache).toBe('72%')
+  expect(sessionReadings({ ...PARTIAL_SNAPSHOT, health: [cache] }).cache).toBeUndefined()
+  expect(sessionReadings(PARTIAL_SNAPSHOT).success).toBe('—')
+  expect(contextTone(SNAPSHOT, 71.2)).toBe('warning')
+  expect(contextTone(SNAPSHOT, 12)).toBeUndefined()
+  expect(contextTone({ ...SNAPSHOT, health: [] }, 71.2)).toBeUndefined()
+  expect(failureBadge(null)).toBe('')
+  expect(failureBadge(0)).toBe('0 failed')
+  expect(failureBadge(2, 'zh-CN')).toBe('× 失败 2')
+  expect(failureBadge(2, 'en', true)).toBe('x 2 failed')
+})
+
+test('activity links preserve the source step and amplitude across width, locale and peak-preserving sampling', () => {
+  const steps = Array.from({ length: 1500 }, (_, i) => i)
+  const series = {
+    tokens: {
+      steps, fresh: steps.map(i => i === 1433 ? 99999 : 10), output: steps.map(() => 0),
+      cache_read: steps.map(() => 1), cache_write: steps.map(() => 0),
+    },
+    durations: { steps, seconds: steps.map(i => i === 0 || i === 612 ? 125 : 0), outliers: [] },
+    context: SNAPSHOT.series.context,
+  }
+  for (const language of ['en', 'zh-CN'] as const) {
+    for (const width of [24, 32, 37, 40, 53, 56, 80, 120]) {
+      for (const ascii of [true, false]) {
+        const rows = activityRows({ series }, width, ascii, language)
+        if (width >= 37) expect(rows.map(row => row.step)).toEqual([0, 1433])
+        for (const row of rows) {
+          expect(cellWidth([row.label, row.chart, row.peak].join(' '))).toBe(width)
+          expect(row.chart).toContain(ascii ? '#' : '█')
+          expect(row.peak).toContain(row.kind === 'time' ? '2m05s' : '100k')
+          expect(row.peak).toContain(String(row.step))
+        }
+      }
+    }
+  }
+})
+
+test('activity separates missing measurements from zeroes and drops incomplete token sums', () => {
+  const rows = activityRows(PARTIAL_SNAPSHOT, 56)
+  expect(rows.map(row => row.kind)).toEqual(['time'])
+  expect(rows[0]!.chart.trim()).toBe('▁  █')
+  expect(rows[0]!.step).toBe(2)
+  expect(activityRows(UNKNOWN_SNAPSHOT, 56)).toEqual([])
+  expect(activityRows(ZERO_SNAPSHOT, 56)).toEqual([])
+  expect(activityRows(SNAPSHOT, 12)).toEqual([])
+  expect(activityRows(SNAPSHOT, NaN)).toEqual([])
+})
+
+test('styled section strokes preserve label width and stay inside a short dock', () => {
+  for (const width of [6, 12, 16, 26, 40, 56]) {
+    for (const ascii of [true, false]) {
+      const parts = sectionRuleParts('用量 · Usage', width, '2 次', ascii)
+      const rule = parts.head + parts.label + parts.gap + parts.badge + parts.tail
+      expect(rule).toBe(sectionRule('用量 · Usage', width, '2 次', ascii))
+      expect(cellWidth(rule)).toBeLessThanOrEqual(width)
+      if (width >= 26) expect(parts.badge).toBe('2 次')
+    }
+  }
+})
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [], cost: { usd: 1.25 } }
 
 /** A Pane instance no plugin hook draws: the test's own `ui.render` hook beneath the plugin draws the probe tree there. */
@@ -161,11 +246,11 @@ test('pane metrics keep fixed columns across pane widths and preserve every prim
       expect(widths).toEqual([Math.floor((columns - 2) / 2), Math.floor((columns - 2) / 2)])
       expect(widths.reduce((sum, n) => sum + n, 2)).toBeLessThanOrEqual(columns)
     }
-    expect(rows.flatMap(row => kids(row).map(cell => treeText(kids(cell)[0])))).toEqual(['Steps', 'Tools', 'Tokens', columns < 72 ? 'Cache' : 'Cache read', 'Context', 'Elapsed', 'Agents', 'Cost'])
+    expect(rows.flatMap(row => kids(row).map(cell => treeText(kids(cell)[0])))).toEqual(['Steps', 'Tools', 'Tokens', 'Elapsed', 'Agents', 'Cost', 'Context', columns < 76 ? 'Cache' : 'Cache read'])
     for (const value of ['311', '196', '4.8M', '$1.25', '24%', '95%', '2', '52m02s']) expect(await ui.find({ type: 'Text', text: value })).toBeDefined()
     if (columns >= 56) {
       const text = rows.map(treeText).join('\n')
-      for (const note of ['7 prompts', '✓ 96%, 7 failed', '/ 1M · 1 comp', 'p95 31s']) expect(text).toContain(note)
+      for (const note of ['7 prompts', columns === 56 ? '✓ 96.4%, 7 fail' : '✓ 96.4%, 7 failed', '/ 1M', '1 comp', 'p95 31s']) expect(text).toContain(note)
     }
     expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
     await ui.unmount()
@@ -188,8 +273,28 @@ test('the 56-column dock pairs long values and attaches health to the correct me
     }
   }
   const text = rows.map(treeText).join('\n')
-  for (const signal of ['Tools196 ✓ 96%, 7 failed', 'Cache✓ 94%', 'Context! 71% / 1M · 1 comp', 'Cost$1234567.89']) expect(text).toContain(signal)
+  for (const signal of ['Tools196 ✓ 96.4%, 7 fail', 'Cache━━━━━━ ✓ 94%', 'Context━━━━── ! 71.2% / 1M', 'Agents2 · 1 comp', 'Cost$1234567.89']) expect(text).toContain(signal)
   await ui.unmount()
+})
+
+test('context and cache occupy a single paired row with equal tracks and one value per gauge even without cost', async ($, on) => {
+  const snap = { ...SNAPSHOT, health: [{ metric: 'Cache Efficiency', status: 'good', label: '86.5%', detail: '' }] }
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) =>
+    PaneMetrics({ els: $.ui.resolve(e), snap, columns: e.props.bodyColumns, colorless: true }))
+  for (const columns of [52, 56, 75, 76, 90, 132]) {
+    const ui = await $.ui.mount({ ...pane(columns), surface: 'terminal' })
+    const rows = kids(await ui.find({ key: 'pane-metric-rows' }))
+    const last = kids(rows.at(-1))
+    expect(last).toHaveLength(2)
+    for (const cell of last) expect(treeText(cell).length + 1).toBeLessThanOrEqual(Number(cell.props?.width))
+    const values = rows.map(treeText).join(' ')
+    expect(values.match(/71\.2%/g)).toHaveLength(1)
+    expect(values.match(/86\.5%/g)).toHaveLength(1)
+    const tracks = last.map(cell => treeText(cell).match(/[#-]{5,}/)?.[0])
+    expect(tracks[0]).toBeDefined()
+    expect(tracks[0]?.length).toBe(tracks[1]?.length)
+    await ui.unmount()
+  }
 })
 
 test('summary and pane show compact elapsed time alongside per-step timing', async ($, on) => {
@@ -309,6 +414,11 @@ test('missing measurements stay unknown while observed zeros remain visible', as
     expect(treeText(await ui.find({ key: 'trend:tokens' }))).not.toMatch(/max 0$/)
     await ui.unmount()
   }
+  // A stale percentage cannot certify a tool with an outstanding result.
+  snap = { ...UNKNOWN_SNAPSHOT, tools: { ...UNKNOWN_SNAPSHOT.tools, success_rate: 100 } }
+  const pending = await $.ui.mount({ ...pane(80), surface: 'terminal' })
+  expect(await pending.find({ type: 'Text', text: /Tool success — · 0 observed failures/ })).toBeDefined()
+  await pending.unmount()
   snap = ZERO_SNAPSHOT
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '0' })).toBeDefined()
@@ -362,7 +472,7 @@ test('the widgets draw on every surface; Rasters only on the terminal', async ($
     expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeDefined()
     // Live context from usage, the snapshot's peak beside it; the cost from usage.
     expect(await ui.find({ type: 'Text', text: /^24%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /peak 75%/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /peak 74\.5%/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^\$1\.25$/ })).toBeDefined()
     // Every tile row fits the viewport, packed by its measured text width.
     const rows = kpiRowCells(await ui.find({ key: 'kpis' }))

@@ -123,7 +123,7 @@ export class TerminalController {
         return usageOutcome({ text: 'Open a session to pin the Obs sidebar. Use /obs overview --session <id> for a summary here.' }, 'rejected')
       }
       const command = (confirmationID?: string) => this.backend.withSources(false, () =>
-        runCommand(this.backend, { args, sessionID, runID, confirmationID, prefetchView: prefetchView || undefined }, signal))
+        runCommand(this.backend, { args, sessionID, runID, surface: 'terminal', confirmationID, prefetchView: prefetchView || undefined }, signal))
       const result = await command()
       if (!result.confirmation) return result
       const { title, message, id } = result.confirmation
