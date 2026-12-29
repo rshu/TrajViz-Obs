@@ -135,8 +135,8 @@ _CSS = """
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *) {
   display: none !important;
 }
-.obs-dashboard .overview-kpi-strip:not(:has(.ov-kpi-grid)) {
-  min-height: 170px;
+.obs-dashboard .obs-summary-preloaded:not(:has(.ov-kpi-grid))::before {
+  content: ""; display: block; height: min(720px, 78vh); flex-shrink: 0;
 }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open { margin-bottom: 0 !important; }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open .icon {
@@ -244,6 +244,7 @@ _CSS = """
   top: 0; z-index: 50 !important; min-height: 30px; gap: 6px; padding: 5px 10px; box-shadow: none;
   background: var(--ov-card); border-color: var(--ov-border); }
 .obs-dashboard #analysis-sidebar.right.open { z-index: 60 !important; }
+.obs-dashboard #analysis-sidebar .analysis-chatbot .placeholder-content { padding: 14px 16px; line-height: 1.55; }
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button :is(.chevron, svg),
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { color: var(--ov-accent); font-size: 13px; }
 .obs-dashboard .obs-main-tabs [role="tab"] { flex-shrink: 0; white-space: nowrap; }
@@ -291,6 +292,7 @@ _CSS = """
 .obs-dashboard .filter-group { align-items: start; }
 .obs-dashboard .filter-options { min-width: 0; max-height: 128px; overflow-y: auto; padding: 2px; }
 .obs-dashboard .filter-chip { flex-shrink: 0; }
+.obs-dashboard [data-wf-action="reset-filters"] { white-space: nowrap; flex-shrink: 0; }
 .obs-dashboard .obs-workflow-body { display: grid; align-items: start; gap: 16px;
   grid-template-columns: 160px minmax(0, 1fr) minmax(280px, .9fr); }
 .obs-dashboard .obs-workflow-body:has(.toc-hidden) {
@@ -436,9 +438,19 @@ html.tv-theme-dark, html.tv-theme-dark .gradio-container {
   --button-secondary-text-color: #e2e8f0;
   --button-secondary-text-color-hover: #93c5fd;
 }
+html.tv-theme-dark .gradio-container #tv-language-selector label.selected,
+html.tv-theme-dark .gradio-container #tv-language-selector label:has(input:checked),
+html.tv-theme-dark #tv-language-selector label.selected,
 html.tv-theme-dark #tv-language-selector label:has(input:checked),
 html.tv-theme-dark #tv-language-selector [aria-pressed=true] {
-  color: #93c5fd !important; background: #1e3a5f !important;
+  color: #93c5fd !important; background: #1e3a5f !important; border-color: #334155 !important;
+}
+html.tv-theme-dark .filter-chip.chip-active,
+html.tv-theme-dark .obs-analyze-confirm button.obs-analyze-confirm-send {
+  background: #2563eb !important; border-color: #3b82f6 !important; color: #ffffff !important;
+}
+html.tv-theme-dark .obs-main-tabs [role="tab"][aria-selected="true"] {
+  color: #93c5fd !important; border-color: #60a5fa !important;
 }
 html.tv-theme-dark .settings-connection-result.is-success {
   background: rgba(5,150,105,0.2); color: #6ee7b7; border-color: rgba(52,211,153,0.4);
@@ -772,6 +784,25 @@ _HEADER_SHELL_JS = r"""() => {
       item.append(btn);
     }
   };
+  const syncA11y = () => {
+    const sendBtn = document.querySelector('#analysis-input button[data-testid="submit-button"]');
+    if (sendBtn?.getAttribute && sendBtn?.setAttribute) {
+      const text = label('Send message', '发送消息');
+      if (sendBtn.getAttribute('aria-label') !== text) {
+        sendBtn.setAttribute('aria-label', text);
+        sendBtn.title = text;
+      }
+    }
+    const sb = document.getElementById('analysis-sidebar');
+    const toggle = sb?.querySelector?.('.toggle-button');
+    if (toggle?.getAttribute && toggle?.setAttribute) {
+      const open = sb.classList?.contains('open');
+      const text = open
+        ? label('Close AI Trajectory Analysis', '关闭 AI 轨迹分析')
+        : label('Open AI Trajectory Analysis', '打开 AI 轨迹分析');
+      if (toggle.getAttribute('aria-label') !== text) toggle.setAttribute('aria-label', text);
+    }
+  };
   const sync = () => {
     mount();
     syncExport();
@@ -781,6 +812,7 @@ _HEADER_SHELL_JS = r"""() => {
     syncCopyButtons();
     syncPatternCounts();
     syncAlertDismiss();
+    syncA11y();
   };
   let queued = false;
   const schedule = () => {
@@ -920,6 +952,17 @@ def _theme_js(default_dark: bool) -> str:
     new MutationObserver(() => {
       labelButton(document.getElementById('tv-theme-toggle'), document.documentElement.classList.contains('tv-theme-dark'));
     }).observe(document.documentElement, {attributes: true, attributeFilter: ['lang']});
+    document.addEventListener('click', ev => {
+      const target = ev.target;
+      if (!(target instanceof Element) || !target.closest('[role="tab"], .overview-section-radio')) return;
+      const repaint = () => {
+        const isDark = document.documentElement.classList.contains('tv-theme-dark');
+        if (isDark || isDark !== (defaultTheme === 'dark')) relayoutPlots(isDark);
+      };
+      requestAnimationFrame(repaint);
+      setTimeout(repaint, 160);
+      setTimeout(repaint, 450);
+    }, true);
   }
   return [];
 }"""
@@ -1118,9 +1161,13 @@ _JS = "() => {\n  " + _LIGHT + r"""
       if (caption.hasAttribute('data-tv-i18n')) return;
       const value = caption.textContent.trim();
       const coverage = value.match(/^Partial coverage: ([0-9]+)\/([0-9]+) recorded$/);
+      const delegated = value.match(/^wall-clock in ([0-9]+) sub-agent call\(s\)$/);
       if (coverage) {
         caption.setAttribute('data-tv-i18n-args', JSON.stringify({observed: coverage[1], total: coverage[2]}));
         caption.setAttribute('data-tv-i18n', 'Partial coverage: {observed}/{total} recorded');
+      } else if (delegated) {
+        caption.setAttribute('data-tv-i18n-args', JSON.stringify({count: delegated[1]}));
+        caption.setAttribute('data-tv-i18n', 'wall-clock in {count} sub-agent call(s)');
       } else if (Object.hasOwn(window.__tvTranslations || {}, value)) {
         caption.setAttribute('data-tv-i18n', value);
       }
@@ -1155,6 +1202,15 @@ _JS = "() => {\n  " + _LIGHT + r"""
       step.setAttribute('data-tv-i18n-args', JSON.stringify({n: number}));
       step.setAttribute('data-tv-i18n', 'Open Workflow step {n}');
     });
+    root.querySelectorAll('.overview-section-content .html-container div').forEach(el => {
+      if (el.hasAttribute('data-tv-i18n')) return;
+      const t = el.textContent.trim();
+      if (t === 'Upload a *_labeled.json file to view label distributions and timeline.') {
+        el.setAttribute('data-tv-i18n', t);
+        const tr = window.tvTranslate?.(t);
+        if (tr && tr !== t) el.textContent = tr;
+      }
+    });
     root.querySelectorAll('.obs-chart').forEach(el => {
       el.setAttribute('tabindex', '0');
       el.setAttribute('role', 'region');
@@ -1162,7 +1218,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
     });
   }
   const decorated = ['.section-guide-tip', '#obs-prompt-explorer', '.token-step-explain', '.obs-main-tabs', '.obs-timeline-axis',
-    '.diagnostics-data-table', '.obs-metric-text', '.tv-owned-markdown p > strong',
+    '.diagnostics-data-table', '.obs-metric-text', '.tv-owned-markdown p > strong', '.overview-section-content',
     '.insight-step-link', '.obs-chart'].join(', ');
   const observer = new MutationObserver(records => {
     if (queued) return;
@@ -1194,6 +1250,10 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
     # The plugin chooses an explicit palette. Ignore OS-dark media rules so
     # an explicit light page stays light and a dark page uses tv-theme-dark.
     native_css = (upstream.get("css") or "").replace("@media (prefers-color-scheme: dark)", "@media not all")
+    native_css = native_css.replace(
+        "#tv-language-selector label:has(input:checked) {color:#1d4ed8!important;background:#eef2ff!important;font-weight:700;}",
+        "#tv-language-selector label:has(input:checked) {color:var(--ov-accent,#1d4ed8)!important;background:var(--ov-link-hover-bg,#eef2ff)!important;font-weight:700;}",
+    )
     explorer_css = (EXPLORER_CSS + '\n.obs-prompt-internal {display:none!important;}\n.obs-prompt-toolbar {min-width:0!important;flex-wrap:wrap!important;}\n.obs-prompt-toolbar > * {min-width:0;}') if kind == "insight" else ""
     if kind == "insight":
         from .dashboard_patterns import PATTERNS_CSS
@@ -1202,7 +1262,18 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
         explorer_css += "\n" + NAVIGATION_CSS + PATTERNS_CSS
     result = {**upstream, "css": f'{native_css}\n{css}\n{_DARK_CSS}\n{explorer_css}'}
     if kind in {"insight", "converge"} and isinstance(result.get("head"), str):
-        result["head"] = translation_head(result["head"])
+        head = translation_head(result["head"])
+        # Inject dark language-pill override in <head> right after upstream i18n styles when present.
+        if "window.__tvTranslations=" in head:
+            head += (
+                "<style>"
+                "html.tv-theme-dark body #tv-language-selector label.selected,"
+                "html.tv-theme-dark body #tv-language-selector label:has(input:checked),"
+                "html.tv-theme-dark body #tv-language-selector [aria-pressed=true]"
+                "{color:#93c5fd!important;background:#1e3a5f!important;border-color:#334155!important;}"
+                "</style>"
+            )
+        result["head"] = head
     return result
 
 
@@ -1533,6 +1604,11 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             if isinstance(value, str):
                 if isinstance(block, gr.HTML) and attribute == "value":
                     value = value.replace("DECAF capability failure attribution", "Capability failure attribution")
+                    value = value.replace(
+                        "Upload a <code>*_labeled.json</code> file to view label distributions and timeline.",
+                        "<span data-tv-i18n='Upload a *_labeled.json file to view label distributions and timeline.'>"
+                        "Upload a *_labeled.json file to view label distributions and timeline.</span>",
+                    )
                 setattr(block, attribute, attribution_message(value))
         if kind == "converge" and isinstance(block, gr.File):
             block.height = 140

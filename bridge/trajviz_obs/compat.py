@@ -389,7 +389,7 @@ def _dashboard_overview_presenter():
 
     from .dashboard_issues import guided_issues_renderer
     from .dashboard_language import localize_kpis
-    from .dashboard_metrics import format_deep_dive_metrics, metric_strip
+    from .dashboard_metrics import format_behavioral_metrics, format_deep_dive_metrics, metric_strip
     from .native_quality import project_hotspots
 
     def rank_hotspots(rows, *, steps=None):
@@ -421,6 +421,7 @@ def _dashboard_overview_presenter():
         native = _clone_native_function(overview.build_overview_outputs, {
             "build_overview_issues_html": guided_issues_renderer(),
             "_build_hotspots_md": render_hotspots, "_build_per_message_md": render_per_message,
+            "format_behavioral_md": format_behavioral_metrics,
             "format_performance_md": lambda metrics, clock: format_deep_dive_metrics(metrics, clock, session.message_rows),
         })
         result = native(session, **options)

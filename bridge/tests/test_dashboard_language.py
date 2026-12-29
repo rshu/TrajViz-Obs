@@ -151,3 +151,5 @@ def test_localize_report_injects_sticky_bilingual_toc_for_multi_section_reports(
     assert ".tv-report {font-family:system-ui,-apple-system," in multi
     assert ".tv-report .ov-kpi-breakdown {max-height:3.8em;padding-right:12px;" in multi
     assert ".tv-report .agent-kpi-val {white-space:nowrap;overflow-wrap:normal;" in multi
+    assert "polishDarkCharts" in multi
+    assert "legend.maxheight" in multi

@@ -74,6 +74,8 @@ PLUGIN_TRANSLATIONS = {
     "Token usage": "Token 使用情况",
     "Step duration": "步骤耗时",
     "Tool-call frequency": "工具调用频率",
+    "Tool Call Frequency by Agent": "各智能体的工具调用频率",
+    "Upload a *_labeled.json file to view label distributions and timeline.": "上传 *_labeled.json 文件以查看步骤标签分布与时间线。",
     "Tool-call duration": "工具调用耗时",
     "Skill calls by agent": "各智能体的技能调用",
     "Tool outcome timeline": "工具执行结果时间线",
@@ -389,6 +391,33 @@ _REPORT_LANGUAGE = r"""
     select(button.lang);
     try { localStorage.setItem(key, button.lang); } catch {}
   });
+  const polishDarkCharts = () => {
+    if (!document.documentElement.classList.contains('tv-theme-dark') || !window.Plotly?.relayout) return;
+    for (const gd of document.querySelectorAll('.js-plotly-plot')) {
+      if (!gd._fullLayout) continue;
+      const update = {};
+      let changed = false;
+      const anns = gd._fullLayout.annotations;
+      if (Array.isArray(anns)) {
+        anns.forEach((ann, idx) => {
+          const c = String(ann?.font?.color || '').toLowerCase();
+          if (['#64748b', '#475569', '#334155', '#0f172a', '#1e293b', '#000', '#000000', 'black'].includes(c)) {
+            update['annotations[' + idx + '].font.color'] = c === '#64748b' ? '#cbd5e1' : '#e2e8f0';
+            changed = true;
+          }
+        });
+      }
+      const legendTraces = (gd.data || []).filter(t => t && t.showlegend !== false).length;
+      if (legendTraces > 6 && gd._fullLayout.legend?.orientation === 'h' && (gd._fullLayout.legend?.y ?? 0) > 0.95) {
+        update['legend.maxheight'] = 96;
+        update['margin.t'] = Math.max(130, gd._fullLayout.margin?.t || 0);
+        changed = true;
+      }
+      if (changed) { try { window.Plotly.relayout(gd, update); } catch {} }
+    }
+  };
+  polishDarkCharts();
+  setTimeout(polishDarkCharts, 400);
 })();
 </script>
 """

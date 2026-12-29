@@ -1044,7 +1044,7 @@ def test_item12_tab_consolidation_worker_note_token_picker_patterns_counts_and_c
     # Wave D: sticky tab bar z-index & opaque surface, unsplit agent-card KPIs, and persistent KPI height reserve.
     assert ".obs-main-tabs > .tab-wrapper { position: sticky; top: 0; z-index: 40 !important;" in css
     assert ".agent-kpi-val { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums;" in css
-    assert ".overview-kpi-strip:not(:has(.ov-kpi-grid)) {" in css
+    assert ".obs-summary-preloaded:not(:has(.ov-kpi-grid))::before" in css
 
 
 def test_wave_d_token_picker_excludes_user_zero_steps_and_syncs_with_agent_scope(fixture_session):
@@ -1179,7 +1179,45 @@ vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
   window: {tvSetGradioText: (sel, val) => { cleared.push([sel, val]); search.value = val; }},
   ResizeObserver: Observer, MutationObserver: Observer,
 });
-callbacks.click({target: {closest: sel => sel === '[data-wf-action="reset-filters"]' ? {} : null}});
-assert.deepEqual(cleared, [['.wf-toolbar-search', '']]);
+    callbacks.click({target: {closest: sel => sel === '[data-wf-action="reset-filters"]' ? {} : null}});
+    assert.deepEqual(cleared, [['.wf-toolbar-search', '']]);
 """
     subprocess.run([node, "-e", reset_harness, json.dumps(_JS)], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_wave_e_wcag_dark_contrast_preloaded_kpi_visibility_and_behavioral_i18n(fixture_session):
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+    from trajviz_obs.dashboard_metrics import format_behavioral_metrics
+
+    css = presentation("insight", dashboard.insight_presentation())["css"]
+    assert "html.tv-theme-dark .filter-chip.chip-active" in css
+    assert "background: #2563eb !important;" in css
+    assert "html.tv-theme-dark .obs-main-tabs [role=\"tab\"][aria-selected=\"true\"]" in css
+    assert "#tv-language-selector label.selected" in css
+    assert '[data-wf-action="reset-filters"] { white-space: nowrap; flex-shrink: 0; }' in css
+    assert "#analysis-sidebar .analysis-chatbot .placeholder-content" in css
+
+    # Preloaded Insight marks the Summary column so CSS reserves KPI height from t=0ms.
+    preloaded_app = build_preloaded_insight(str(fixture_session))
+    assert any("obs-summary-preloaded" in (b.elem_classes or []) for b in preloaded_app.blocks.values())
+    head = presentation("insight", dashboard.insight_presentation())["head"]
+    assert "html.tv-theme-dark body #tv-language-selector label:has(input:checked)" in head
+    # Empty Labels placeholder carries data-tv-i18n for ZH/EN localization.
+    assert any(
+        isinstance(b, gr.HTML)
+        and "data-tv-i18n='Upload a *_labeled.json file to view label distributions and timeline.'" in str(b.value)
+        for b in preloaded_app.blocks.values()
+    )
+
+    # Behavioral Diagnostics chips preserve obs-metric-text markers after Gradio Markdown sanitization.
+    md = format_behavioral_metrics({
+        "assistant_steps": 5, "multi_tool_steps": 1, "no_tool_assistant_steps": 1,
+        "median_step_tokens": 1000, "p95_step_tokens": 2000,
+        "avg_cache_ratio": 90.0, "cache_dominant_steps": 4, "cache_read_tokens": 900,
+        "tool_time_total": 12.0, "tool_wait_share": 15.0,
+        "avg_tool_duration": 1.2, "p95_tool_duration": 3.0, "max_tool_duration": 4.0,
+        "delegation_time_total": 5.0, "delegated_call_count": 2,
+        "sub_agent_count": 1, "sub_agent_steps": 3, "tool_errors": 0,
+    })
+    assert 'class="obs-metric-text"' in md
+    assert "Asst steps" in md and "wall-clock in 2 sub-agent call(s)" in md
