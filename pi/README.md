@@ -103,7 +103,7 @@ Both `/obs compare` and `/obs scorecard` use the first named run as the baseline
 
 `/obs analyze` shows the turn number. Use `--new` or `--reset` to start over, or `--once` to leave the saved thread untouched. Press **c** to copy the answer, fixes or phase-summary command after labeling. Press **l** in the pane to reopen the last result without a new call. The dashboard’s AI settings are separate. See [data and model use](https://github.com/rshu/TrajViz-Obs#data-and-model-use).
 
-![Pi native pane in light mode with seven tabs, top issue actions, KPI metrics, health checks, and trend sparklines](https://raw.githubusercontent.com/rshu/TrajViz-Obs/main/assets/demo-pi-overview-light.jpg)
+![Pi native pane in light mode with embedded-title frame, seven tabs with issue count badge, framed issue callout, KPI grid, health line gauges, trend sparklines, and pinned footer](https://raw.githubusercontent.com/rshu/TrajViz-Obs/main/assets/demo-pi-overview-light.jpg)
 
 ## Configure
 
