@@ -44,13 +44,24 @@ _CSS = """
 .obs-dashboard:has(#analysis-sidebar.right:not(.open)) { --obs-sidebar-closed: 1; }
 .obs-dashboard .obs-guide { padding: 12px 16px; border: 1px solid var(--ov-border, #dce3ef);
   border-radius: 10px; background: var(--ov-nav-bg, #f8fafc); color: var(--ov-text, #0f172a); }
-.obs-dashboard .obs-dashboard-heading { align-items: center; gap: 8px 12px; }
+.obs-dashboard .obs-dashboard-heading {
+  align-items: center; gap: 6px 12px; flex-wrap: wrap; min-height: 36px; }
+.obs-dashboard .obs-dashboard-heading > .obs-guide-block {
+  flex: 1 1 320px !important; min-width: 0 !important; }
+.obs-dashboard .obs-dashboard-heading > .obs-guide-block:has(.obs-session-guide) {
+  flex: 0 1 auto !important; width: auto !important; }
+.obs-dashboard .obs-dashboard-heading > .obs-guide-block:has(.obs-session-guide details[open]) {
+  flex: 1 1 100% !important; }
 .obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) {
-  padding: 0; margin: 0; flex: 0 0 auto !important; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  padding: 0; margin: 0 0 0 auto; flex: 0 0 auto !important; width: auto !important;
+  min-width: 0 !important; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) > * {
+  flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
 .obs-dashboard .obs-dashboard-heading > #tv-app-header {
-  padding-right: calc(var(--obs-sidebar-closed, 0) * 190px) !important; }
-.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) .form { flex: 0 0 auto; }
-.obs-dashboard .obs-session-chip { flex: 0 1 auto !important; min-width: 0; align-self: center; }
+  padding-right: calc(var(--obs-sidebar-closed, 0) * 184px) !important; }
+.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) .form {
+  flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
+.obs-dashboard .obs-session-chip { flex: 0 1 auto !important; width: auto !important; min-width: 0 !important; align-self: center; }
 .obs-dashboard .obs-session-chip .html-container { padding: 0 !important; }
 .obs-dashboard .obs-session-chip:not(:has(.obs-session-pill)) { display: none; }
 .obs-dashboard .obs-session-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
@@ -115,8 +126,11 @@ _CSS = """
   color: var(--ov-muted, #475569); }
 .obs-dashboard .obs-model-note strong { display: inline; }
 .obs-dashboard .obs-source-controls { margin-bottom: 0; }
-.obs-dashboard:not([data-obs-source-settled]) .obs-source-controls [data-testid="accordion-content"] {
+.obs-dashboard:not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *) {
   display: none !important;
+}
+.obs-dashboard:not([data-obs-source-settled]) .overview-kpi-strip:not(:has(.ov-kpi-grid)) {
+  min-height: 156px;
 }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open { margin-bottom: 0 !important; }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open .icon {
@@ -316,8 +330,13 @@ _CSS = """
   .obs-dashboard .filter-options { width: 100%; max-height: 100px; }
 }
 @media (max-width: 640px) {
-  .obs-dashboard .obs-dashboard-heading > #tv-app-header {
-    order: -1; flex: 0 0 100% !important; min-height: 44px; padding: 0 !important; }
+  .obs-dashboard .obs-dashboard-heading { gap: 6px 8px; }
+  .obs-dashboard .obs-dashboard-heading > .obs-guide-block:has(.obs-session-guide) {
+    flex: 1 1 100% !important; padding-right: calc(var(--obs-sidebar-closed, 0) * 64px) !important; }
+  .obs-dashboard .obs-dashboard-heading > .obs-session-chip { flex: 1 1 100% !important; }
+  .obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) {
+    order: 0; flex: 1 1 100% !important; margin-left: 0 !important;
+    flex-wrap: wrap; justify-content: flex-start; min-height: 36px; padding: 0 !important; }
   .obs-dashboard #tv-app-header #tv-language-selector { margin-left: 0 !important; }
 }
 /* Gradio 6 drops @container rules when scoping CSS. ResizeObserver sets these
@@ -691,6 +710,28 @@ _HEADER_SHELL_JS = r"""() => {
       code.insertAdjacentElement?.('afterend', btn);
     }
   };
+  const patternBaseLabels = [
+    ['Tool Sequence Patterns', '工具序列模式'],
+    ['Failure Patterns', '失败模式'],
+    ['Anti-Pattern Summary', '反模式摘要'],
+  ];
+  const syncPatternCounts = () => {
+    const host = document.querySelector('.obs-patterns[data-obs-pattern-counts]');
+    if (!host) return;
+    const raw = (host.dataset?.obsPatternCounts || '').split(',');
+    if (raw.length !== 3) return;
+    const accordions = document.querySelectorAll('.obs-pattern-accordion');
+    if (accordions.length !== 3) return;
+    const enMode = document.documentElement.lang === 'en';
+    accordions.forEach((acc, idx) => {
+      const span = acc.querySelector(':scope > button.label-wrap > span:first-child')
+        || acc.querySelector('button.label-wrap span');
+      if (!span) return;
+      const base = enMode ? patternBaseLabels[idx][0] : patternBaseLabels[idx][1];
+      const next = `${base} (${raw[idx]})`;
+      if (span.textContent !== next) span.textContent = next;
+    });
+  };
   const sync = () => {
     mount();
     syncExport();
@@ -698,6 +739,7 @@ _HEADER_SHELL_JS = r"""() => {
     syncTitle();
     syncLabelAlert();
     syncCopyButtons();
+    syncPatternCounts();
   };
   let queued = false;
   const schedule = () => {

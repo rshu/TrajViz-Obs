@@ -823,10 +823,13 @@ def test_persistent_session_chip_and_global_alert_rail_populate_on_load(fixture_
     failed = loader.fn(str(broken), False, "")
     assert failed[chip] == ""
     assert "obs-alert-banner" in failed[rail] and "role='alert'" in failed[rail]
-    # Zero-CLS source-controls CSS rule is present.
+    # Zero-CLS source-controls CSS rule hides both Gradio 6 sibling body and data-testid fallback.
     css = presentation("insight", dashboard.insight_presentation())["css"]
-    assert ':not([data-obs-source-settled]) .obs-source-controls [data-testid="accordion-content"]' in css
+    assert ':not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *)' in css
     assert ".obs-alert-rail:not(:has(.obs-alert-item)) { display: none; }" in css
+    # Header controls must never stretch via Gradio's default .row > * flex: 1 0 0%.
+    assert ":is(#tv-app-header, #tv-converge-header) > *" in css
+    assert "order: 0; flex: 1 1 100% !important; margin-left: 0 !important;" in css
 
 
 def test_header_shell_script_wires_export_settings_title_and_label_alert():
@@ -986,9 +989,12 @@ def test_item12_tab_consolidation_worker_note_token_picker_patterns_counts_and_c
     detail_html = picker_cb.fn(loaded[steps_state], loaded[run_state], loaded[rev_state], picker_choices[0][1])
     assert "tv-token-step-detail" in detail_html and f'data-obs-chart-revision="{loaded[rev_state]}"' in detail_html
     assert picker_cb.fn(loaded[steps_state], loaded[run_state], loaded[rev_state], "stale:0") == gr.skip()
-    # Patterns accordions store counts and format localized labels with item counts.
+    # Patterns accordions store counts and format localized labels with item counts, surviving language toggles.
     patterns_tab = next(b for b in app.blocks.values() if isinstance(b, gr.Tab) and b.label == "Patterns")
     accordions = [c for c in patterns_tab.children if isinstance(c, gr.Accordion)]
+    assert all("obs-pattern-accordion" in (c.elem_classes or []) for c in accordions)
+    summary_html = next(c for c in patterns_tab.children if isinstance(c, gr.HTML))
+    assert "data-obs-pattern-counts='" in loaded[summary_html]
     updater = next(fn for fn in app.fns.values() if getattr(fn.fn, "__name__", "") == "update_accordion_labels")
     counts_state = updater.inputs[0]
     zh_updates = updater.fn(loaded[counts_state], "zh-CN")
@@ -997,6 +1003,10 @@ def test_item12_tab_consolidation_worker_note_token_picker_patterns_counts_and_c
     assert zh_updates[0]["label"].startswith("工具序列模式 (")
     assert en_updates[0]["label"].startswith("Tool Sequence Patterns (")
     assert len(accordions) == 3
+    # Ensure static i18n captions do not overwrite dynamic Patterns accordion counts.
+    from trajviz_obs.dashboard_language import _plugin_captions
+    caption_blocks = {blk for blk, _, _ in _plugin_captions(app)}
+    assert not (set(accordions) & caption_blocks)
     # Agent chart filter appears whenever agents > 1 and filters single agent even under MAX_AGENT_PANELS.
     two_agent_steps = [
         {"index": 0, "role": "assistant", "agent": "main", "is_sub_agent": False},

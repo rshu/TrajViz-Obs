@@ -185,6 +185,8 @@ def _plugin_captions(page):
     import gradio as gr
 
     for block in page.blocks.values():
+        if "obs-pattern-accordion" in (block.elem_classes or []):
+            continue
         workflow = "obs-workflow-view" in (block.elem_classes or [])
         if (isinstance(block, (gr.Tab, gr.Accordion)) or workflow
                 or block.elem_id in {"obs-step-chart-scope", "obs-token-step-picker"}):

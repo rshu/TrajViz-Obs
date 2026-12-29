@@ -40,13 +40,18 @@ PATTERNS_CSS = """
 """
 
 
-def render_patterns(run, *, workflow_links: bool) -> str:
+def render_patterns(run, *, workflow_links: bool, counts: tuple[int, int, int] | None = None) -> str:
     """Only live sessions have a Workflow destination for cited steps."""
     if run is None:
         return ""
+    counts_attr = (
+        f" data-obs-pattern-counts='{counts[0]},{counts[1]},{counts[2]}'"
+        if counts is not None else ""
+    )
     findings = bilingual_insights(run)
     if not findings["en"]:
-        return paired_text("No clear patterns in the recorded steps.", "已记录的步骤中没有明显的行为模式。")
+        empty = paired_text("No clear patterns in the recorded steps.", "已记录的步骤中没有明显的行为模式。")
+        return f"<div class='obs-patterns'{counts_attr}>{empty}</div>" if counts_attr else empty
     available = {step["index"] for step in run.steps}
     cards = []
     for rank, (en, zh) in enumerate(zip(findings["en"], findings["zh"], strict=True), 1):
@@ -63,7 +68,7 @@ def render_patterns(run, *, workflow_links: bool) -> str:
             f"<div class='obs-pattern-evidence'>{paired_text(en['evidence'], zh['evidence'])}</div>"
             f"<div><strong>{paired_text('Next', '建议')}</strong> · {paired_text(en['action'], zh['action'])}</div></li>"
         )
-    return ("<div class='obs-patterns'><strong>" + paired_text("What to check first", "优先检查")
+    return (f"<div class='obs-patterns'{counts_attr}><strong>" + paired_text("What to check first", "优先检查")
             + "</strong><ol>" + "".join(cards) + "</ol></div>")
 
 
@@ -79,6 +84,7 @@ def mount_patterns(app) -> None:
     accordions = [child for child in tab.children if isinstance(child, gr.Accordion)]
     for child in accordions:
         child.open = False
+        child.elem_classes = [*(child.elem_classes or []), "obs-pattern-accordion"]
     base_labels = [str(child.label or "") for child in accordions]
     summary = next(child for child in tab.children if isinstance(child, gr.HTML))
     summary.value = paired_text("Load a session to inspect patterns.", "加载会话后可查看行为模式。")
@@ -93,7 +99,7 @@ def mount_patterns(app) -> None:
         # TrajViz retains the full run for comparisons, but caps the steps in Workflow.
         if run is not None and len(run.steps) > len(shown):
             run = replace(run, steps=run.steps[:len(shown)])
-        outputs[summary] = render_patterns(run, workflow_links=True)
+        counts = None
         if run is not None:
             counts = _count_pattern_items(
                 outputs.get(slots.get("patterns_tool_html")),
@@ -103,15 +109,18 @@ def mount_patterns(app) -> None:
             outputs[counts_state] = (uuid4().hex, counts)
         else:
             outputs[counts_state] = None
+        outputs[summary] = render_patterns(run, workflow_links=True, counts=counts)
         return outputs
 
     loader.outputs = [*loader.outputs, summary, counts_state]
     loader.fn = load
 
-    locale_state = next((entry.outputs[1] for entry in app.fns.values()
-                         if getattr(entry.fn, "__module__", "") == "agent_trajviz.i18n.ui"
-                         and getattr(entry.fn, "__name__", "") == "restore"
-                         and len(entry.outputs) >= 2), None)
+    restore_entry = next((entry for entry in app.fns.values()
+                          if getattr(entry.fn, "__module__", "") == "agent_trajviz.i18n.ui"
+                          and getattr(entry.fn, "__name__", "") == "restore"
+                          and len(entry.outputs) >= 2), None)
+    selector = restore_entry.outputs[0] if restore_entry is not None else None
+    locale_state = restore_entry.outputs[1] if restore_entry is not None else None
     if accordions and len(accordions) == 3 and locale_state is not None:
         def update_accordion_labels(state, language):
             chinese = language != "en"
@@ -128,3 +137,6 @@ def mount_patterns(app) -> None:
                                 api_name=False, api_visibility="private", show_progress="hidden")
             locale_state.change(update_accordion_labels, [counts_state, locale_state], accordions,
                                 api_name=False, api_visibility="private", show_progress="hidden")
+            if selector is not None:
+                selector.input(update_accordion_labels, [counts_state, selector], accordions,
+                               api_name=False, api_visibility="private", show_progress="hidden")
