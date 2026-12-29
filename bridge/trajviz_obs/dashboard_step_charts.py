@@ -11,7 +11,9 @@ import gradio as gr
 
 from .native_quality import distinct_lane_labels, project_dashboard_session
 
-MAX_AGENT_PANELS = 12
+# More than 3 stacked agent subplots exceed the chart viewport height and crush y-axes;
+# the agent scope dropdown above the charts isolates any individual agent cleanly.
+MAX_AGENT_PANELS = 3
 _VIEWS = ("token_usage", "step_durations")
 _SEGMENT_VIEWS = {"tool_durations", "agent_swimlane"}
 _ALL_AGENTS = "all"

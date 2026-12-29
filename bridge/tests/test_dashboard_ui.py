@@ -1041,3 +1041,145 @@ def test_item12_tab_consolidation_worker_note_token_picker_patterns_counts_and_c
     css = presentation("insight", dashboard.insight_presentation())["css"]
     assert '.obs-workflow-body:has([data-wf-expanded="true"]) > .detail-panel { display: none; }' in css
     assert ".obs-markdown table :is(th, td):first-child { position: sticky; left: 0;" in css
+    # Wave D: sticky tab bar z-index & opaque surface, unsplit agent-card KPIs, and persistent KPI height reserve.
+    assert ".obs-main-tabs > .tab-wrapper { position: sticky; top: 0; z-index: 40 !important;" in css
+    assert ".agent-kpi-val { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums;" in css
+    assert ".overview-kpi-strip:not(:has(.ov-kpi-grid)) {" in css
+
+
+def test_wave_d_token_picker_excludes_user_zero_steps_and_syncs_with_agent_scope(fixture_session):
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+    from trajviz_obs.dashboard_tokens import _token_step_choices
+
+    steps = [
+        {"index": 0, "role": "user", "agent": "main", "is_sub_agent": False, "tokens": {"total": 0}},
+        {"index": 1, "role": "assistant", "agent": "main", "is_sub_agent": False, "tokens": {"total": 1200}},
+        {"index": 2, "role": "user", "agent": "worker-1", "is_sub_agent": True, "tokens": {"total": 0}},
+        {"index": 3, "role": "assistant", "agent": "worker-1", "is_sub_agent": True, "tokens": {"total": 4500}},
+    ]
+    all_choices = _token_step_choices(steps, "rev1")
+    assert [label for label, _ in all_choices] == [
+        "Step 1 · assistant · 1,200 tok",
+        "Step 3 · assistant · 4,500 tok",
+    ]
+    worker_choices = _token_step_choices(steps, "rev1", scope="agent:worker-1")
+    assert worker_choices == [("Step 3 · assistant · 4,500 tok", "rev1:3")]
+
+    app = build_preloaded_insight(str(fixture_session))
+    scope_cb = next(fn for fn in app.fns.values() if fn.api_name == "obs_token_picker_scope")
+    assert not scope_cb.preprocess
+    loader = next(fn for fn in app.fns.values() if getattr(fn.fn, "__name__", "") == "_do_load")
+    loaded = loader.fn(str(fixture_session), False, "")
+    steps_state, run_state, rev_state, _ = scope_cb.inputs
+    # Stale revision is ignored cleanly.
+    assert scope_cb.fn(loaded[steps_state], loaded[run_state], loaded[rev_state], "stale:all") == (gr.skip(), gr.skip())
+
+
+def test_wave_d_dark_mode_restyles_plotly_annotations_and_reset_filters_clears_search():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    from trajviz_obs.dashboard_ui import _theme_js
+
+    theme_harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const docClasses = new Set();
+const bodyClasses = new Set();
+const relayouts = [];
+const listeners = {};
+const makeClassList = set => ({
+  add: (...n) => n.forEach(x => set.add(x)),
+  remove: (...n) => n.forEach(x => set.delete(x)),
+  toggle: (x, f) => f ? set.add(x) : set.delete(x),
+  contains: x => set.has(x),
+});
+const plot = {
+  _fullLayout: {
+    paper_bgcolor: 'white', plot_bgcolor: 'white', xaxis: {}, yaxis: {},
+    annotations: [
+      {text: 'Subtitle', font: {color: '#475569'}},
+      {text: 'Footnote', font: {color: '#64748b'}},
+    ],
+  },
+  dataset: {},
+};
+let button;
+const header = {firstChild: null, insertBefore(el) { this.firstChild = el; }};
+const document = {
+  documentElement: {lang: 'en', style: {}, classList: makeClassList(docClasses)},
+  body: {classList: makeClassList(bodyClasses)},
+  getElementById: id => id === 'tv-theme-toggle' ? button : null,
+  querySelector: sel => sel.includes('#tv-app-header') ? header : null,
+  querySelectorAll: sel => sel === '.js-plotly-plot' ? [plot] : [],
+  createElement: () => {
+    button = {
+      id: '', type: '', textContent: '', title: '', dataset: {}, attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(t, fn) { listeners[t] = fn; },
+    };
+    return button;
+  },
+  addEventListener() {},
+};
+const window = {
+  Plotly: {
+    relayout: (gd, patch) => {
+      relayouts.push(patch);
+      if (patch.paper_bgcolor) gd._fullLayout.paper_bgcolor = patch.paper_bgcolor;
+      return Promise.resolve();
+    },
+  },
+};
+class Observer { observe() {} disconnect() {} }
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window, localStorage: {getItem: () => null, setItem() {}},
+  MutationObserver: Observer, requestAnimationFrame: fn => fn(),
+});
+// Switch to dark -> annotations become high-contrast light slate.
+listeners.click();
+const darkPatch = relayouts.at(-1);
+assert.equal(darkPatch['annotations[0].font.color'], '#e2e8f0');
+assert.equal(darkPatch['annotations[1].font.color'], '#cbd5e1');
+assert.equal(darkPatch['legend.font.color'], '#e2e8f0');
+// Simulate Plotly.react resetting paper_bgcolor back to white while dark mode is active.
+plot._fullLayout.paper_bgcolor = 'white';
+window.tvSetTheme('dark');
+assert.equal(relayouts.at(-1).paper_bgcolor, '#1e293b');
+assert.equal(relayouts.at(-1)['annotations[0].font.color'], '#e2e8f0');
+// Switch back to light -> restores original light colors.
+listeners.click();
+const lightPatch = relayouts.at(-1);
+assert.equal(lightPatch['annotations[0].font.color'], '#475569');
+assert.equal(lightPatch['annotations[1].font.color'], '#64748b');
+"""
+    subprocess.run([node, "-e", theme_harness, json.dumps(_theme_js(False))], check=True, capture_output=True, text=True, timeout=10)
+
+    reset_harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const callbacks = {};
+const cleared = [];
+const search = {value: 'gh pr diff'};
+const root = {
+  dataset: {}, style: {},
+  addEventListener: (type, cb) => { callbacks[type] = cb; },
+  querySelector: sel => sel.includes('.wf-toolbar-search') ? search : null,
+  querySelectorAll: () => [],
+};
+const document = {
+  documentElement: {style: {}, classList: {remove() {}}},
+  body: {classList: {remove() {}}},
+  querySelector: () => root,
+  addEventListener() {},
+};
+class Observer { observe() {} disconnect() {} }
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document,
+  window: {tvSetGradioText: (sel, val) => { cleared.push([sel, val]); search.value = val; }},
+  ResizeObserver: Observer, MutationObserver: Observer,
+});
+callbacks.click({target: {closest: sel => sel === '[data-wf-action="reset-filters"]' ? {} : null}});
+assert.deepEqual(cleared, [['.wf-toolbar-search', '']]);
+"""
+    subprocess.run([node, "-e", reset_harness, json.dumps(_JS)], check=True, capture_output=True, text=True, timeout=10)

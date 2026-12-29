@@ -317,9 +317,16 @@ def dashboard_guide(kind: str) -> str:
 
 _REPORT_SELECTOR = """
 <style>
+.tv-report {font-family:system-ui,-apple-system,'Segoe UI','Noto Sans SC','PingFang SC',sans-serif;}
 .tv-report h1 {overflow-wrap:anywhere;}
 .tv-report .tv-md, .tv-report .tv-chart {overflow-x:auto;}
 .tv-report .ov-kpi-label[data-help]::after {max-width:min(260px, 100% + 24px);}
+.tv-report .ov-kpi-breakdown {max-height:3.8em;padding-right:12px;scrollbar-gutter:stable;scrollbar-width:thin;}
+.tv-report .ov-kpi-breakdown::-webkit-scrollbar {width:5px;}
+.tv-report .ov-kpi-breakdown-count {flex-shrink:0;font-variant-numeric:tabular-nums;}
+.tv-report .agent-cards-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));}
+.tv-report .agent-card-grid {grid-template-columns:minmax(max-content,1.35fr) repeat(2,minmax(0,1fr));gap:8px 10px;}
+.tv-report .agent-kpi-val {white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums;font-size:14px;}
 #tv-language-selector {display:flex;float:right;align-items:center;gap:8px;}
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}

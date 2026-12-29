@@ -135,8 +135,8 @@ _CSS = """
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *) {
   display: none !important;
 }
-.obs-dashboard:not([data-obs-source-settled]) .overview-kpi-strip:not(:has(.ov-kpi-grid)) {
-  min-height: 156px;
+.obs-dashboard .overview-kpi-strip:not(:has(.ov-kpi-grid)) {
+  min-height: 170px;
 }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open { margin-bottom: 0 !important; }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open .icon {
@@ -226,21 +226,24 @@ _CSS = """
 }
 .obs-dashboard .obs-findings button.secondary:focus-visible {
   outline: 2px solid var(--ov-accent); outline-offset: 2px; }
-.obs-dashboard .agent-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.obs-dashboard .agent-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .obs-dashboard .agent-card { min-width: 0; max-width: none; overflow-wrap: anywhere; }
 .obs-dashboard .agent-card-header { flex-wrap: wrap; }
-.obs-dashboard .agent-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.obs-dashboard .agent-card-grid { grid-template-columns: minmax(max-content, 1.35fr) repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+.obs-dashboard .agent-kpi-val { white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums; font-size: 14px; }
 .obs-dashboard .overview-section-content { min-width: 0 !important; }
 .obs-dashboard .overview-section-nav { top: 56px; gap: 6px; }
 .obs-dashboard .overview-section-nav .overview-section-radio label { border: 0; box-shadow: none; }
 .obs-dashboard .overview-section-nav .overview-section-radio label:not(:has(input:checked)) { background: transparent; }
 .obs-dashboard .overview-section-nav .overview-section-radio label:hover { background: var(--ov-table-header-bg); }
-.obs-dashboard .obs-main-tabs > .tab-wrapper { position: sticky; top: 0; z-index: 20;
-  background: var(--background-fill-primary, white);
+.obs-dashboard .obs-main-tabs > .tab-wrapper { position: sticky; top: 0; z-index: 40 !important;
+  background: var(--ov-bg, var(--cvg-bg, var(--body-background-fill, #ffffff))) !important;
+  border-bottom: 1px solid var(--ov-border, var(--cvg-border, #e2e8f0));
   padding-right: calc(var(--obs-sidebar-closed, 0) * 190px); }
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button {
-  top: 0; min-height: 30px; gap: 6px; padding: 5px 10px; box-shadow: none;
+  top: 0; z-index: 50 !important; min-height: 30px; gap: 6px; padding: 5px 10px; box-shadow: none;
   background: var(--ov-card); border-color: var(--ov-border); }
+.obs-dashboard #analysis-sidebar.right.open { z-index: 60 !important; }
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button :is(.chevron, svg),
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { color: var(--ov-accent); font-size: 13px; }
 .obs-dashboard .obs-main-tabs [role="tab"] { flex-shrink: 0; white-space: nowrap; }
@@ -811,9 +814,13 @@ def _theme_js(default_dark: bool) -> str:
     const bg = isDark ? '#1e293b' : '#ffffff';
     const target = isDark ? 'dark' : 'light';
     for (const gd of document.querySelectorAll('.js-plotly-plot')) {
-      if (!gd._fullLayout || gd.dataset.obsTheme === target) continue;
+      if (!gd._fullLayout) continue;
+      const needsDarkRepaint = isDark && /^(white|#fff(?:fff)?|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))$/i.test(
+        String(gd._fullLayout.paper_bgcolor || '')
+      );
+      if (gd.dataset.obsTheme === target && !needsDarkRepaint) continue;
       gd.dataset.obsTheme = target;
-      const update = {paper_bgcolor: bg, plot_bgcolor: bg, 'font.color': fg};
+      const update = {paper_bgcolor: bg, plot_bgcolor: bg, 'font.color': fg, 'legend.font.color': fg};
       for (const key of Object.keys(gd._fullLayout)) {
         if (/^[xy]axis\d*$/.test(key)) {
           update[key + '.gridcolor'] = grid;
@@ -822,6 +829,26 @@ def _theme_js(default_dark: bool) -> str:
           update[key + '.tickfont.color'] = fg;
           update[key + '.title.font.color'] = fg;
         }
+      }
+      const anns = gd._fullLayout.annotations;
+      if (Array.isArray(anns)) {
+        if (!Array.isArray(gd._obsOrigAnnColors) || gd._obsOrigAnnColors.length !== anns.length) {
+          gd._obsOrigAnnColors = anns.map(a => {
+            const c = a?.font?.color || null;
+            return (c === '#e2e8f0' || c === '#cbd5e1') ? null : c;
+          });
+        }
+        anns.forEach((ann, idx) => {
+          if (!ann) return;
+          const orig = gd._obsOrigAnnColors[idx];
+          if (isDark) {
+            const low = (orig || '').toLowerCase();
+            const muted = low === '#64748b' || low === '#94a3b8';
+            update['annotations[' + idx + '].font.color'] = muted ? '#cbd5e1' : '#e2e8f0';
+          } else {
+            update['annotations[' + idx + '].font.color'] = orig || fg;
+          }
+        });
       }
       try { Plotly.relayout(gd, update); } catch {}
     }
@@ -955,6 +982,11 @@ _JS = "() => {\n  " + _LIGHT + r"""
     if (event.target.closest?.('.obs-source-controls > button.label-wrap')) {
       sourceSettled = true;
       if (root.dataset) root.dataset.obsSourceSettled = 'true';
+      return;
+    }
+    if (event.target.closest?.('[data-wf-action="reset-filters"]')) {
+      const search = root.querySelector('.wf-toolbar-search textarea, .wf-toolbar-search input');
+      if (search?.value) window.tvSetGradioText?.('.wf-toolbar-search', '');
       return;
     }
     const link = event.target.closest?.('.obs-guide-charts');
@@ -1196,6 +1228,7 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     _bound_expanded_workflow(app)
     _scope_overview_issues(app)
     _scope_gantt_hover(app)
+    _normalize_pressure_chips(app)
     from .deveco_prompt_inspector import mount_deveco_component_loader
     from .deveco_request_ui import install as install_deveco_request_ui
     from .paired_experiment_ui import mount_paired_experiments
@@ -1235,6 +1268,23 @@ def _replace_native_binding(original, name, replacement):
     if name not in original.__globals__ or name not in original.__code__.co_names:
         raise BridgeError("dashboard_incompatible", f"TrajViz's {original.__name__} browser callback changed.")
     return functools.update_wrapper(_clone_native_function(original, {name: replacement}), original)
+
+
+def _normalize_pressure_chips(app: gr.Blocks) -> None:
+    """Replace literal 'n/a' in Context Utilization metric chips with '—'."""
+    for entry in app.fns.values():
+        if (getattr(entry.fn, "__module__", "") == "agent_trajviz.insight.ui.overview_tab"
+                and getattr(entry.fn, "__name__", "") in {"_rebuild_utilization", "on_agent_change"}):
+            original = entry.fn
+
+            @functools.wraps(original)
+            def wrapped(*args, _orig=original, **kwargs):
+                out = _orig(*args, **kwargs)
+                if isinstance(out, tuple) and len(out) >= 2 and isinstance(out[1], str):
+                    return (out[0], out[1].replace(">n/a</span>", ">—</span>"), *out[2:])
+                return out
+
+            entry.fn = wrapped
 
 
 def _scope_overview_issues(app: gr.Blocks) -> None:

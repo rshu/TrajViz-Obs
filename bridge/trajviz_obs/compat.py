@@ -425,6 +425,9 @@ def _dashboard_overview_presenter():
         })
         result = native(session, **options)
         result["kpi_html"] = localize_kpis(result["kpi_html"])
+        for key in ("diag_pressure_html", "metrics_text"):
+            if isinstance(result.get(key), str):
+                result[key] = result[key].replace(">n/a</span>", ">—</span>")
         if options.get("workflow_links", True):
             result["kpi_html"] = metric_strip(result["kpi_html"])
         return result

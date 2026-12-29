@@ -173,16 +173,35 @@ def reset_token_panel(steps, revision: str) -> str:
             f'data-obs-chart-reset="{uuid4().hex}">{panel(steps)}</div>')
 
 
-def _token_step_choices(steps, revision: str) -> list[tuple[str, str]]:
-    """Build keyboard-selectable step options matching steps with token breakdown."""
+def _token_step_choices(steps, revision: str, scope: str | None = None) -> list[tuple[str, str]]:
+    """Build keyboard-selectable step options matching token-bearing steps."""
     if not isinstance(steps, list) or not steps or not revision:
         return []
-    candidates = [
-        (i, step) for i, step in enumerate(steps)
-        if isinstance(step, dict) and (dashboard_field_observed(step, "tokens.total") or step.get("role") == "assistant")
-    ]
+    indexed = [(i, step) for i, step in enumerate(steps) if isinstance(step, dict)]
+    if isinstance(scope, str) and scope.startswith("agent:"):
+        agent = scope.removeprefix("agent:")
+        from agent_trajviz.insight.timeline_agents import bind_timeline_agents
+
+        _, _, identity = bind_timeline_agents(steps)
+        indexed = [(i, step) for i, step in indexed if identity(step) == agent]
+    if not indexed:
+        return []
+
+    def has_breakdown(step: dict) -> bool:
+        role = step.get("role")
+        if role == "assistant":
+            return True
+        if role == "user":
+            return False
+        tokens = step.get("tokens") if isinstance(step.get("tokens"), dict) else {}
+        total = tokens.get("total")
+        return dashboard_field_observed(step, "tokens.total") and isinstance(total, (int, float)) and total > 0
+
+    candidates = [(i, step) for i, step in indexed if has_breakdown(step)]
     if not candidates:
-        candidates = [(i, step) for i, step in enumerate(steps) if isinstance(step, dict)]
+        candidates = [(i, step) for i, step in indexed if dashboard_field_observed(step, "tokens.total")]
+    if not candidates:
+        candidates = indexed
     choices: list[tuple[str, str]] = []
     for index, step in candidates:
         role = str(step.get("role") or "step")
@@ -267,6 +286,21 @@ def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
     section.children.remove(picker_row)
     section.children.insert(section.children.index(target) + 1, picker_row)
 
+    scope = next((b for b in app.blocks.values() if getattr(b, "elem_id", None) == "obs-step-chart-scope"), None)
+
+    @safe_callback("Token step picker scope")
+    def sync_picker_for_scope(steps, run, revision, selected, request: gr.Request | None = None):
+        from .dashboard_step_charts import _scope_choices
+
+        session = getattr(request, "session_hash", None)
+        if not steps or run is None or not is_latest_run(session, run) or not isinstance(selected, str):
+            return gr.skip(), gr.skip()
+        source, _, scope_value = selected.partition(":")
+        if not revision or source != revision or scope_value not in {value for _, value in _scope_choices(steps)}:
+            return gr.skip(), gr.skip()
+        choices = _token_step_choices(steps, revision, scope=scope_value)
+        return gr.update(choices=choices, value=None), gr.update(visible=bool(choices))
+
     with app:
         step = gr.Textbox(elem_id="obs-token-step-input", elem_classes=["obs-token-control"])
         button = gr.Button("Show token explanation", elem_id="obs-select-token-step", elem_classes=["obs-token-control"])
@@ -276,6 +310,10 @@ def mount_token_detail(app: gr.Blocks, chart_revision: gr.State) -> None:
         picker.input(pick_token_step, [slots["state_steps"], slots["state_run"], chart_revision, picker], [target],
                      api_name="obs_token_step_picker", api_visibility="private", trigger_mode="always_last",
                      show_progress="hidden", preprocess=False)
+        if scope is not None:
+            scope.input(sync_picker_for_scope, [slots["state_steps"], slots["state_run"], chart_revision, scope],
+                        [picker, picker_row], api_name="obs_token_picker_scope", api_visibility="private",
+                        trigger_mode="always_last", show_progress="hidden", preprocess=False)
         app.load(fn=None, js=_TOKEN_DETAIL_JS)
 
     @wraps(original_load)

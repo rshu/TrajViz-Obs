@@ -8,6 +8,10 @@ from agent_trajviz.views import View
 from trajviz_obs.dashboard_step_charts import MAX_AGENT_PANELS, step_chart
 
 
+def test_max_agent_panels_keeps_many_agent_charts_legible():
+    assert MAX_AGENT_PANELS == 3
+
+
 @pytest.mark.parametrize("view_id", ["token_usage", "step_durations"])
 def test_large_agent_charts_keep_global_step_positions_and_allow_single_agent(view_id):
     count = MAX_AGENT_PANELS + 1
