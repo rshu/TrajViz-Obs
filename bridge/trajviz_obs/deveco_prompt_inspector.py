@@ -412,7 +412,7 @@ def resolve_component_content(detail: dict, payload: dict) -> tuple[str, bool] |
 def mount_deveco_component_loader(app) -> None:
     """Mount an on-demand server bridge for clipped DevEco prompt components."""
     import gradio as gr
-    from agent_trajviz.insight.ui.shared import is_latest_run
+    from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
 
     if getattr(app, "_obs_deveco_component_loader", False):
         return
@@ -423,6 +423,7 @@ def mount_deveco_component_loader(app) -> None:
         return
     state_run, selector = selection.inputs[0], selection.inputs[1]
 
+    @safe_callback("Prompt component")
     def load_component(run, selected_request, raw_intent, request: gr.Request | None = None):
         client = getattr(request, "session_hash", None)
         if (run is None or getattr(run, "format", None) != "deveco" or not is_latest_run(client, run)
@@ -450,6 +451,12 @@ def mount_deveco_component_loader(app) -> None:
             payload = {"token": intent["token"], "status": "ready", "text": text, "capped": capped}
         return '<template data-obs-dpi-response="' + _esc(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) + '"></template>'
 
+    # Postponed annotations cannot resolve a local `gr` import via get_type_hints();
+    # set the concrete gr.Request annotation explicitly so Gradio injects request.session_hash.
+    load_component.__annotations__ = {"request": gr.Request | None}
+    if hasattr(load_component, "__wrapped__"):
+        load_component.__wrapped__.__annotations__ = {"request": gr.Request | None}
+
     with app:
         intent_input = gr.Textbox(elem_id="obs-dpi-load-input", elem_classes=["obs-token-control"])
         trigger = gr.Button("Load captured component", elem_id="obs-dpi-load-btn", elem_classes=["obs-token-control"])
@@ -464,7 +471,7 @@ COMPONENT_LOAD_JS = r"""() => {
   if (window.__obsDpiComponentLoadBound) return [];
   window.__obsDpiComponentLoadBound = true;
   let token = 0;
-  let pending = null;
+  const pending = new Map();
   const isEn = () => document.documentElement.lang === 'en';
   document.addEventListener('click', event => {
     const btn = event.target instanceof Element ? event.target.closest('.dpi-load-component') : null;
@@ -476,21 +483,33 @@ COMPONENT_LOAD_JS = r"""() => {
     const id = ++token;
     const intent = {...payload, token: id};
     if (!window.tvSetGradioText('#obs-dpi-load-input', JSON.stringify(intent))) return;
+    const prevText = btn.textContent || '';
     btn.disabled = true;
     btn.textContent = isEn() ? 'Loading…' : '正在加载…';
-    pending = {token: id, button: btn};
+    const timer = typeof setTimeout === 'function' ? setTimeout(() => {
+      const entry = pending.get(id);
+      if (!entry) return;
+      pending.delete(id);
+      if (entry.button.isConnected) {
+        entry.button.disabled = false;
+        entry.button.textContent = entry.prevText;
+      }
+    }, 15000) : null;
+    pending.set(id, {button: btn, prevText, timer});
     queueMicrotask(() => trigger.click());
   });
   const apply = () => {
-    if (!pending) return;
+    if (!pending.size) return;
     const delivery = document.getElementById('obs-dpi-load-delivery');
     const tpl = delivery?.querySelector('template[data-obs-dpi-response]');
     if (!tpl) return;
     let data;
     try { data = JSON.parse(tpl.dataset.obsDpiResponse || ''); } catch { return; }
-    if (data.token !== pending.token) return;
-    const {button} = pending;
-    pending = null;
+    const entry = pending.get(data.token);
+    if (!entry) return;
+    pending.delete(data.token);
+    if (entry.timer !== null && typeof clearTimeout === 'function') clearTimeout(entry.timer);
+    const {button} = entry;
     if (!button.isConnected) return;
     const wrap = button.closest('.dpi-load-wrap');
     const container = wrap?.parentElement;

@@ -116,6 +116,8 @@ _MISSING_SUBAGENT = re.compile(r"Sub-agent ([^\s<]+) was referenced but its tran
 
 
 def localized_warnings(session) -> str:
+    from html import unescape
+
     from agent_trajviz.i18n import paired_text
     from agent_trajviz.insight.presenters.overview import load_warnings_html
 
@@ -127,8 +129,8 @@ def localized_warnings(session) -> str:
             FORK_NOTICE, "此 Pi 分支会话继承了原会话的历史记录。总耗时涵盖当前分支中的全部已记录步骤。"))
     return _MISSING_SUBAGENT.sub(
         lambda m: paired_text(
-            m.group(0),
-            f"子智能体 {m.group(1)} 已被引用，但其轨迹记录不可用。",
+            unescape(m.group(0)),
+            f"子智能体 {unescape(m.group(1))} 已被引用，但其轨迹记录不可用。",
         ),
         markup,
     )

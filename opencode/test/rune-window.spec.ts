@@ -144,6 +144,7 @@ test('native /obs opens once, remembers controls and isolates a draft, status an
   h.command.run()
   await h.settle()
   expect(h.requests.map(r => r.args)).toEqual(['overview'])
+  expect(h.requests[0]?.surface).toBe('rune')
   expect(h.pill().label).toBeTruthy()
   h.press('Watch: On')
   h.command.run('statusline off')

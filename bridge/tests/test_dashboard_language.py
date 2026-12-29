@@ -153,3 +153,19 @@ def test_localize_report_injects_sticky_bilingual_toc_for_multi_section_reports(
     assert ".tv-report .agent-kpi-val {white-space:nowrap;overflow-wrap:normal;" in multi
     assert "polishDarkCharts" in multi
     assert "legend.maxheight" in multi
+
+
+def test_localized_warnings_does_not_double_escape_html_entities():
+    from types import SimpleNamespace
+
+    from trajviz_obs.dashboard_language import localized_warnings
+
+    session = SimpleNamespace(
+        truncated=False,
+        metrics={},
+        raw={"_load_warnings": ["Sub-agent a&b<x> was referenced but its transcript is unavailable."]},
+    )
+    rendered = localized_warnings(session)
+    assert "&amp;amp;" not in rendered
+    assert "&amp;lt;" not in rendered
+    assert "a&amp;b&lt;x&gt;" in rendered

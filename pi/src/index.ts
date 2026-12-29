@@ -172,6 +172,7 @@ export class Controller {
         if (!controller.signal.aborted) { this.state.setup = text; this.draw() }
       }, () => this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID))
       if (this.closed || controller.signal.aborted) return 'cancelled'
+      if (this.state.notice?.tone === 'error') this.state.notice = undefined
       this.state.snapshot = snapshot; this.state.error = undefined; this.state.commandError = undefined; this.state.refreshing = false; this.draw()
       if (manual) this.notify(this.ctx, '✓ Session refreshed.')
       return 'success'
@@ -264,6 +265,7 @@ export class Controller {
         }
         if (result.url) this.dashboardUrls.set(key, { url: result.url, sessionID: result.dashboardSessionID })
       }
+      if (result.outcome !== 'error' && this.state.notice?.tone === 'error') this.state.notice = undefined
       if (result.snapshot) {
         // Watch events can start another live refresh while a saved capture loads.
         // Retire work from the previous selection before publishing the new one.

@@ -246,8 +246,8 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
         const copied = detail.instruction ? 'Instruction copied. No files changed.' : 'Result copied.'
         $.ui.toast(result?.isCopied ? copied : 'Clipboard unavailable. Select and copy the text manually.')
       }} /> : null}
-      {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index, detail.patternSteps)} /> : null}
-      {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index, detail.patternSteps)} /> : null}
+      {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index, detail.patternSteps, detail.returnTab)} /> : null}
+      {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index, detail.patternSteps, detail.returnTab)} /> : null}
     </Box>
     {stale ? <Text color="warning" wrap="wrap">Session updated while reading · press b or Esc to return</Text> : null}
     {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
@@ -261,7 +261,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
   const { Box, Button, Text } = els
   const selected = currentSelection(props)
   const count = snap.issues.length
-  if (selected?.detail && selected.detail.step === undefined) return detailBody($, props, selected.issue, selected.detail)
+  if (selected?.detail && selected.detail.step === undefined && selected.detail.kind !== 'view') return detailBody($, props, selected.issue, selected.detail)
   const index = selected && selected.issue >= 0 && selected.issue < count ? selected.issue : 0
   const issue = snap.issues[index]
   const first = issue?.steps[0]

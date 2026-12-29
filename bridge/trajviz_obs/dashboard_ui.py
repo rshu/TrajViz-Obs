@@ -135,7 +135,7 @@ _CSS = """
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls :is([data-testid="accordion-content"], button.label-wrap ~ *) {
   display: none !important;
 }
-.obs-dashboard .obs-summary-preloaded:not(:has(.ov-kpi-grid))::before {
+.obs-dashboard:not(:has(#obs-alert-rail .obs-alert-error)) .obs-summary-preloaded:not(:has(.ov-kpi-grid))::before {
   content: ""; display: block; height: min(720px, 78vh); flex-shrink: 0;
 }
 .obs-dashboard:not([data-obs-source-settled]) .obs-source-controls > button.open { margin-bottom: 0 !important; }
@@ -598,12 +598,19 @@ _HEADER_SHELL_JS = r"""() => {
   const isEn = () => document.documentElement.lang === 'en';
   const label = (en, zh) => (isEn() ? en : zh);
   const nativeExport = () => document.querySelector('.obs-native-export-html button, button.obs-native-export-html');
+  const setAttr = (el, name, value) => {
+    if (el && el.getAttribute?.(name) !== value) el.setAttribute(name, value);
+  };
+  const setData = (el, key, value) => {
+    if (el?.dataset && el.dataset[key] !== value) el.dataset[key] = value;
+  };
   const setLabel = (btn, en, zh) => {
     if (!btn) return;
-    btn.dataset.tvI18n = en;
-    btn.dataset.tvI18nEn = en;
-    btn.dataset.tvI18nZh = zh;
-    btn.textContent = label(en, zh);
+    setData(btn, 'tvI18n', en);
+    setData(btn, 'tvI18nEn', en);
+    setData(btn, 'tvI18nZh', zh);
+    const next = label(en, zh);
+    if (btn.textContent !== next) btn.textContent = next;
   };
   const openSettings = () => {
     const sidebar = document.getElementById('analysis-sidebar');
@@ -632,11 +639,12 @@ _HEADER_SHELL_JS = r"""() => {
     setLabel(btn, 'Export HTML', '导出 HTML');
     const target = nativeExport();
     const ready = Boolean(target && !target.disabled && target.getAttribute('aria-disabled') !== 'true');
-    btn.disabled = !ready;
-    btn.setAttribute('aria-disabled', String(!ready));
-    btn.title = ready
+    if (btn.disabled !== !ready) btn.disabled = !ready;
+    setAttr(btn, 'aria-disabled', String(!ready));
+    const nextTitle = ready
       ? label('Export standalone HTML report', '导出独立 HTML 报告')
       : label('Load a session to export HTML', '加载会话后可导出 HTML');
+    if (btn.title !== nextTitle) btn.title = nextTitle;
   };
   const syncSettings = () => {
     const btn = document.getElementById('obs-header-settings');
@@ -644,8 +652,10 @@ _HEADER_SHELL_JS = r"""() => {
     setLabel(btn, '⚙ Settings', '⚙ 设置');
     const sidebar = document.getElementById('analysis-sidebar');
     const hidden = !sidebar || sidebar.classList.contains('hidden') || sidebar.style?.display === 'none';
-    btn.style.display = hidden ? 'none' : '';
-    btn.title = label('Open model connection settings', '打开模型连接设置');
+    const nextDisplay = hidden ? 'none' : '';
+    if (btn.style && btn.style.display !== nextDisplay) btn.style.display = nextDisplay;
+    const nextTitle = label('Open model connection settings', '打开模型连接设置');
+    if (btn.title !== nextTitle) btn.title = nextTitle;
   };
   const syncTitle = () => {
     const pill = document.querySelector('#obs-session-chip [data-obs-session-title]');
@@ -719,7 +729,8 @@ _HEADER_SHELL_JS = r"""() => {
       if (code.dataset?.obsCopyBound === '1') {
         const existing = code.nextElementSibling;
         if (existing?.classList?.contains('obs-cli-copy') && existing.dataset?.obsCopied !== '1') {
-          existing.textContent = label('Copy', '复制');
+          const next = label('Copy', '复制');
+          if (existing.textContent !== next) existing.textContent = next;
         }
         continue;
       }
@@ -768,10 +779,11 @@ _HEADER_SHELL_JS = r"""() => {
   const syncAlertDismiss = () => {
     const items = document.querySelectorAll?.('#obs-alert-rail .obs-alert-warn') || [];
     for (const item of items) {
-      if (item.querySelector('.obs-alert-dismiss')) {
-        const existing = item.querySelector('.obs-alert-dismiss');
-        existing.setAttribute('aria-label', label('Dismiss notice', '关闭提示'));
-        existing.title = label('Dismiss notice', '关闭提示');
+      const existing = item.querySelector('.obs-alert-dismiss');
+      if (existing) {
+        const next = label('Dismiss notice', '关闭提示');
+        setAttr(existing, 'aria-label', next);
+        if (existing.title !== next) existing.title = next;
         continue;
       }
       const btn = document.createElement('button');
@@ -847,10 +859,10 @@ def _theme_js(default_dark: bool) -> str:
     const target = isDark ? 'dark' : 'light';
     for (const gd of document.querySelectorAll('.js-plotly-plot')) {
       if (!gd._fullLayout) continue;
-      const needsDarkRepaint = isDark && /^(white|#fff(?:fff)?|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))$/i.test(
-        String(gd._fullLayout.paper_bgcolor || '')
-      );
-      if (gd.dataset.obsTheme === target && !needsDarkRepaint) continue;
+      const pbg = String(gd._fullLayout.paper_bgcolor || '');
+      const needsDarkRepaint = isDark && /^(white|#fff(?:fff)?|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))$/i.test(pbg);
+      const needsLightRepaint = !isDark && /^(#1e293b|#0f172a|rgb\(\s*(?:30\s*,\s*41\s*,\s*59|15\s*,\s*23\s*,\s*42)\s*\))$/i.test(pbg);
+      if (gd.dataset.obsTheme === target && !needsDarkRepaint && !needsLightRepaint) continue;
       gd.dataset.obsTheme = target;
       const update = {paper_bgcolor: bg, plot_bgcolor: bg, 'font.color': fg, 'legend.font.color': fg};
       for (const key of Object.keys(gd._fullLayout)) {
@@ -891,16 +903,19 @@ def _theme_js(default_dark: bool) -> str:
     const zh = isDark ? '☀ 浅色' : '☾ 深色';
     const ariaEn = isDark ? 'Switch to light theme' : 'Switch to dark theme';
     const ariaZh = isDark ? '切换为浅色主题' : '切换为深色主题';
-    btn.setAttribute('aria-pressed', String(isDark));
-    btn.dataset.tvI18n = en;
-    btn.dataset.tvI18nEn = en;
-    btn.dataset.tvI18nZh = zh;
-    btn.dataset.tvThemeLabelEn = ariaEn;
-    btn.dataset.tvThemeLabelZh = ariaZh;
+    const pressed = String(isDark);
+    if (btn.getAttribute?.('aria-pressed') !== pressed) btn.setAttribute('aria-pressed', pressed);
+    if (btn.dataset.tvI18n !== en) btn.dataset.tvI18n = en;
+    if (btn.dataset.tvI18nEn !== en) btn.dataset.tvI18nEn = en;
+    if (btn.dataset.tvI18nZh !== zh) btn.dataset.tvI18nZh = zh;
+    if (btn.dataset.tvThemeLabelEn !== ariaEn) btn.dataset.tvThemeLabelEn = ariaEn;
+    if (btn.dataset.tvThemeLabelZh !== ariaZh) btn.dataset.tvThemeLabelZh = ariaZh;
     const lang = document.documentElement.lang === 'en' ? 'en' : 'zh';
-    btn.textContent = lang === 'en' ? en : zh;
-    btn.setAttribute('aria-label', lang === 'en' ? ariaEn : ariaZh);
-    btn.title = lang === 'en' ? ariaEn : ariaZh;
+    const nextText = lang === 'en' ? en : zh;
+    const nextAria = lang === 'en' ? ariaEn : ariaZh;
+    if (btn.textContent !== nextText) btn.textContent = nextText;
+    if (btn.getAttribute?.('aria-label') !== nextAria) btn.setAttribute('aria-label', nextAria);
+    if (btn.title !== nextAria) btn.title = nextAria;
   };
   const apply = (mode, persist) => {
     const isDark = mode === 'dark';

@@ -1221,3 +1221,145 @@ def test_wave_e_wcag_dark_contrast_preloaded_kpi_visibility_and_behavioral_i18n(
     })
     assert 'class="obs-metric-text"' in md
     assert "Asst steps" in md and "wall-clock in 2 sub-agent call(s)" in md
+    assert ".obs-dashboard:not(:has(#obs-alert-rail .obs-alert-error)) .obs-summary-preloaded:not(:has(.ov-kpi-grid))::before" in (
+        presentation("insight", dashboard.insight_presentation())["css"].replace(".gradio-container", ".obs-dashboard")
+    )
+
+
+def test_review_fixes_observer_idempotency_and_dark_to_light_repaint():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the dashboard browser script")
+    from trajviz_obs.dashboard_ui import _HEADER_SHELL_JS, _theme_js
+
+    header_steady_harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+let writes = 0;
+const trackEl = (tag) => {
+  const attrs = {};
+  const style = new Proxy({}, {
+    set(t, k, v) { writes++; t[k] = v; return true; },
+  });
+  const dataset = new Proxy({}, {
+    set(t, k, v) { writes++; t[k] = v; return true; },
+  });
+  let text = '', title = '', disabled = false;
+  return {
+    tagName: tag.toUpperCase(), id: '', type: '', className: '', style, dataset,
+    get textContent() { return text; },
+    set textContent(v) { writes++; text = v; },
+    get title() { return title; },
+    set title(v) { writes++; title = v; },
+    get disabled() { return disabled; },
+    set disabled(v) { writes++; disabled = v; },
+    getAttribute(k) { return k in attrs ? attrs[k] : null; },
+    setAttribute(k, v) { writes++; attrs[k] = v; },
+    addEventListener() {},
+  };
+};
+const byId = {};
+const header = {
+  id: 'tv-app-header',
+  insertBefore(el) { if (el.id) byId[el.id] = el; },
+};
+byId['tv-app-header'] = header;
+byId['tv-language-selector'] = {id: 'tv-language-selector'};
+byId['analysis-sidebar'] = {
+  id: 'analysis-sidebar',
+  classList: {contains: () => false},
+  style: {},
+  querySelector: () => null,
+};
+const nativeExportBtn = {disabled: false, getAttribute: () => null, click() {}};
+const observers = [];
+class Observer { constructor(cb) { this.cb = cb; observers.push(this); } observe() {} }
+const document = {
+  title: 'TrajViz Obs',
+  documentElement: {lang: 'zh-CN'},
+  body: {},
+  getElementById: id => byId[id] || null,
+  querySelector: sel => sel.includes('.obs-native-export-html') ? nativeExportBtn : (sel === '.gradio-container' ? {} : null),
+  querySelectorAll: () => [],
+  createElement: tag => trackEl(tag),
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window: {}, performance: {now: () => 0},
+  MutationObserver: Observer, requestAnimationFrame: fn => fn(),
+});
+// Steady-state observer notification must produce zero DOM writes (no observer feedback loop).
+writes = 0;
+observers[0].cb();
+assert.equal(writes, 0);
+"""
+    subprocess.run([node, "-e", header_steady_harness, json.dumps(_HEADER_SHELL_JS)], check=True, capture_output=True, text=True, timeout=10)
+
+    theme_steady_harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+let writes = 0;
+const relayouts = [];
+const docClasses = new Set();
+const bodyClasses = new Set();
+const makeClassList = s => ({
+  add: (...a) => a.forEach(x => s.add(x)),
+  remove: (...a) => a.forEach(x => s.delete(x)),
+  toggle: (x, f) => f ? s.add(x) : s.delete(x),
+  contains: x => s.has(x),
+});
+const plot = {_fullLayout: {paper_bgcolor: '#1e293b', plot_bgcolor: '#1e293b', xaxis: {}, yaxis: {}}, dataset: {}};
+let button;
+const observers = [];
+class Observer { constructor(cb) { this.cb = cb; observers.push(this); } observe() {} disconnect() {} }
+const header = {firstChild: null, insertBefore(el) { this.firstChild = el; }};
+const document = {
+  documentElement: {lang: 'en', style: {}, classList: makeClassList(docClasses)},
+  body: {classList: makeClassList(bodyClasses)},
+  getElementById: id => id === 'tv-theme-toggle' ? button : null,
+  querySelector: sel => sel.includes('#tv-app-header') ? header : (sel === '.gradio-container' ? {} : null),
+  querySelectorAll: sel => sel === '.js-plotly-plot' ? [plot] : [],
+  createElement: () => {
+    const attrs = {};
+    let text = '', title = '';
+    const dataset = new Proxy({}, {set(t, k, v) { writes++; t[k] = v; return true; }});
+    button = {
+      id: '', type: '', dataset,
+      get textContent() { return text; },
+      set textContent(v) { writes++; text = v; },
+      get title() { return title; },
+      set title(v) { writes++; title = v; },
+      getAttribute(k) { return k in attrs ? attrs[k] : null; },
+      setAttribute(k, v) { writes++; attrs[k] = v; },
+      addEventListener() {},
+    };
+    return button;
+  },
+  addEventListener() {},
+};
+const window = {
+  Plotly: {
+    relayout: (gd, patch) => {
+      relayouts.push(patch);
+      if (patch.paper_bgcolor) gd._fullLayout.paper_bgcolor = patch.paper_bgcolor;
+      return Promise.resolve();
+    },
+  },
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, window,
+  localStorage: {getItem: () => null, setItem() {}},
+  MutationObserver: Observer, requestAnimationFrame: fn => fn(),
+});
+// Steady-state observer notification produces zero button DOM writes.
+writes = 0;
+observers[0].cb();
+assert.equal(writes, 0);
+// Launching with --dark (default_dark=true) then switching to light repaints server-dark Plotly charts.
+window.tvSetTheme('light');
+assert.equal(plot._fullLayout.paper_bgcolor, '#ffffff');
+// Re-rendering a dark server chart while user chose light still repaints back to white.
+plot._fullLayout.paper_bgcolor = '#1e293b';
+observers[0].cb();
+assert.equal(plot._fullLayout.paper_bgcolor, '#ffffff');
+"""
+    subprocess.run([node, "-e", theme_steady_harness, json.dumps(_theme_js(True))], check=True, capture_output=True, text=True, timeout=10)

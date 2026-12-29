@@ -93,23 +93,28 @@ def spawn_origins(steps: list[dict], raw: dict) -> dict[str, int]:
 
         visit(source, "", 0)
     elif manifest:
-        for entry in manifest:
-            if not isinstance(entry, dict):
-                continue
-            info = _dict(entry.get("info"))
-            sid = info.get("id")
-            depth = entry.get("depth")
-            if not isinstance(sid, str) or not sid or sid in seen:
-                continue
-            if info.get("fork"):
-                continue
-            parent = info.get("parentID") or info.get("parent_id") or ""
-            if depth == 0:
-                seen.add(sid)
-                parents[sid] = ""
-            elif isinstance(parent, str) and parent and parent in parents:
-                seen.add(sid)
-                parents[sid] = parent
+        entries = [entry for entry in manifest if isinstance(entry, dict)]
+        entries.sort(key=lambda e: e.get("depth") if isinstance(e.get("depth"), int) else MAX_DEPTH + 1)
+        progressed = True
+        while progressed:
+            progressed = False
+            for entry in entries:
+                info = _dict(entry.get("info"))
+                sid = info.get("id")
+                depth = entry.get("depth")
+                if not isinstance(sid, str) or not sid or sid in seen:
+                    continue
+                if info.get("fork"):
+                    continue
+                parent = info.get("parentID") or info.get("parent_id") or ""
+                if depth == 0:
+                    seen.add(sid)
+                    parents[sid] = ""
+                    progressed = True
+                elif isinstance(parent, str) and parent and parent in parents:
+                    seen.add(sid)
+                    parents[sid] = parent
+                    progressed = True
 
     children = {step.get("session_id"): step.get("parent_session_id") for step in steps
                 if step.get("role") == "assistant" and step.get("is_sub_agent")}

@@ -288,7 +288,7 @@ export class GuiController {
           if (!resolved.path) await this.sync(origin, client, resolved.sessionID, signal)
         }
       }
-      const input = { sessionID: origin.id, args, runID: job.id, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
+      const input = { sessionID: origin.id, args, runID: job.id, surface: 'desktop' as const, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
       if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
         stopFork = listenForFork(client, origin.id, job.id, options,
           () => !this.closed && origin.client() === client && job.pending)

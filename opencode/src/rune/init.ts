@@ -218,7 +218,10 @@ export = plugin.defineWindow(ctx => {
     }
     showingLoading = true
     changed.Fire()
-    start(dest.args, false, dest.back, false, true)
+    if (!start(dest.args, false, dest.back, false, true)) {
+      showingLoading = false
+      changed.Fire()
+    }
   }
 
   ctx.AddDialog({

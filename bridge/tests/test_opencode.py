@@ -372,6 +372,25 @@ def test_session_manifest_spawn_origins_supports_camel_case_session_id_and_skips
     assert spawn_origins(steps, raw) == {"ses_sub": 1}
 
 
+def test_session_manifest_spawn_origins_handles_child_before_parent_order():
+    raw = {
+        "session_manifest": [
+            {"depth": 2, "info": {"id": "ses_grandchild", "parent_id": "ses_child"}},
+            {"depth": 1, "info": {"id": "ses_child", "parent_id": "ses_root"}},
+            {"depth": 0, "info": {"id": "ses_root", "parent_id": None}},
+        ],
+    }
+    steps = [
+        {"index": 0, "role": "assistant", "session_id": "ses_root", "is_sub_agent": False,
+         "tool_calls": [{"tool_name": "task", "session_id": "ses_root", "metadata": {"sessionId": "ses_child"}}]},
+        {"index": 1, "role": "assistant", "session_id": "ses_child", "parent_session_id": "ses_root", "is_sub_agent": True,
+         "tool_calls": [{"tool_name": "task", "session_id": "ses_child", "metadata": {"sessionId": "ses_grandchild"}}]},
+        {"index": 2, "role": "assistant", "session_id": "ses_grandchild", "parent_session_id": "ses_child", "is_sub_agent": True,
+         "tool_calls": []},
+    ]
+    assert spawn_origins(steps, raw) == {"ses_child": 0, "ses_grandchild": 1}
+
+
 def _native_dashboard_callback(upload_obj, dark=False, selected_format="", session_id=None):
     return do_load(upload_obj, dark, selected_format, session_id=session_id)  # noqa: F821
 

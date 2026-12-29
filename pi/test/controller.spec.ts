@@ -892,4 +892,9 @@ test('manual r refresh shows visible loading state and confirms completion', asy
   expect(frame(pane)).not.toContain('⏳ Refreshing session…')
   expect(frame(pane)).toMatch(/Updated \d\d:\d\d:\d\d/)
   expect(h.notifications).toContain('✓ Session refreshed.')
+  // Error notice clears on subsequent successful refresh instead of persisting.
+  h.controller.state.notice = { tone: 'error', message: 'Previous failure' }
+  h.backend.snapshot = async () => structuredClone(SNAPSHOT)
+  await h.controller.refresh()
+  expect(h.controller.state.notice).toBeUndefined()
 })

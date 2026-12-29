@@ -215,3 +215,91 @@ def test_forensic_metadata_is_collapsed_and_clipped_components_can_be_loaded_laz
     before_text, before_capped = resolve_component_content(selected, {'kind': 'delta_before', 'row': 0})
     assert before_text == 'OLD_FULL_' * 20 and before_capped is False
     assert resolve_component_content(selected, {'kind': 'inventory', 'pointer': '/missing'}) is None
+
+
+def test_component_loader_injects_gradio_request_guards_stale_runs_and_handles_concurrent_clicks(fixture_session):
+    import json
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    import gradio as gr
+    from gradio.helpers import special_args
+
+    from trajviz_obs.dashboard_cmd import build_preloaded_insight
+    from trajviz_obs.deveco_prompt_inspector import COMPONENT_LOAD_JS
+
+    app = build_preloaded_insight(str(fixture_session))
+    dep = next(d for d in app.fns.values() if d.api_name == "obs_deveco_load_component")
+    assert getattr(dep.fn, "__tv_safe__", False) is True
+    sentinel = SimpleNamespace(session_hash="sess-123")
+    resolved_inputs, _, _, _ = special_args(dep.fn, inputs=["run", "req", "{}"], request=sentinel)
+    assert resolved_inputs[3] is sentinel
+    # Stale / non-latest run is rejected with gr.skip() once session_hash is injected.
+    stale_run = SimpleNamespace(format="deveco")
+    assert dep.fn(stale_run, "req-1", json.dumps({"token": 1, "request_id": "req-1"}), sentinel) == gr.skip()
+
+    node = shutil.which("node")
+    if not node:
+        return
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const docListeners = [];
+const timers = [];
+const observers = [];
+const makeButton = (payload, text) => {
+  const wrap = {
+    className: 'dpi-load-wrap',
+    previousElementSibling: null,
+    parentElement: {insertBefore() {}},
+    removed: false,
+    remove() { this.removed = true; },
+  };
+  const btn = {
+    disabled: false, textContent: text, isConnected: true,
+    dataset: {obsDpiLoad: JSON.stringify(payload)},
+    closest: sel => sel === '.dpi-load-component' ? btn : (sel === '.dpi-load-wrap' ? wrap : null),
+  };
+  return {btn, wrap};
+};
+class Element {}
+const b1 = makeButton({kind: 'inventory', pointer: '/a', request_id: 'r1'}, 'Load A');
+const b2 = makeButton({kind: 'inventory', pointer: '/b', request_id: 'r1'}, 'Load B');
+Object.setPrototypeOf(b1.btn, Element.prototype);
+Object.setPrototypeOf(b2.btn, Element.prototype);
+let tpl = null;
+const delivery = {querySelector: () => tpl};
+const trigger = {clicks: 0, click() { this.clicks++; }};
+class Observer { constructor(cb) { this.cb = cb; observers.push(this); } observe() {} }
+const document = {
+  documentElement: {lang: 'en'},
+  body: {},
+  addEventListener: (t, fn) => { if (t === 'click') docListeners.push(fn); },
+  getElementById: id => id === 'obs-dpi-load-delivery' ? delivery : null,
+  querySelector: sel => sel.includes('#obs-dpi-load-btn') ? trigger : {},
+  createElement: () => ({textContent: ''}),
+};
+vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
+  document, Element,
+  window: {tvSetGradioText: () => true},
+  MutationObserver: Observer,
+  queueMicrotask: fn => fn(),
+  setTimeout: (fn) => { timers.push(fn); return timers.length; },
+  clearTimeout: (id) => { timers[id - 1] = null; },
+});
+// Click two buttons concurrently; respond only to token 1, timeout token 2.
+docListeners[0]({target: b1.btn});
+docListeners[0]({target: b2.btn});
+assert.equal(b1.btn.disabled, true);
+assert.equal(b2.btn.disabled, true);
+tpl = {dataset: {obsDpiResponse: JSON.stringify({token: 1, status: 'ready', text: 'FULL_A', capped: false})}};
+observers[0].cb();
+assert.equal(b1.wrap.removed, true);
+assert.equal(b2.btn.disabled, true);
+// Token 2 timeout restores original text and re-enables button instead of sticking forever.
+timers[1]();
+assert.equal(b2.btn.disabled, false);
+assert.equal(b2.btn.textContent, 'Load B');
+"""
+    subprocess.run([node, "-e", harness, json.dumps(COMPONENT_LOAD_JS)], check=True, capture_output=True, text=True, timeout=10)
