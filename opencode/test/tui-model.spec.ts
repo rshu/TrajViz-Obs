@@ -505,4 +505,24 @@ describe('bounded terminal figures', () => {
     expect(duration(null)).toBe('—')
     expect(percent(Number.NaN)).toBe('—')
   })
+
+  test('clean Agents rows omit 0 failed, Tools clips long paths at narrow width, and Rune help stays button-oriented', async () => {
+    const { commandHelp } = await import('../src/shared/help.js')
+    const snap = structuredClone(SNAPSHOT)
+    snap.agents = [
+      { ...snap.agents[0]!, label: 'main', errors: 0, observed_errors: 0, unknown_outcomes: 0 },
+      { ...snap.agents[0]!, id: 'sub', label: 'worker', errors: 2, observed_errors: 2, unknown_outcomes: 0 },
+    ]
+    const agentsLines = sections(snap, 4, 72).flatMap(s => s.lines).join('\n')
+    expect(agentsLines).not.toMatch(/\b0 failed\b/)
+    expect(agentsLines).toContain('2 failed')
+    snap.files.top = [{ file: '/private/tmp/workspace/packages/core/src/main/java/com/example/JsonObjectTest.java', reads: 3, writes: 1 }]
+    const narrowTools = sections(snap, 1, 48).find(s => s.title === 'Files')?.lines.join('\n') ?? ''
+    expect(narrowTools).toContain('…/')
+    expect(narrowTools).toContain('JsonObjectTest.java')
+    const runePaneHelp = commandHelp('opencode2-rune', 'pane')
+    expect(runePaneHelp).toContain('Click tabs 1–7')
+    expect(runePaneHelp).not.toContain('f expand · l last')
+    expect(commandHelp('opencode2-desktop', 'pane')).toContain('f expand · l last')
+  })
 })

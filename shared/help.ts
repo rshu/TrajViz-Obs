@@ -1,11 +1,12 @@
 /** Keep the first screen short. Topic pages and the full index use the same command forms. */
-type Host = 'claude' | 'pi' | 'opencode1' | 'opencode2' | 'opencode2-desktop'
+type Host = 'claude' | 'pi' | 'opencode1' | 'opencode2' | 'opencode2-desktop' | 'opencode2-rune'
 const names = {
   claude: 'Claude Code',
   pi: 'Pi',
   opencode1: 'OpenCode 1 terminal',
   opencode2: 'OpenCode 2',
   'opencode2-desktop': 'OpenCode Desktop',
+  'opencode2-rune': 'OpenCode Desktop',
 }
 const views = ['issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'view']
 const selectable = [...views, 'overview', 'pane', 'step', 'brief', 'dashboard', 'json', 'issue_export',
@@ -13,6 +14,7 @@ const selectable = [...views, 'overview', 'pane', 'step', 'brief', 'dashboard', 
 
 function firstScreen(host: Host): string {
   const desktop = host === 'opencode2-desktop'
+  const rune = host === 'opencode2-rune'
   return [
     'TrajViz for ' + names[host],
     'Start here:',
@@ -22,7 +24,11 @@ function firstScreen(host: Host): string {
     '  /obs dashboard       Open the browser dashboard',
     '',
     'In the pane',
-    ...(desktop ? [
+    ...(rune ? [
+      '  Click tabs 1–7 to switch views · Refresh, Watch, Dashboard, Last result',
+      '  Expand Health on Overview · click Details, step, Ask AI, or Preview fix',
+      '  Use the command field at the bottom to run any /obs command',
+    ] : desktop ? [
       '  1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
       '  f expand · 0 return to live · Esc prompt · x close',
       '  3 Issues · Details, step, Ask AI, Preview fix · 7 Timeline · e errors',
@@ -156,7 +162,8 @@ export function commandHelp(host: Host, topic?: string): string {
   if (topic === 'auto_fix' && host === 'opencode1') return 'Auto-fix requires OpenCode 2. Use /obs issue_export to review suggestions.'
   const lines = Object.values(groups).flat().filter(row => row.split(' ')[0] === topic)
   if (!lines.length) return 'Choose a topic from /obs help all.'
-  const desktop = host === 'opencode2-desktop'
+  const desktop = host === 'opencode2-desktop' || host === 'opencode2-rune'
+  const rune = host === 'opencode2-rune'
   const notes: Record<string, string[]> = {
     analyze: ['Each saved answer shows its turn in this session’s analysis thread.',
       '--reset is an alias for --new. The old thread stays until a reply arrives.',
@@ -173,6 +180,7 @@ export function commandHelp(host: Host, topic?: string): string {
       'Example', '  /obs scorecard abc def --labels current,baseline,experiment'],
     sessions: ['Inspect a saved run once with /obs issues --session ID.',
       ...(host === 'claude' ? ['Pin only the pane with /obs pane --session ID. Press 0 to return to live.']
+        : rune ? ['Click a session card to open it. Choose Back to live to leave a saved pane.']
         : desktop ? ['Choose Back to live or press 0 to leave a saved pane.']
         : host === 'opencode2' ? ['Use Back to live or press 0 to leave a saved pane.'] : [])],
     view: ['Example', '  /obs view tool_usage --limit 10'],
@@ -189,7 +197,12 @@ export function commandHelp(host: Host, topic?: string): string {
     statusline: ['The first snapshot enables the live summary unless you opt out.',
       'Errors are counted across the session. Alerts highlight the latest turn',
       'and context above 80%. A ~ marks estimated cost.'],
-    pane: desktop ? [
+    pane: rune ? [
+      'Click tabs 1–7 to switch views · use header buttons for Refresh, Watch, Dashboard',
+      'Overview · Expand Health · 7 Timeline · toggle Errors only',
+      '3 Issues · open Details to inspect a step, Ask AI, or Preview fix',
+      'Use Back to live to leave a saved session · run any /obs command below.',
+    ] : desktop ? [
       '1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
       'f expand · l last · c cancel · / command · ? help · 0 live · Esc/x close',
       'Overview · Expand Health · 7 Timeline · e errors only',

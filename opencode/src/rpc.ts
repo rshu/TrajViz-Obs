@@ -26,7 +26,7 @@ export type CommandResult = {
   tab?: string
   confirmation?: ConfirmationSpec
 }
-export type RunInput = { sessionID: string; args: string; runID: string; surface?: 'desktop' | 'terminal'; useSynced?: boolean; paneSnapshot?: true; prefetchView?: true; confirmationID?: string; model?: { providerID: string; id: string; variant?: string } }
+export type RunInput = { sessionID: string; args: string; runID: string; surface?: 'desktop' | 'rune' | 'terminal'; useSynced?: boolean; paneSnapshot?: true; prefetchView?: true; confirmationID?: string; model?: { providerID: string; id: string; variant?: string } }
 export type JobPoll = { state: 'pending'; progress?: string } | { state: 'finished'; result: CommandResult } | { state: 'expired' }
 
 const interaction = z.strictObject({
@@ -49,7 +49,7 @@ const result = z.object({
     confirmLabel: z.string().optional(),
   }).optional(),
 })
-const runInput = z.object({ sessionID, args: z.string().max(32768), runID: z.string().min(1).max(256), surface: z.enum(['desktop', 'terminal']).optional(), useSynced: z.boolean().optional(), paneSnapshot: z.literal(true).optional(), prefetchView: z.literal(true).optional(), confirmationID: z.string().optional(), model: z.object({ providerID: z.string(), id: z.string(), variant: z.string().optional() }).optional() })
+const runInput = z.object({ sessionID, args: z.string().max(32768), runID: z.string().min(1).max(256), surface: z.enum(['desktop', 'rune', 'terminal']).optional(), useSynced: z.boolean().optional(), paneSnapshot: z.literal(true).optional(), prefetchView: z.literal(true).optional(), confirmationID: z.string().optional(), model: z.object({ providerID: z.string(), id: z.string(), variant: z.string().optional() }).optional() })
 const localSource = z.string().min(1).max(8192)
 const localResult = z.custom<LocalUpdateResult>(value => {
   if (!value || typeof value !== 'object') return false

@@ -485,7 +485,7 @@ export function renderPane(
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
         {TABS.map((label, i) => {
           const n = i + 1
-          const initials = ['M', 'T', 'I', 'P', 'A', 'C', 'S']
+          const initials = ['O', 'T', 'I', 'P', 'A', 'C', 'L']
           const title = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : initials[i]!
           const style = n === tab ? { variant: 'primary' as const } : { dimColor: true }
           return <Button key={`tab:${n}`} label={n === tab ? `▸ ${title}` : title} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras)} />

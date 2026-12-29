@@ -382,7 +382,7 @@ export = plugin.defineWindow(ctx => {
     v.elapsedTimer = setInterval(() => { if (v.job === job && current(s)) changed.Fire() }, 1000)
     if (!refreshing && !inPlacePage) layout.OpenPanel('main', { sessionId: s.id })
     job.progress(pane ? 'Analyzing session…' : 'Running /obs ' + sub + '…')
-    const input: RunInput = { sessionID: s.id, args, runID: job.runID, surface: 'desktop' }
+    const input: RunInput = { sessionID: s.id, args, runID: job.runID, surface: 'rune' }
     if (PAGED_COMMANDS.includes(sub) && flags.json === undefined) input.prefetchView = true
     if (s.providerId && s.modelId) input.model = { providerID: s.providerId, id: s.modelId, ...(s.variant ? { variant: s.variant } : {}) }
     if (refreshing) input.paneSnapshot = true

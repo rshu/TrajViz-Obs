@@ -252,7 +252,8 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true,
       const isErr = top.kind === 'error'
       out.add((isErr ? '× ' : '! ') + issueLabel(top, 0, live), isErr ? 'error' : 'warning')
       if (top.suggestion || top.why) out.add('Next: ' + (top.suggestion || top.why))
-      out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
+      const totalIssues = snap.counts.issues ?? snap.issues.length
+      out.clip(quantity(totalIssues, 'issue') + ' · 3 All' + (top.steps.length ? ' · e Evidence' : '') + ' · i Ask AI' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
     } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : 'No observed issues.', 'muted')
     out.lines.push('')
   }
@@ -387,8 +388,10 @@ function agents(snap: Snapshot, out: Lines, canInspect = false, canView = false)
     out.heading(`${agent.label}${agent.type ? ` (${agent.type})` : ''}`)
     out.add(`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`)
     const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
-    const shade = failed ? 'error' : agent.unknown_outcomes || failed === null ? 'muted' : 'success'
-    out.add(statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
+    if (failed !== 0 || agent.unknown_outcomes) {
+      const shade = failed ? 'error' : 'muted'
+      out.add(statusIcon(shade) + ' ' + failures(failed, agent.unknown_outcomes), shade)
+    }
     if (number(agent.spawned_by_step)) out.add(`Spawned at step #${agent.spawned_by_step}${canInspect ? ' · g Go to step' : ''}`, 'accent')
     if (agent.description) out.add(agent.description, 'muted')
   }
@@ -575,9 +578,11 @@ export class ObsPane implements Component {
     } else {
       const tabs = TABS.map((name, i) => color(this.theme, i === tab ? 'accent' : 'muted', i === tab ? title : (i + 1) + ' ' + name)).join('  ')
       if (visibleWidth(tabs) <= width) header.lines.push(tabs)
+      else if (width < 48) header.clip(title + ' · 1–7 Tabs · ' + (this.expanded ? 'f Less' : 'f Full') + ' · z Hide', 'accent')
       else header.clip(title + ' · 1–7 Tabs · ' + full + ' · z Focus', 'accent')
       const controls = visibleWidth(tabs) <= width ? ' · ' + full + ' · z Focus' : ''
-      header.clip('r Refresh · w ' + watch + ' · d Dashboard' + controls + ' · x Close', 'muted')
+      if (width < 48) header.clip('r Sync · w ' + (state.watch ? (state.watchPaused ? 'Paused' : 'On') : 'Off') + ' · d Web · x Close', 'muted')
+      else header.clip('r Refresh · w ' + watch + ' · d Dashboard' + controls + ' · x Close', 'muted')
     }
     if (state.watchPaused) header.clip('0 Live · Saved session · ' + (state.snapshot && !state.snapshot.empty ? state.snapshot.transcript.session_id : ''), 'accent')
     if (this.jump !== undefined) header.clip('Step ' + this.jump + '_ · Enter inspect · Esc cancel', 'accent')

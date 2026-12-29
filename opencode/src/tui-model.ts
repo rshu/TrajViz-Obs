@@ -382,7 +382,22 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
           ...(snap.availability?.file_interactions?.status === 'partial' ? ['Partial evidence: counts reflect recorded activity.'] : []),
           [quantity(snap.files.unique, 'file'), quantity(snap.files.reads, 'read'), quantity(snap.files.writes, 'write'),
             quantity(snap.files.searches, 'search', 'searches')].join(' · '),
-          ...snap.files.top.map(row => `${row.file}: ${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`),
+          ...snap.files.top.map(row => {
+            const counts = `${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`
+            const budget = Math.max(16, columns - counts.length - 4)
+            let file = row.file
+            if (file.length > budget && file.includes('/')) {
+              const parts = file.split('/')
+              let tail = parts.at(-1) ?? file
+              for (let i = parts.length - 2; i >= 0; i--) {
+                const candidate = parts[i] + '/' + tail
+                if (candidate.length + 2 > budget) break
+                tail = candidate
+              }
+              file = tail.length + 2 <= budget ? '…/' + tail : '…' + file.slice(-(budget - 1))
+            }
+            return `${file}: ${counts}`
+          }),
         ] },
         { title: 'Skills', lines: snap.skills.length ? snap.skills.map(row => `${row.skill}: ${quantity(row.calls, 'call')}`) : [unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.'] },
       ]
@@ -403,12 +418,22 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
       result = patternSections(snap)
       break
     case 4:
-      result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => [
-        `${row.label}${row.type ? ` (${row.type})` : ''}`,
-        ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`Spawned at step #${row.spawned_by_step}`] : []),
-        `${quantity(row.steps, 'step')} · ${quantity(row.tokens, 'token')} · ${quantity(row.tool_calls, 'tool')} · ${failures(row.unknown_outcomes ? row.observed_errors ?? row.errors : row.errors, row.unknown_outcomes)} · ${duration(row.duration_s)}`,
-        ...(row.description ? [row.description] : []),
-      ]) : ['No agent activity recorded.'] }]
+      result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => {
+        const failed = row.unknown_outcomes ? row.observed_errors ?? row.errors : row.errors
+        const stats = [
+          quantity(row.steps, 'step'),
+          quantity(row.tokens, 'token'),
+          quantity(row.tool_calls, 'tool'),
+          ...(failed !== 0 || row.unknown_outcomes ? [failures(failed, row.unknown_outcomes)] : []),
+          duration(row.duration_s),
+        ]
+        return [
+          `${row.label}${row.type ? ` (${row.type})` : ''}`,
+          ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`Spawned at step #${row.spawned_by_step}`] : []),
+          stats.join(' · '),
+          ...(row.description ? [row.description] : []),
+        ]
+      }) : ['No agent activity recorded.'] }]
       if (snap.tools.unknown && !snap.agents.some(row => row.unknown_outcomes)) result.push({ title: 'Tool outcomes', lines: [`${compact(snap.tools.unknown)} outcomes unknown; agent error counts show observed failures.`] })
       if (layout === 'text') result.push({
         title: 'Activity by step',

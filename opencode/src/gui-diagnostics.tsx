@@ -204,10 +204,12 @@ function Agents(props: Actions & { snapshot: Snapshot }) {
             </button>
           }</Show>
         </Show>
-        <p class="obs-line">{quantity(agent.steps, 'step')} · {quantity(agent.tokens, 'token')} · {quantity(agent.tool_calls, 'tool')} ·{' '}
-          <span class={`obs-emphasis obs-tone-${agentFailureTone(agent)}`}>
-            {failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)}
-          </span> · {duration(agent.duration_s)}
+        <p class="obs-line">{quantity(agent.steps, 'step')} · {quantity(agent.tokens, 'token')} · {quantity(agent.tool_calls, 'tool')}
+          <Show when={(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors) !== 0 || agent.unknown_outcomes}>
+            {' · '}<span class={`obs-emphasis obs-tone-${agentFailureTone(agent)}`}>
+              {failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes)}
+            </span>
+          </Show> · {duration(agent.duration_s)}
         </p>
         <Show when={agent.description}><p class="obs-line obs-muted">{safeText(agent.description!)}</p></Show>
       </section>

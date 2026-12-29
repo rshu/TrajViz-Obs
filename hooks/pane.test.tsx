@@ -1315,9 +1315,13 @@ test('overview e/i shortcuts, embedded views, narrow tabs, and 56-col tool succe
   h.responses.view = { view: { id: 'hotspots', title: 'Hotspots', kind: 'table', description: '' }, path: '/tmp/hotspots.json', bytes: 100, rows_total: 1, inline: { table: 'View output payload' } }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
-  // Narrow (<56 cols) tabs use single-letter initials instead of duplicating "2: 2".
+  // Narrow (<56 cols) tabs use aligned single-letter initials (O/T/I/P/A/C/L).
   const narrow = await $.ui.mount(pane('terminal', 48))
   expect((await narrow.find({ key: 'tab:2' }))?.props.label).toBe('T')
+  expect((await narrow.find({ key: 'tab:7' }))?.props.label).toBe('L')
+  await narrow.press({ key: 'tab:2' })
+  expect((await narrow.find({ key: 'tab:1' }))?.props.label).toBe('O')
+  await narrow.press({ key: 'tab:1' })
   await narrow.unmount()
   // 56-col dock retains Tool success percentage even with 1.2k calls and 12 failures.
   const ui = await $.ui.mount({ ...pane('terminal', 56), props: { ...pane('terminal', 56).props, scroll: { offset: 0, bodyRows: 24 } } })

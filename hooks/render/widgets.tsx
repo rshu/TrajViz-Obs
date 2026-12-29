@@ -238,7 +238,7 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
   const pairWidth = Math.floor((width - 2) / 2)
   const order = compact ? ['Steps', 'Tools', 'Context', 'Cost'] : ['Steps', 'Tools', 'Tokens', cacheLabel, 'Context', 'Elapsed', 'Agents', 'Cost']
   const items = order.filter(label => label !== 'Cost' || usage?.cost).map(named)
-  const labelOf = (k: Kpi) => k.label === cacheLabel && width < 72 ? 'Cache' : k.label
+  const labelOf = (k: Kpi) => k.label === cacheLabel && width < 76 ? 'Cache' : k.label
   const across = width >= 40 ? 2 : 1
   const cellWidth = across === 2 ? pairWidth : width
   const labelWidths = Array.from({ length: across }, (_, i) => {

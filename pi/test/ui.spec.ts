@@ -518,5 +518,13 @@ describe('Pi diagnostics interactions', () => {
     h.pane.handleInput('6')
     h.pane.handleInput('\r')
     expect(steps).toEqual([6])
+    // Wave C: Agents omits 0 failed on clean agents, Overview distinguishes issue count from Tab 3, 40-col header retains x Close.
+    const agentsPlain = plain(h.pane.render(72))
+    expect(agentsPlain).not.toMatch(/\b0 failed\b/)
+    h.pane.handleInput('1')
+    const ov72 = plain(h.pane.render(72))
+    expect(ov72).toContain('2 issues · 3 All')
+    const ov40 = plain(h.pane.render(40))
+    expect(ov40).toContain('x Close')
   })
 })

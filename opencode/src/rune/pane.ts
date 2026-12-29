@@ -185,11 +185,13 @@ function overview(snap: Snapshot, opts: Options) {
 
 function agents(snap: Snapshot, opts: Options) {
   return snap.agents.map(agent => {
+    const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     const tone = agentFailureTone(agent)
     const body = [heading(agent.label + (agent.type ? ' · ' + agent.type : '')),
-      text([quantity(agent.steps, 'step'), quantity(agent.tokens, 'token'), quantity(agent.tool_calls, 'tool'), duration(agent.duration_s)].join(' · ')),
-      text([statusIcon(tone), failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors,
-        agent.unknown_outcomes)].filter(Boolean).join(' '), { size: 12, color: ink[tone] })]
+      text([quantity(agent.steps, 'step'), quantity(agent.tokens, 'token'), quantity(agent.tool_calls, 'tool'), duration(agent.duration_s)].join(' · '))]
+    if (failed !== 0 || agent.unknown_outcomes) {
+      body.push(text([statusIcon(tone), failures(failed, agent.unknown_outcomes)].filter(Boolean).join(' '), { size: 12, color: ink[tone] }))
+    }
     if (agent.description) body.push(detail(agent.description))
     const step = agent.spawned_by_step
     if (step != null && Number.isSafeInteger(step) && step >= 0) body.push(button(opts, 'Spawned at step ' + step, 'step ' + step))

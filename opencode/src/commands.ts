@@ -138,7 +138,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `${doc.text ?? `${label}: ${doc.path}${doc.bytes === undefined ? '' : ` (${doc.bytes.toLocaleString()} bytes)`}`}${doc.note ? `\n${doc.note}` : ''}`, path: doc.path, data: doc, ...session }
   }
 
-  if (sub === 'help') return { text: commandHelp(backend.isV1 ? 'opencode1' : input.surface === 'desktop' ? 'opencode2-desktop' : 'opencode2', positional[0]) }
+  if (sub === 'help') return { text: commandHelp(backend.isV1 ? 'opencode1' : input.surface === 'rune' ? 'opencode2-rune' : input.surface === 'desktop' ? 'opencode2-desktop' : 'opencode2', positional[0]) }
   if (sub === 'update') return rejected('Run /obs update or /obs update --check in the OpenCode terminal or Desktop UI. The server RPC and agent-facing read-only tool cannot update installations. Local checkouts require git pull --ff-only, bun install --frozen-lockfile, and bun run build in their opencode directory, then plugin reload.')
   if (sub === 'telemetry') return { text: await usageDeliveryStatus(backend.runtime, signal) }
   if (sub === 'telemetry_destination') {
