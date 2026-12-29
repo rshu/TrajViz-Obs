@@ -114,7 +114,7 @@ function health(snap: Snapshot, opts: Options) {
   const counts = (['danger', 'warning', 'success', 'neutral'] as const).flatMap(tone => {
     const count = checks.filter(item => item.tone === tone).length
     if (!count) return []
-    const label = opts.lang === 'zh-CN' ? count + ({ danger: ' 项异常', warning: ' 项警告', success: ' 项正常', neutral: ' 项未评估' }[tone]) : tone === 'danger' ? quantity(count, 'alert') : tone === 'warning' ? quantity(count, 'warning')
+    const label = opts.lang === 'zh-CN' ? count + ({ danger: ' 项需关注', warning: ' 项警告', success: ' 项正常', neutral: ' 项未评估' }[tone]) : tone === 'danger' ? quantity(count, 'alert') : tone === 'warning' ? quantity(count, 'warning')
       : count + (tone === 'success' ? ' good' : ' unrated')
     return [{ tone, label: (statusIcon(tone) || '—') + ' ' + label }]
   })
@@ -162,6 +162,7 @@ function overview(snap: Snapshot, opts: Options) {
 }
 
 function agents(snap: Snapshot, opts: Options) {
+  let boundSpawn = false
   return snap.agents.map(agent => {
     const failed = agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors
     const tone = agentFailureTone(agent)
@@ -172,7 +173,11 @@ function agents(snap: Snapshot, opts: Options) {
     }
     if (agent.description) body.push(detail(agent.description))
     const step = agent.spawned_by_step
-    if (step != null && Number.isSafeInteger(step) && step >= 0) body.push(button(opts, label(opts.lang, 'Spawned at step') + ' ' + step, 'step ' + step))
+    if (step != null && Number.isSafeInteger(step) && step >= 0) {
+      const key = boundSpawn ? undefined : 'G'
+      boundSpawn = true
+      body.push(button(opts, label(opts.lang, 'Spawned at step') + ' ' + step, 'step ' + step, key))
+    }
     return ui.col({ w: 'full', gap: 4 }, body)
   })
 }

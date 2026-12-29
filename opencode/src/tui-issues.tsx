@@ -126,7 +126,7 @@ export function TerminalSteps(props: TerminalActions & { section: Section; width
     if (line === t('No recorded errors in these steps.')) return 'success'
     if (line.startsWith('── ' + t('Turn') + ' ') || line.startsWith('-- Turn ')) return 'muted'
     if (line.startsWith('  ') || line.includes('/obs view ')) return 'muted'
-    if (/^(?:Showing |Only |Errors shown|Recent steps)/.test(line)) return 'muted'
+    if (/^(?:Showing |Only |Errors shown|Recent steps|Errors in recent|\d[\d,]* more earlier|更早还有|仅显示最近)/.test(line)) return 'muted'
     return 'neutral'
   }
   const formatLine = (line: string): string => {
@@ -169,7 +169,7 @@ export function TerminalSteps(props: TerminalActions & { section: Section; width
         <For each={props.section.citations}>{step => {
           const active = () => props.nav.activeStep() === step
           return <text fg={props.color(active() ? 'info' : 'muted')} onMouseDown={() => props.nav.run('step ' + step)}>
-            <Show when={active()} fallback={`[${t('Step')} ${step}]`}><b>{`[e ${t('Step')} ${step}]`}</b><Show when={props.nav.citations().length > 1}><span style={{ fg: props.color('muted') }}> ←→</span></Show></Show>
+            <Show when={active()} fallback={`[${t('Step')} ${step}]`}><b>{`[e ${t('Step')} ${step}]`}</b><Show when={props.nav.citations().length > 1}><span style={{ fg: props.color('muted') }}>{props.ascii ? ' <>' : ' ←→'}</span></Show></Show>
           </text>
         }}</For>
       </box>
@@ -270,7 +270,7 @@ export function TerminalIssues(props: TerminalActions & { overview: boolean; tot
         <Show when={row().steps.length > 1 || nav.rows().length > 1}>
           <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
             <Show when={nav.rows().length > 1}><text fg={props.color('muted')}>j/k {t('Issue')}</text></Show>
-            <Show when={row().steps.length > 1}><text fg={props.color('muted')}>←/→ {t('Step')}</text></Show>
+            <Show when={row().steps.length > 1}><text fg={props.color('muted')}>{props.ascii ? '</> ' : '←/→ '}{t('Step')}</text></Show>
             <For each={row().steps.length > 1 ? stepWindow().items : []}>{step => {
               const selected = () => row().step === step
               return <text fg={props.color(selected() ? 'info' : 'muted')} onMouseDown={() => { nav.choose(row().index, step); nav.run('step ' + step) }}>

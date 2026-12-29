@@ -104,7 +104,7 @@ function rowTone(snapshot: Snapshot, section: Section, index: number): Ink {
 
 export function Diagnostics(props: { lang?: Language; snapshot: Snapshot | EmptySnapshot; tab: number; summary: boolean; width: number; rows: number; color: Color; nav: Navigation }) {
   const facts = () => props.snapshot.empty ? undefined : props.snapshot
-  return <For each={sections(props.snapshot, props.tab, props.width, props.summary && props.tab === 0 ? 'summary' : 'text', props.nav.errorsOnly(), props.lang)}>{section => {
+  return <For each={sections(props.snapshot, props.tab, props.width, props.summary && props.tab === 0 ? 'summary' : 'text', props.nav.errorsOnly(), props.lang, process.env.TERM === 'dumb')}>{section => {
     const snap = facts()
     const issues = !!snap?.issues.length && ['Top issues', 'Issues'].includes(section.title)
     const body = () => {
@@ -120,7 +120,7 @@ export function Diagnostics(props: { lang?: Language; snapshot: Snapshot | Empty
       }}</For>
     }
     return <box flexDirection="column" flexShrink={0}>
-      <Show when={!issues && section.title !== 'Health' && section.title !== 'Data quality' && section.title !== TABS[props.tab]}>
+      <Show when={!issues && section.title !== 'Health' && section.title !== 'Data quality' && section.title !== TABS[props.tab] && section.title !== caption(props.lang, TABS[props.tab]!)}>
         <SectionBand title={caption(props.lang, section.title)} width={props.width} text={props.color()} muted={props.color('muted')} ascii={process.env.TERM === 'dumb'} />
       </Show>
       {body()}

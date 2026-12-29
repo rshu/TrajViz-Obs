@@ -111,7 +111,11 @@ export = plugin.defineWindow(ctx => {
   const dialog = ctx.GetService('Dialog'), layout = ctx.GetService('Layout')
   const system = ctx.GetService('System'), toast = ctx.GetService('Toast')
   const changed = ctx.CreateSignal(), editor = ctx.CreateEditor('')
-  let lang: Language = 'en'
+  const store = ctx.GetService('Store')
+  const watch = store.Value('watch', ctx.options.watch !== false)
+  const status = store.Value('statusline', ctx.options.statusline !== false)
+  const languageStore = store.Value('language', 'en')
+  let lang: Language = languageStore.Get() === 'zh-CN' ? 'zh-CN' : 'en'
   const t = (label: string) => caption(lang, label)
   const button = (text: string, onPress: () => void, props: UiButtonProps = {}) =>
     ui.button({ text: t(text), size: 'small', onPress, ...props })
@@ -122,11 +126,9 @@ export = plugin.defineWindow(ctx => {
     return !!active && keyFor(active) === keyFor(s)
   }
   const review = registerReview(ctx, t)
-  const store = ctx.GetService('Store')
-  const watch = store.Value('watch', ctx.options.watch !== false)
-  const status = store.Value('statusline', ctx.options.statusline !== false)
   watch.Changed.Connect(() => changed.Fire())
   status.Changed.Connect(() => changed.Fire())
+  languageStore.Changed.Connect(() => { lang = languageStore.Get() === 'zh-CN' ? 'zh-CN' : 'en'; changed.Fire() })
   let showing: Result | undefined, showingOrigin: Origin | undefined, showingLoading = false
   let checking = false, expanded = false
 
@@ -345,6 +347,7 @@ export = plugin.defineWindow(ctx => {
     const choice = languageCommand(raw, lang)
     if (choice) {
       lang = choice.language
+      languageStore.Set(choice.language)
       state(s).commandError = undefined
       toast.Info(choice.text)
       changed.Fire()
@@ -625,7 +628,7 @@ export = plugin.defineWindow(ctx => {
         if (v.last) {
           controls.push(ui.iconButton({
             icon: 'clock', label: t('Last result'),
-            help: (v.unreadLast ? 'New result ready · ' : '') + t('Last result') + ' · L',
+            help: (v.unreadLast ? t('New result ready') + ' · ' : '') + t('Last result') + ' · L',
             size: 'small', ...(v.unreadLast ? { color: 'text-interactive' as const } : {}),
             onPress: () => start('last'),
           }))
@@ -634,7 +637,9 @@ export = plugin.defineWindow(ctx => {
 
         const issueCount = v.snapshot && !v.snapshot.empty ? (v.snapshot.counts.issues ?? v.snapshot.issues.length) : 0
         // Rune's non-wrapping tab strip clips Timeline at the default 460px dock width.
-        const labels = lang === 'zh-CN' ? chineseTabs : width >= 490 ? TABS : width >= 430
+        const labels = lang === 'zh-CN'
+          ? (width >= 430 ? chineseTabs : ['概览', '工具', '问题', '模式', '代理', '窗口', '时序'])
+          : width >= 490 ? TABS : width >= 430
           ? ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Ctx', 'Log'] : COMPACT_TABS
         const tabs = ui.tabs({
           key: 'obs-tabs', value: String(v.tab), variant: 'underline', size: 'small', w: 'full',

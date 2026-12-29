@@ -27,7 +27,8 @@ function entry(row: TimelineRow, snap: Snapshot, columns: number, language?: Lan
   const category = row.category !== row.role ? tr(language, row.category.replace(/_/g, ' ')) : ''
   const role = `${failed ? '× ' : unknown ? '— ' : ''}#${row.step} ${tr(language, row.role)}`
   const duration = row.duration_s ? row.duration_s < 0.05 ? '<0.1s' : fmtSecs(row.duration_s) : ''
-  const tokens = row.tokens ? `${fmtCompact(row.tokens)} tok` : row.tokens === null && row.role === 'assistant' ? '— tokens' : ''
+  const tokUnit = language === 'zh-CN' ? '令牌' : 'tok'
+  const tokens = row.tokens ? `${fmtCompact(row.tokens)} ${tokUnit}` : row.tokens === null && row.role === 'assistant' ? (language === 'zh-CN' ? '— 令牌' : '— tokens') : ''
   const full = [role, category, agent, tools, duration, tokens].filter(Boolean).join(' · ')
   const compact = [role, tools || category, duration, tokens, agent].filter(Boolean).join(' · ')
   return {

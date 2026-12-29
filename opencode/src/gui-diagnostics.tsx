@@ -1,11 +1,11 @@
 import { type Language, uiText } from './shared/language.js'
 import { caption } from './ui-language.js'
-import { For, Show, createMemo } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on } from 'solid-js'
 import { comparisonSummary } from './shared/comparison-summary.js'
 import { desktopFinding, desktopMetrics, desktopReading } from './gui-diagnostics-model.js'
 import { priorityIndex } from './shared/tui-widgets.js'
 import { DesktopCharts } from './gui-charts.js'
-import { autoFixId, statusIcon, UNKNOWN } from './shared/display.js'
+import { autoFixId, issueCursorKeys, statusIcon, UNKNOWN } from './shared/display.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowLabel, healthRowTone } from './presentation.js'
 import { duration, issueActions, metricName, failures, qualitySummary, quantity, safeText, sections } from './tui-model.js'
 import type { EmptySnapshot, Issue, Snapshot } from './types.js'
@@ -156,6 +156,9 @@ function Issues(props: OverviewProps & { overview?: boolean }) {
   const lead = createMemo(() => priorityIndex(props.snapshot.issues))
   const shown = () => props.overview ? props.snapshot.issues.slice(lead(), lead() + 1) : props.snapshot.issues
   const total = () => props.snapshot.counts.issues ?? props.snapshot.issues.length
+  const keys = createMemo(() => issueCursorKeys(props.snapshot.issues))
+  const [selectedKey, setSelectedKey] = createSignal<string | null | undefined>(undefined)
+  createEffect(on(() => props.snapshot.transcript.session_id, () => setSelectedKey(undefined), { defer: true }))
   return <section class="obs-section obs-issues">
     <h3 class="obs-tone-info">{caption(props.lang, props.overview && total() ? 'Top issue' : 'Issues')}{total() > 0 ? ' · ' + total() + (props.overview ? props.lang === 'zh-CN' ? ' 项' : ' total' : '') : ''}</h3>
     <For each={shown()} fallback={<p class="obs-line">{caption(props.lang, props.snapshot.availability?.issues?.status === 'unavailable'
@@ -168,7 +171,18 @@ function Issues(props: OverviewProps & { overview?: boolean }) {
         <p class="obs-line obs-emphasis">{finding().mark} {finding().title}</p>
         <div class="obs-finding-body">{content()}</div>
       </div>
-      return <details data-obs-issue={index()} open={index() === lead()}>
+      const key = () => keys()[index()]!
+      const isOpen = () => {
+        const chosen = selectedKey()
+        if (chosen === null) return false
+        if (chosen !== undefined && keys().includes(chosen)) return chosen === key()
+        return index() === lead()
+      }
+      return <details data-obs-issue={index()} open={isOpen()} onToggle={event => {
+        const open = (event.currentTarget as HTMLDetailsElement).open
+        if (open) setSelectedKey(key())
+        else if (selectedKey() === key() || (selectedKey() === undefined && index() === lead())) setSelectedKey(null)
+      }}>
         <summary class={`obs-line obs-emphasis obs-tone-${finding().tone}`}>{finding().mark} {finding().title}</summary>
         {content()}
       </details>

@@ -31,6 +31,7 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
   setenv('TRAJVIZ_OBS_TELEMETRY_STATE_DIR', path.join(directory, 'telemetry'))
   setenv('TRAJVIZ_OBS_TELEMETRY', '0')
   setenv('PI_CODING_AGENT_DIR', path.join(directory, 'agent'))
+  setenv('TERM', 'xterm-256color')
   const manager = SessionManager.inMemory(directory, { id: 'controller-test' })
   const widgets: unknown[] = [], statuses: (string | undefined)[] = [], notifications: string[] = [], overlays: Overlay[] = [], tracked: { feature: string; outcome: string }[] = []
   const context = { cwd: directory, mode, hasUI: mode === 'tui' || mode === 'rpc', sessionManager: manager, getContextUsage: () => undefined,

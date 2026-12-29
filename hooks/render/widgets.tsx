@@ -1,4 +1,4 @@
-import { tr, uiText, type Language } from '../../shared/language'
+import { localizedIssue, tr, uiText, type Language } from '../../shared/language'
 // The widgets the overview card and the pane tabs are built from: pure
 // functions from the surface's element table (`els = $.ui.resolve(e)`) and
 // the snapshot's data to a plain-data tree. None takes `$`, so nothing here
@@ -122,9 +122,9 @@ export function HealthChips({ els, health, language, compact = false, brief = fa
 }
 
 /** Coverage belongs beside the figures it qualifies; the full view retains every reason. */
-export function DataQualityNote({ els, snap }: { els: Els; snap: Snapshot }): RenderElement | null {
+export function DataQualityNote({ els, snap, language }: { els: Els; snap: Snapshot; language?: Language }): RenderElement | null {
   const { Text } = els
-  const summary = qualitySummary(snap)
+  const summary = qualitySummary(snap, language)
   return summary ? <Text key="data-quality" color="warning" wrap="wrap">{summary}</Text> : null
 }
 
@@ -199,9 +199,11 @@ function packTiles(items: Kpi[], columns: number): Kpi[][] {
  * narrower terminals); below 72, each value and its dim detail on separate lines. The
  * tiles sit under a Box keyed `kpis`, one row Box each.
  */
-export function KpiRow({ els, snap, usage, columns, summary = false }: { els: Els; snap: Snapshot; usage?: Snapshot['engine_usage']; columns: number; summary?: boolean }): RenderElement {
+export function KpiRow({ els, snap, usage, columns, summary = false, language }: { els: Els; snap: Snapshot; usage?: Snapshot['engine_usage']; columns: number; summary?: boolean; language?: Language }): RenderElement {
   const { Box, Text } = els
-  const items = kpis(snap, usage)
+  const items = kpis(snap, usage).map(k => language === 'zh-CN'
+    ? { ...k, displayLabel: tr(language, k.label), displaySub: k.sub ? uiText(language, k.sub) : undefined }
+    : { ...k, displayLabel: k.label, displaySub: k.sub })
   const tool = snap.health.find(row => /^tool[ _]success$/i.test(row.metric))
   const cache = snap.health.find(row => /cache[ _]efficiency/i.test(row.metric))
   const fill = usage?.context?.percent ?? recordedFill(snap.context, 'current')
@@ -216,12 +218,12 @@ export function KpiRow({ els, snap, usage, columns, summary = false }: { els: El
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         {items.map(k => (
           <Box flexDirection="row" gap={1}>
-            <Text dimColor>{k.label}</Text>
+            <Text dimColor>{k.displayLabel}</Text>
             <Text color={kpiColor(k.label)} weight="semibold">{k.value}</Text>
           </Box>
         ))}
       </Box>
-      <Text dimColor wrap="wrap">{`${quantity(snap.counts.prompts, 'prompt')} · ${quantity(snap.counts.compactions, 'compaction')} · p95 ${fmtSecs(snap.timing.p95_step_s)}`}</Text>
+      <Text dimColor wrap="wrap">{uiText(language, `${quantity(snap.counts.prompts, 'prompt')} · ${quantity(snap.counts.compactions, 'compaction')} · p95 ${fmtSecs(snap.timing.p95_step_s)}`)}</Text>
     </Box>
   )
   if (columns < 72) {
@@ -229,21 +231,22 @@ export function KpiRow({ els, snap, usage, columns, summary = false }: { els: El
       <Box key="kpis-compact" flexDirection="column" gap={1}>
         {items.map(k => (
           <Box flexDirection="column">
-            <Text color={kpiColor(k.label)} weight="semibold" wrap="wrap">{`${k.label}  ${k.value}`}</Text>
-            {k.sub ? <Text dimColor wrap="wrap">{k.sub}</Text> : null}
+            <Text color={kpiColor(k.label)} weight="semibold" wrap="wrap">{`${k.displayLabel}  ${k.value}`}</Text>
+            {k.displaySub ? <Text dimColor wrap="wrap">{k.displaySub}</Text> : null}
           </Box>
         ))}
       </Box>
     )
   }
+  const displayItems = items.map(k => ({ ...k, label: k.displayLabel, sub: k.displaySub, rawLabel: k.label }))
   return (
     <Box key="kpis" flexDirection="column" gap={1}>
-      {packTiles(items, columns).map(row => (
+      {packTiles(displayItems, columns).map(row => (
         <Box flexDirection="row" gap={TILE_GAP}>
           {row.map(k => (
             <Box flexDirection="column">
               <Text dimColor>{k.label}</Text>
-              <Text color={kpiColor(k.label)} weight="semibold">{k.value}</Text>
+              <Text color={kpiColor((k as typeof displayItems[number]).rawLabel)} weight="semibold">{k.value}</Text>
               {k.sub ? <Text dimColor>{k.sub}</Text> : null}
             </Box>
           ))}
@@ -359,7 +362,7 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false, colorl
     Context: [window],
     Agents: [compactions],
     Elapsed: timing.p95_step_s == null ? [] : [' · p95 ' + fmtSecs(timing.p95_step_s)],
-    'Cache read': width < 72 ? [' read'] : [],
+    'Cache read': width < 72 && language !== 'zh-CN' ? [' read'] : [],
   }
   const cells = rows.map(row => row.map((k, i) => {
     const labelCells = labelWidths[i]!
@@ -642,7 +645,7 @@ export function ToolBars({ els, byTool, width, colorless, language }: { language
       {byTool.map((t, i) => {
         // Volume is a count, not a verdict. One failure must not turn
         // hundreds of successful calls red. Reserve red for the failure count.
-        const volume = colorless ? lineGaugeParts(t.calls / max, barWidth, true).filled : bar(t.calls, max, barWidth).trimEnd()
+        const volume = colorless ? lineGaugeParts(t.calls / max, barWidth, true).filled : (bar(t.calls, max, barWidth).trimEnd() || (t.calls > 0 ? '▏' : ''))
         const clipped = clipCells(cleanNames[i]!, name, colorless)
         const label = clipped + ' '.repeat(Math.max(0, name - cellWidth(clipped)))
         return (
@@ -694,7 +697,7 @@ export function PhaseRibbon({ els, phases, total, columns, compact, language }: 
   els: Els; phases: Phase[]; total: number; columns: number; colorless?: boolean; compact?: boolean
 }): RenderElement {
   const { Box, Text } = els
-  if (!phases.length) return <Text dimColor>No phases.</Text>
+  if (!phases.length) return <Text dimColor>{tr(language, 'No phases.')}</Text>
   const prefix = compact && columns >= 16 ? tr(language, 'Phases') + ' ' : ''
   const width = rasterColumns(columns - cellWidth(prefix))
   const bands = phases.map(p => {
@@ -704,8 +707,8 @@ export function PhaseRibbon({ els, phases, total, columns, compact, language }: 
   let line = '', cursor = 0
   for (const [i, band] of bands.entries()) {
     const following = bands[i + 1]
-    const end = Math.min(band.next, following?.first ?? width)
     const tail = following ? '→ ' : compact ? '' : '┤'
+    const end = Math.min(band.next, following?.first ?? width)
     const room = end - band.first - displayWidth(band.name) - (tail ? 1 + tail.length : 0)
     if (room < 0) {
       line = recentPhases(bands.map(b => b.name), width)
@@ -732,13 +735,14 @@ type Lane = { id: string; label: string; segments: Segment[] }
 
 /** The card's phase ribbon and agent lanes share both the step axis and
  * label gutter. The Agents tab draws just the lanes. */
-export function Swimlane({ els, surface, lanes, total, columns, colorless, phases }: {
-  els: Els; surface: RenderSurface; lanes: Lane[]; total: number; columns: number; colorless?: boolean; phases?: Phase[]
+export function Swimlane({ els, surface, lanes, total, columns, colorless, phases, language }: {
+  els: Els; surface: RenderSurface; lanes: Lane[]; total: number; columns: number; colorless?: boolean; phases?: Phase[]; language?: Language
 }): RenderElement {
   const { Box, Text } = els
   const Raster = rasterOf(els, surface, colorless)
   const shown = lanes.slice(0, 256)
-  const labelWidth = Math.min(16, Math.max(0, columns - 2), Math.max(phases?.length ? 6 : 0, ...shown.map(l => displayWidth(l.label))))
+  const phasesLabel = tr(language, 'Phases')
+  const labelWidth = Math.min(16, Math.max(0, columns - 2), Math.max(phases?.length ? displayWidth(phasesLabel) : 0, ...shown.map(l => displayWidth(l.label))))
   const label = (name: string) => {
     if (!labelWidth) return ''
     const text = fitLabel(name.replace(/\s+/g, ' '), labelWidth)
@@ -750,10 +754,10 @@ export function Swimlane({ els, surface, lanes, total, columns, colorless, phase
   return (
     <Box flexDirection="column" mono>
       {phases?.length ? <Box flexDirection="row" gap={gap}>
-        {labelWidth ? <Text dimColor>{label('Phases')}</Text> : null}
-        {PhaseRibbon({ els, phases, total, columns: width })}
+        {labelWidth ? <Text dimColor>{label(phasesLabel)}</Text> : null}
+        {PhaseRibbon({ els, language, phases, total, columns: width, colorless })}
       </Box> : null}
-      {!shown.length ? <Text dimColor>No agents.</Text> : Raster ? (
+      {!shown.length ? <Text dimColor>{tr(language, 'No agents.')}</Text> : Raster ? (
         <Box flexDirection="row" gap={gap}>
           {labelWidth ? <Box flexDirection="column">
             {shown.map((l, i) => <Text color={hex(LANE_COLORS[i % LANE_COLORS.length]!)}>{label(l.label)}</Text>)}
@@ -763,7 +767,9 @@ export function Swimlane({ els, surface, lanes, total, columns, colorless, phase
       ) : shown.map((l, i) => (
         <Text color={LANE_KEYS[i % LANE_KEYS.length]}>{label(l.label) + ' '.repeat(gap) + laneText(l.segments, total, width)}</Text>
       ))}
-      {lanes.length > shown.length ? <Text dimColor>{`… ${fmtInt(lanes.length - shown.length)} more agent lanes`}</Text> : null}
+      {lanes.length > shown.length ? <Text dimColor>{language === 'zh-CN'
+        ? `… 另有 ${fmtInt(lanes.length - shown.length)} 个智能体泳道`
+        : `… ${fmtInt(lanes.length - shown.length)} more agent lanes`}</Text> : null}
     </Box>
   )
 }
@@ -791,28 +797,28 @@ export function issueTitle(issue: Issue, index: number, live = true, ascii = fal
 }
 
 /** A fixed inset keeps wrapped evidence and recommendations under the title. */
-export function IssuesList({ els, issues, limit, total = issues.length, summary = false, live = true, emptyText = 'No observed issues.' }: { els: Els; issues: Issue[]; limit: number; total?: number; summary?: boolean; live?: boolean; emptyText?: string }): RenderElement {
+export function IssuesList({ els, issues, limit, total = issues.length, summary = false, live = true, emptyText = 'No observed issues.', language, colorless = false }: { els: Els; issues: Issue[]; limit: number; total?: number; summary?: boolean; live?: boolean; emptyText?: string; language?: Language; colorless?: boolean }): RenderElement {
   const { Box, Text } = els
-  const shown = issues.slice(0, Math.max(0, limit))
-  if (shown.length === 0) return <Text dimColor>{emptyText}</Text>
+  const shown = issues.slice(0, Math.max(0, limit)).map(issue => localizedIssue(language, issue))
+  if (shown.length === 0) return <Text dimColor>{tr(language, emptyText)}</Text>
   return (
     <Box flexDirection="column" gap={summary ? 0 : 1}>
       {shown.map((issue, i) => (
         <Box flexDirection="column">
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-            <Text color={issueColor(issue)} weight="semibold" wrap={summary ? 'truncate-end' : 'wrap'}>{issueTitle(issue, i, live)}</Text>
-            {!summary && issue.steps.length > 0 ? <Text dimColor>{stepsText(issue.steps)}</Text> : null}
+            <Text color={issueColor(issue)} weight="semibold" wrap={summary ? 'truncate-end' : 'wrap'}>{issueTitle(issue, i, live, colorless, language)}</Text>
+            {!summary && issue.steps.length > 0 ? <Text dimColor>{language === 'zh-CN' ? '步骤 ' + issue.steps.join(', ') : stepsText(issue.steps)}</Text> : null}
           </Box>
           {!summary ? <Box key={`issue-body:${i}`} flexDirection="column" paddingLeft={2}>
             {issue.detail && !issue.title.includes(issue.detail) && ![issue.evidence, issue.why, issue.suggestion].includes(issue.detail)
               ? <Text wrap="wrap">{issue.detail}</Text> : null}
             {issue.evidence ? <Text color="subtle" wrap="wrap">{issue.evidence}</Text> : null}
             {issue.why && issue.why !== issue.suggestion ? <Text wrap="wrap">{issue.why}</Text> : null}
-            {issue.suggestion ? <Text wrap="wrap"><Text color="permission" weight="semibold">Try: </Text>{issue.suggestion}</Text> : null}
+            {issue.suggestion ? <Text wrap="wrap"><Text color="permission" weight="semibold">{tr(language, 'Try') + ': '}</Text>{issue.suggestion}</Text> : null}
           </Box> : null}
         </Box>
       ))}
-      {total > shown.length ? <Text dimColor>{`… ${fmtInt(total - shown.length)} more`}</Text> : null}
+      {total > shown.length ? <Text dimColor>{language === 'zh-CN' ? `… 另有 ${fmtInt(total - shown.length)} 项` : `… ${fmtInt(total - shown.length)} more`}</Text> : null}
     </Box>
   )
 }
@@ -852,13 +858,13 @@ export function MdTable({ els, rows, columns, limit, width, language }: { langua
             {headers.slice(1).map((header, index) => {
               const value = row[index + 1]!
               const isErr = (columns[index + 1] === 'errors' || columns[index + 1] === 'observed_errors') && value !== '0' && value !== '—'
-              const long = displayWidth(value) + displayWidth(header) > Math.min(28, Math.max(1, width) - 4) || !/^[\x20-\x7e]*$/.test(value)
+              const long = displayWidth(value) + displayWidth(header) > Math.min(28, Math.max(1, width) - 4) || !/^[\x20-\x7e—]*$/.test(value)
               return <Box width={long ? '100%' : undefined}><Text wrap="wrap"><Text dimColor>{`${header}: `}</Text><Text color={isErr ? 'error' : undefined}>{value}</Text></Text></Box>
             })}
           </Box>
         </Box>
       ))}
-      {more > 0 ? <Text dimColor>{`… ${fmtInt(more)} more; open Dashboard for the full view.`}</Text> : null}
+      {more > 0 ? <Text dimColor>{language === 'zh-CN' ? `… 另有 ${fmtInt(more)} 行；打开仪表盘查看完整列表。` : `… ${fmtInt(more)} more; open Dashboard for the full view.`}</Text> : null}
     </Box>
   )
   const numeric = new Set(['steps', 'tokens', 'tool_calls', 'errors', 'observed_errors', 'duration_s', 'cache_pct', 'reads', 'writes', 'step'])
@@ -866,7 +872,7 @@ export function MdTable({ els, rows, columns, limit, width, language }: { langua
   return (
     <Box flexDirection="column">
       <Markdown text={lines.join('\n')} />
-      {more > 0 ? <Text dimColor>{`… ${fmtInt(more)} more`}</Text> : null}
+      {more > 0 ? <Text dimColor>{language === 'zh-CN' ? `… 另有 ${fmtInt(more)} 行` : `… ${fmtInt(more)} more`}</Text> : null}
     </Box>
   )
 }

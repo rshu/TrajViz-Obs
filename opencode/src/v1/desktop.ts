@@ -367,8 +367,11 @@ const desktop: Plugin = async input => {
       const lang = chineseSessions.has(request.sessionID) ? 'zh-CN' : 'en'
       const choice = languageCommand(args, lang)
       if (choice) {
-        if (choice.language === 'zh-CN') chineseSessions.add(request.sessionID)
-        else chineseSessions.delete(request.sessionID)
+        if (choice.language === 'zh-CN') {
+          chineseSessions.delete(request.sessionID)
+          chineseSessions.add(request.sessionID)
+          if (chineseSessions.size > 200) chineseSessions.delete(chineseSessions.values().next().value!)
+        } else chineseSessions.delete(request.sessionID)
         // Never echo unrecognized arguments into a chat request.
         part.text = '/obs language' + (choice.language === lang ? '' : ' ' + choice.language)
         output.parts.splice(0, output.parts.length, part, { ...part, synthetic: true, text: DESKTOP_RESULT + choice.text })

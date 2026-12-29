@@ -1,4 +1,5 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
+import { tr, type Language } from '../../shared/language'
 import { horizontalRule } from '../../shared/tui-widgets'
 import { CANCELLED, displayText } from '../lib/display'
 import type { Els } from './widgets'
@@ -117,11 +118,12 @@ export async function dismissReview($: EngineInterface): Promise<void> {
   await $.ui.close({ id: question.id, value: false }).catch(() => {})
 }
 
-export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, colorless = false): RenderElement {
+export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, colorless = false, language?: Language): RenderElement {
   const els = $.ui.resolve(e)
   const { Box, Text, Button } = els
+  const t = (label: string) => tr(language, label)
   const question = pending
-  if (!question || e.requestId !== question.id) return <Text dimColor>This request has ended.</Text>
+  if (!question || e.requestId !== question.id) return <Text dimColor>{t('This request has ended.')}</Text>
   const answer = async (accept: boolean) => {
     if (pending !== question || question.accepted !== undefined) return
     question.accepted = accept
@@ -137,23 +139,23 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, c
   const showRules = roomy && columns >= 24
   const copy = question.copy
   if (copy) {
-    const statusColor = !copy.status ? undefined : /copied/i.test(copy.status) ? 'success' : 'warning'
+    const statusColor = !copy.status ? undefined : /copied|已复制/i.test(copy.status) ? 'success' : 'warning'
     const content = copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)
     return <Box flexDirection="column" gap={roomy ? 1 : 0}>
       <Box flexDirection="column">
-        <Text color="permission" weight="semibold">{copy.purpose === 'retry' ? 'Original prompt' : 'Read-only preview'}</Text>
+        <Text color="permission" weight="semibold">{t(copy.purpose === 'retry' ? 'Original prompt' : 'Read-only preview')}</Text>
         <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-          <Button key="close" hotkey="x" label="Close" plain autoFocus onPress={() => answer(false)} />
-          <Button key="copy" hotkey="c" label={question.action} plain onPress={async press => {
+          <Button key="close" hotkey="x" label={t('Close')} plain autoFocus onPress={() => answer(false)} />
+          <Button key="copy" hotkey="c" label={t(question.action)} plain onPress={async press => {
             if (copy.owner !== await $.session.id()) return answer(false)
             if (pending !== question || question.accepted !== undefined) return
             const result = await $.ui.copy({ text: copy.text, surface: press.surface }).catch(() => null)
-            copy.status = result?.isCopied ? (copy.purpose === 'retry' ? 'Copied. Close this view and paste to retry.' : 'Instruction copied. No files changed.')
-              : 'Clipboard unavailable. Select and copy the text manually.'
+            copy.status = t(result?.isCopied ? (copy.purpose === 'retry' ? 'Copied. Close this view and paste to retry.' : 'Instruction copied. No files changed.')
+              : 'Clipboard unavailable. Select and copy the text manually.')
             $.ui.invalidate('ui.render')
           }} />
         </Box>
-        <Text dimColor={!statusColor} color={statusColor}>{copy.status ?? (copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
+        <Text dimColor={!statusColor} color={statusColor}>{copy.status ?? t(copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
         {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
       </Box>
       {roomy ? <Box flexDirection="column" overflowY="scroll">{content}</Box> : content}
@@ -165,17 +167,17 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>, c
   const reviewBody = fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>
   return <Box flexDirection="column" gap={roomy ? 1 : 0}>
     <Box flexDirection="column">
-      <Text color={headerTone} weight="semibold">{`Review · ${question.action}`}</Text>
+      <Text color={headerTone} weight="semibold">{`${t('Review')} · ${t(question.action)}`}</Text>
       {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
     </Box>
     {roomy ? <Box flexDirection="column" overflowY="scroll">{reviewBody}</Box> : reviewBody}
     <Box flexDirection="column">
       {showRules ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-        <Button key="cancel" hotkey="n" autoFocus label="Cancel" onPress={() => answer(false)} />
-        <Button key="accept" hotkey="y" label={question.action} onPress={() => answer(true)} />
+        <Button key="cancel" hotkey="n" autoFocus label={t('Cancel')} onPress={() => answer(false)} />
+        <Button key="accept" hotkey="y" label={t(question.action)} onPress={() => answer(true)} />
       </Box>
-      <Text dimColor>{confirmKeys(question.action)}</Text>
+      <Text dimColor>{language === 'zh-CN' ? '按 y 或 Tab 后按 Enter 确认 · Esc/n 取消' : confirmKeys(question.action)}</Text>
     </Box>
   </Box>
 }

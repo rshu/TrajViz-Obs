@@ -21,7 +21,7 @@ import { elapsedLabel } from './activity.js'
 
 const PANEL = 'main'
 const declaration = Plugin.define({ stores: {
-  settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean) }), { watch: null, statusline: null }),
+  settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean), language: Schema.optionalKey(Schema.NullOr(Schema.String)) }), { watch: null, statusline: null, language: null }),
   updateNotices: Store.global(Schema.Struct({ values: Schema.Record(Schema.String, Schema.Struct({ checkedAt: Schema.Number, shown: Schema.optionalKey(Schema.String), shownAt: Schema.optionalKey(Schema.Number) })) }), { values: {} }),
 } })
 type GuiContext = Parameters<Plugin.Setup<typeof declaration>>[0]
@@ -95,19 +95,20 @@ const icons = {
   close: 'M5 5l14 14M19 5 5 19',
 }
 function Action(props: {
-  label: string; icon: keyof typeof icons; shortcut: string; run(): void
+  label: string; icon: keyof typeof icons; shortcut: string; run(): void; lang?: Language
   pressed?: boolean; disabled?: boolean; unread?: boolean; primary?: boolean
 }) {
+  const t = (key: string) => caption(props.lang, key)
   return <button class="obs-button" type="button" disabled={props.disabled} aria-pressed={props.pressed}
     aria-label={props.label} data-unread={props.unread} aria-keyshortcuts={props.shortcut}
-    data-hint={props.label + ' (' + props.shortcut.toUpperCase().replace(' ', ' or ') + ')' + (props.unread ? ' · Unread' : '')} onClick={props.run}>
+    data-hint={props.label + ' (' + props.shortcut.toUpperCase().replace(' ', ' or ') + ')' + (props.unread ? ' · ' + t('Unread') : '')} onClick={props.run}>
     <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d={icons[props.icon]} />
       <Show when={props.pressed === false}><path d="M3 3 21 21" /></Show>
     </svg>
     <span class={props.primary ? 'obs-primary' : 'obs-secondary'}>{props.label}</span>
     <kbd>{props.shortcut.split(' ')[0]}</kbd>
-    <Show when={props.unread}><span class="obs-new" role="status">New</span></Show>
+    <Show when={props.unread}><span class="obs-new" role="status">{t('New')}</span></Show>
   </button>
 }
 
@@ -168,7 +169,12 @@ export function setup(ctx: GuiContext): () => void {
       } catch { abort() }
     }))
   })
-  const [lang, setLang] = createSignal<Language>('en')
+  const [langSignal, setLangSignal] = createSignal<Language>(ctx.stores.settings.value?.language === 'zh-CN' ? 'zh-CN' : 'en')
+  const lang = (): Language => ctx.stores.settings.value?.language === 'zh-CN' ? 'zh-CN' : ctx.stores.settings.value?.language === 'en' ? 'en' : langSignal()
+  const setLang = (value: Language) => {
+    setLangSignal(value)
+    try { ctx.stores.settings.set({ ...ctx.stores.settings.value, language: value }) } catch {}
+  }
   const t = (label: string) => caption(lang(), label)
   const [revision, setRevision] = createSignal(0)
   const settings = () => ({ watch: ctx.stores.settings.value.watch ?? (ctx.options.watch !== false), statusline: ctx.stores.settings.value.statusline ?? (typeof ctx.options.statusline === 'boolean' ? ctx.options.statusline : null) })
@@ -406,7 +412,7 @@ export function setup(ctx: GuiContext): () => void {
     const job = () => read(() => { const id = controller.view(source()).running; return id ? controller.jobs.get(id) : undefined })
     const loading = () => read(() => controller.loading(source()))
     const elapsed = elapsedLabel(() => job()?.started ?? loading()?.started)
-    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `Updated ${localTime(snap.generated_at)}` : 'Waiting for session data' }
+    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `${t('Updated')} ${localTime(snap.generated_at)}` : t('Waiting for session data') }
     let scroll: HTMLDivElement | undefined
     onMount(() => { if (props.expanded) scroll?.focus() })
     const refresh = () => { if (!refreshing()) void controller.refreshPane(source()) }
@@ -528,17 +534,17 @@ export function setup(ctx: GuiContext): () => void {
           <Action icon="watch" label={t(saved() ? 'Manual refresh' : watchLabel(settings().watch))} primary
             shortcut="w" pressed={!saved() && settings().watch} disabled={saved()} run={toggleWatch} />
           <Show when={latest()}>
-            <Action icon="last" label={t('Last result')} shortcut="l" unread={latest()?.unread} run={last} />
+            <Action lang={lang()} icon="last" label={t('Last result')} shortcut="l" unread={latest()?.unread} run={last} />
           </Show>
           <span class="obs-spacer" />
-          <Show when={!props.expanded}><Action icon="expand" label={t('Expand')} shortcut="f" run={expand} /></Show>
-          <Action icon={props.expanded ? 'collapse' : 'close'} label={t(props.expanded ? 'Collapse' : 'Close')}
+          <Show when={!props.expanded}><Action lang={lang()} icon="expand" label={t('Expand')} shortcut="f" run={expand} /></Show>
+          <Action lang={lang()} icon={props.expanded ? 'collapse' : 'close'} label={t(props.expanded ? 'Collapse' : 'Close')}
             shortcut={props.expanded ? 'f' : 'x'} run={close} />
         </div>
         <nav class="obs-tabs" role="tablist" aria-label="Diagnostic views. Tab cycles views, Down enters content, Up opens controls.">
           <For each={TABS}>{(tab, index) =>
             <button class="obs-button obs-tab" role="tab" aria-selected={view().tab === index()} tabIndex={view().tab === index() ? 0 : -1}
-              data-short={lang() === 'zh-CN' ? t(tab) : COMPACT_TABS[index()]} data-hint={t(tab) + ' (' + (index() + 1) + ')'} aria-label={t(tab)} aria-keyshortcuts={String(index() + 1)}
+              data-short={lang() === 'zh-CN' ? ['概览', '工具', '问题', '模式', '代理', '窗口', '时序'][index()] : COMPACT_TABS[index()]} data-hint={t(tab) + ' (' + (index() + 1) + ')'} aria-label={t(tab)} aria-keyshortcuts={String(index() + 1)}
               aria-controls={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} onClick={() => selectTab(index())}>
               <kbd>{index() + 1}</kbd><span>{t(tab)}</span>
             </button>}

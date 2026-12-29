@@ -153,7 +153,7 @@ export function patternSections(snap: Snapshot, language?: Language): PatternSec
   const prices = snap.patterns.hotspots
   if (!Array.isArray(prices)) {
     const costs = costRanking(prices.costliest?.filter(r => (number(r.usd) ?? -1) >= 0))
-    if (costs) lines.push(costs)
+    if (costs) lines.push(language === 'zh-CN' ? costs.replace(/^Highest cost\b/, tr(language, 'Highest cost')) : costs)
   }
   if (snap.availability?.hotspots?.status !== 'unavailable') {
     lines.push('Step rankings · /obs view hotspots')

@@ -19,9 +19,9 @@ export function paneTabs(width: number, active: number, language?: Language, chr
   const compact = zh ? SHORT_ZH : SHORT_TABS
   const index = Number.isInteger(active) && active >= 0 && active < full.length ? active : 0
   const fits = (names: string[]) => cellWidth(names.join('')) <= room
-  if (width >= 76 && fits(full)) return full
+  if ((zh ? width >= 64 : width >= 76) && fits(full)) return full
   if (fits(compact)) return [...compact]
-  const initials = zh ? ['览', '工', '问', '模', '代', '境', '时'] : ['O', 'T', 'I', 'P', 'A', 'C', 'L']
+  const initials = zh ? ['览', '工', '问', '模', '代', '窗', '时'] : ['O', 'T', 'I', 'P', 'A', 'C', 'L']
   const labels = fits(initials) ? initials : full.map(() => '')
   const free = room - cellWidth(labels.join('')) + cellWidth(labels[index]!)
   const name = width >= 48 && cellWidth(full[index]!) <= free ? full[index]! : compact[index]!

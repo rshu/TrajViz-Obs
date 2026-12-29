@@ -62,14 +62,17 @@ export function TerminalHealth(props: TerminalReadout & { summary?: boolean }) {
       if (label === 'Context' || label.startsWith('Cache')) {
         const tone = label === 'Cache efficiency' ? signalTone(readings.cacheTone) : metricTone(snap, label)
         const reading = label === 'Cache efficiency' ? readings.cache ?? UNKNOWN : value
-        const pct = /^(\d+(?:\.\d+)?)%$/.exec(reading)
+        const pct = /^([<>]?)(\d+(?:\.\d+)?)%$/.exec(reading)
         // In the dock pair the recorded cache verdict with cost. Keep the
         // context gauge and success rate side by side on the first line.
         const compactCache = props.summary && label === 'Cache efficiency'
+        const ratio = pct && !compactCache
+          ? (pct[1] === '>' ? 0.999 : pct[1] === '<' ? 0.001 : Number(pct[2]) / 100)
+          : undefined
         const item = {
           label: label === 'Cache efficiency' && (width < 80 || compactCache) ? 'Cache' : label,
           value: (reading === UNKNOWN ? '' : icon(tone)) + reading, tone,
-          ratio: pct && !compactCache ? Number(pct[1]) / 100 : undefined,
+          ratio,
         }
         if (compactCache) cache = item
         else signals.push(item)
@@ -103,18 +106,26 @@ export function TerminalHealth(props: TerminalReadout & { summary?: boolean }) {
     <SectionBand title={model().title} width={props.width} ascii={props.ascii} text={props.color('neutral')}
       muted={props.color('muted')} badge={model().badge} badgeColor={props.color(model().failed ? 'danger' : 'muted')} />
     <Show when={model().overflow}><text fg={props.color(model().failed ? 'danger' : 'muted')}>{model().badge}</text></Show>
-    <For each={[model().health, model().stats]}>{items =>
-      <box flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={3}>
-        <For each={items}>{item => <text width={item.cells} wrapMode="word" flexShrink={0}>
-          <span style={{ fg: props.color('muted') }}>{item.label + ' '}</span>
-          <Show when={item.bar}>{bar => <>
-            <span style={{ fg: props.color(item.tone) }}>{bar().filled}</span>
-            <span style={{ fg: props.color('muted') }}>{bar().unfilled}</span>
-          </>}</Show>
-          <span style={{ fg: props.color(props.summary && item.tone === 'info' ? 'neutral' : item.tone) }}>{item.pad}<Show when={props.summary} fallback={item.value}><b>{item.value}</b></Show></span>
-        </text>}</For>
-      </box>
-    }</For>
+    <box flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={3}>
+      <For each={model().health}>{item => <text width={item.cells} wrapMode="word" flexShrink={0}>
+        <span style={{ fg: props.color('muted') }}>{item.label + ' '}</span>
+        <Show when={item.bar}>{bar => <>
+          <span style={{ fg: props.color(item.tone) }}>{bar().filled}</span>
+          <span style={{ fg: props.color('muted') }}>{bar().unfilled}</span>
+        </>}</Show>
+        <span style={{ fg: props.color(props.summary && item.tone === 'info' ? 'neutral' : item.tone) }}>{item.pad}<Show when={props.summary} fallback={item.value}><b>{item.value}</b></Show></span>
+      </text>}</For>
+    </box>
+    <box flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={3}>
+      <For each={model().stats}>{item => <text width={item.cells} wrapMode="word" flexShrink={0}>
+        <span style={{ fg: props.color('muted') }}>{item.label + ' '}</span>
+        <Show when={item.bar}>{bar => <>
+          <span style={{ fg: props.color(item.tone) }}>{bar().filled}</span>
+          <span style={{ fg: props.color('muted') }}>{bar().unfilled}</span>
+        </>}</Show>
+        <span style={{ fg: props.color(props.summary && item.tone === 'info' ? 'neutral' : item.tone) }}>{item.pad}<Show when={props.summary} fallback={item.value}><b>{item.value}</b></Show></span>
+      </text>}</For>
+    </box>
   </box>
 }
 

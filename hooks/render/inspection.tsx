@@ -6,7 +6,7 @@ import { localizedIssue, localizedPageLabel, tr, uiText, type Language } from '.
 import { timelineEntries, timelineNote } from '../../shared/timeline'
 import { resultNavigation, type PageRequest } from '../../shared/result-page'
 import { displayWidth, formatTables } from '../../shared/terminal-tables'
-import { clipCells, findingSignal, horizontalRule, PANE_TABS, priorityIndex, sectionRule } from '../../shared/tui-widgets'
+import { cellWidth, clipCells, findingSignal, horizontalRule, PANE_TABS, priorityIndex, sectionRule } from '../../shared/tui-widgets'
 import { dispatch } from '../commands/index'
 import { parseArgs, sessionOptions } from '../lib/args'
 import { autoFixId, issueCursorKeys, CANCELLED, issueLabel, issueNumber } from '../lib/display'
@@ -263,7 +263,8 @@ function findingActions($: EngineInterface, props: Props, index: number, width: 
   const t = (label: string) => tr(props.language, label)
   const primary = t(step === undefined ? 'View issue' : 'Step ' + step)
   const label = overview && step !== undefined && width >= 48 ? t('Inspect step ' + step) : primary
-  const roomy = width >= displayWidth(label) + (fix ? 36 : 20)
+  const needed = cellWidth(primary) + 8 + 2 + cellWidth(t('Ask AI')) + 6 + (fix ? 2 + cellWidth(t('Preview fix')) + 6 : 0)
+  const roomy = width >= needed
   return <Box key={overview ? 'overview-actions' : 'issue-actions'} flexDirection="row" flexWrap="wrap"
     columnGap={roomy ? 2 : 1} marginTop={spaced ? 1 : 0}>
     {overview || step !== undefined ? <Button key={overview ? 'overview-step' : 'evidence'} hotkey="e" label={label} variant="primary"
@@ -404,7 +405,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
     </Box>
     {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
       bodyText ? (detail.kind === 'view' || detail.kind === 'step' ? <Box mono><Text wrap="wrap">{bodyText}</Text></Box> : <Text wrap="wrap">{bodyText}</Text>) :
-      <Text color="permission" wrap="wrap">⏳ {loading}</Text>}
+      <Text color="permission" wrap="wrap">{(ascii ? '... ' : '⏳ ') + loading}</Text>}
   </Box>
 }
 
@@ -434,7 +435,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
       <Box flexDirection="column">
         {issue.suggestion ? <Text wrap="wrap"><Text dimColor>{tr(props.language, 'Try') + ': '}</Text>{issue.suggestion}</Text> : null}
         {props.pinned && autoFixId(issue) ? <Text dimColor>{tr(props.language, 'Saved session · return to live session to preview fix.')}</Text> : null}
-        {issue.steps.length > 1 ? <Text dimColor wrap="wrap">{uiText(props.language, stepsText(issue.steps))}</Text> : null}
+        {issue.steps.length > 1 ? <Text dimColor wrap="wrap">{props.language === 'zh-CN' ? '步骤 ' + issue.steps.join(', ') : stepsText(issue.steps)}</Text> : null}
         {citation.controls}
         {findingActions($, props, index, cols - 4, false, false, citation.step)}
         {cols >= 32 ? <Text dimColor>{horizontalRule(cols - 4, ascii)}</Text> : null}
@@ -444,7 +445,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
       </Box>
     </Box> : unavailableView(snap, 'issues')
       ? <Text color="warning" wrap="wrap">{tr(props.language, 'Issues unavailable: required evidence was not recorded.')}</Text>
-      : <Box borderStyle="round" borderDimColor paddingX={1}><Text><Text color="success">✓ </Text><Text dimColor>{tr(props.language, 'No observed issues.')}</Text></Text></Box>}
+      : <Box borderStyle="round" borderDimColor paddingX={1}><Text><Text color="success">{ascii ? '+ ' : '✓ '}</Text><Text dimColor>{tr(props.language, 'No observed issues.')}</Text></Text></Box>}
     {count > 1 ? <Box flexDirection="column">
       <SectionHeading els={props.els} title={tr(props.language, 'Other issues')} width={cols} colorless={ascii} />
       <Box flexDirection="column">{snap.issues.map((_, i) => i !== index ? issueLink($, props, i) : null)}</Box>
@@ -493,7 +494,9 @@ export function timelineBody($: EngineInterface, props: Props & { columns: numbe
       {page ? <Button key="newer" hotkey="n" label={tr(props.language, 'Newer')} plain onPress={() => change(page - 1)} /> : null}
       {latest ? <Button key="latest" hotkey="l" label={tr(props.language, `Step ${latest.step}`)} plain onPress={() => showStep($, props, latest.step)} /> : null}
       <Button key="full-timeline" hotkey="t" label={tr(props.language, 'Full timeline')} plain onPress={() => showView($, props, 'workflow', 'Full timeline', 7)} />
-      {all.length > pageSize ? <Text dimColor>{`${start}–${end} of ${fmtInt(all.length)}`}</Text> : null}
+      {all.length > pageSize ? <Text dimColor>{props.language === 'zh-CN'
+        ? `第 ${start}${ascii ? '-' : '–'}${end} 步 · 共 ${fmtInt(all.length)} 步`
+        : `${start}${ascii ? '-' : '–'}${end} of ${fmtInt(all.length)}`}</Text> : null}
     </Box>
     {columns >= 28 ? <Text dimColor>{horizontalRule(columns, ascii)}</Text> : null}
     {errorsOnly ? <Text weight="semibold" color={rows.length ? 'error' : 'success'}>{tr(props.language, rows.length ? 'Errors only' : 'No recorded errors in these steps.')}</Text> : null}

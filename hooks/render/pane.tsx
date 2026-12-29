@@ -154,18 +154,19 @@ export async function paneUsage($: EngineInterface, tab: number, fallback: PaneU
 }
 
 /** A failed drawing still offers recovery without repeating the state reads that failed. */
-export function renderPaneFailure($: EngineInterface, e: PaneEvent, error: HookFailure, options: PluginOptions): RenderElement {
+export function renderPaneFailure($: EngineInterface, e: PaneEvent, error: HookFailure, options: PluginOptions, language?: Language): RenderElement {
   const { Box, Button, Text } = $.ui.resolve(e)
+  const t = (label: string) => tr(language, label)
   $.ui.log(`obs pane: ${error.kind}${error.message ? `: ${error.message.slice(0, 2000)}` : ''}`, { to: 'debug' })
   return (
     <Box flexDirection="column" gap={1} borderStyle="round" borderColor="warning" paddingX={1}>
-      <Text color="warning" weight="semibold">Unable to draw the obs pane.</Text>
-      <Text dimColor>Retry the drawing, or run /obs dashboard for the full view.</Text>
+      <Text color="warning" weight="semibold">{t('Unable to draw the obs pane.')}</Text>
+      <Text dimColor>{language === 'zh-CN' ? '请重试绘制，或运行 /obs dashboard 查看完整视图。' : 'Retry the drawing, or run /obs dashboard for the full view.'}</Text>
       <Box flexDirection="row" columnGap={2}>
-        <Button key="retry" label="Retry" hotkey="r" variant="primary" plain onPress={() => $.ui.invalidate('ui.render')}>
-          <Text color="permission" weight="semibold">Retry</Text>
+        <Button key="retry" label={t('Retry')} hotkey="r" variant="primary" plain onPress={() => $.ui.invalidate('ui.render')}>
+          <Text color="permission" weight="semibold">{t('Retry')}</Text>
         </Button>
-        <Button key="close" label="Close" hotkey="x" role="dismiss" plain onPress={() => closeFromPane($, options)} />
+        <Button key="close" label={t('Close')} hotkey="x" role="dismiss" plain onPress={() => closeFromPane($, options)} />
       </Box>
     </Box>
   )
@@ -252,16 +253,20 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
     {focusFirst ? <Text dimColor>{tr(b.language, 'Ctrl+X Tab, then 3 for evidence')}</Text> : overviewActions($, b, visible, columns, identity ? undefined : issues)}
   </Box> : unavailableView(snap, 'issues')
     ? <Text color="warning" wrap="wrap">{tr(b.language, 'Issues unavailable: required evidence was not recorded.')}</Text>
-    : <Text><Text color="success">✓ </Text><Text dimColor>{tr(b.language, 'No observed issues.')}</Text></Text>
+    : <Text><Text color="success">{colorless ? '+ ' : '✓ '}</Text><Text dimColor>{tr(b.language, 'No observed issues.')}</Text></Text>
   return (
     <Box flexDirection="column" gap={short ? 0 : 1}>
       {Comparison({ els, snap, compact: short })}
       <Box flexDirection="column">
         {identity ? <Box flexDirection="row" justifyContent="space-between" columnGap={1} marginTop={summary && e.props.scroll.bodyRows >= 26 ? 1 : 0}>
-          <Text dimColor wrap="truncate-end">{clipCells(label, count ? columns - displayWidth(count) - 3 : columns, colorless)}</Text>
+          <Text dimColor wrap="truncate-end">{clipCells(label, count ? columns - displayWidth(count) - 4 : columns, colorless)}</Text>
           {count ? <Button key="all-issues" label={count} plain onPress={() => selectTab($, 3, b)}>
-            <Box flexDirection="row"><Text weight="semibold">{count}</Text><Text color="permission">{colorless ? ' >' : ' ›'}</Text></Box>
+            <Text><Text weight="semibold">{count}</Text><Text color="permission">{colorless ? ' >' : ' ›'}</Text></Text>
           </Button> : null}
+        </Box> : summary && count && issues > 1 ? <Box flexDirection="row" justifyContent="flex-end">
+          <Button key="all-issues" label={count} plain onPress={() => selectTab($, 3, b)}>
+            <Text><Text weight="semibold">{count}</Text><Text color="permission">{colorless ? ' >' : ' ›'}</Text></Text>
+          </Button>
         </Box> : null}
         {findings}
       </Box>
@@ -282,7 +287,7 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
         {snap.phases.length && columns >= NARROW_COLUMNS ? <Box marginTop={1}>{PhaseRibbon({ els, language: b.language, phases: snap.phases, total: snap.swimlane.total_steps, columns, colorless, compact: true })}</Box> : null}
       </Box> : null}
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
-      {!summary && !short && columns < NARROW_COLUMNS ? <Text dimColor>{DRAG_TEXT}</Text> : null}
+      {!summary && !short && columns < NARROW_COLUMNS ? <Text dimColor>{tr(b.language, DRAG_TEXT)}</Text> : null}
     </Box>
   )
 }
@@ -334,8 +339,8 @@ function patternsBody($: EngineInterface, b: Body): RenderElement {
       {citation.controls}
       {sections.map((s, rank) => {
         const isInsight = s.citations !== undefined || /^\d+\. /.test(s.title)
-        const isErr = /failure|error cluster/i.test(s.title)
-        const isWarn = /partial|unavailable|repeated|without results|premature/i.test(s.title)
+        const isErr = /failure|error cluster|失败|错误/i.test(s.title)
+        const isWarn = /partial|unavailable|repeated|without results|premature|不完整|不可用|重复|无结果|过早/i.test(s.title)
         const framed = isInsight && columns >= 46
         const tone = isErr ? 'error' as const : isWarn || (isInsight && rank === 0) ? 'warning' as const : 'permission' as const
         return <Box flexDirection="column"
@@ -388,12 +393,14 @@ function agentsBody($: EngineInterface, b: Body): RenderElement {
   return (
     <Box flexDirection="column" gap={1}>
       <SectionHeading els={els} title={tr(b.language, 'Agents')} width={columns} right={uiText(b.language, quantity(snap.agents.length, 'agent'))} tone="permission" colorless={colorless} />
-      {snap.tools.unknown ? <Text dimColor wrap="wrap">{`${fmtInt(snap.tools.unknown)} tool outcomes unknown; error counts show observed failures.`}</Text> : null}
+      {snap.tools.unknown ? <Text dimColor wrap="wrap">{b.language === 'zh-CN'
+        ? `${fmtInt(snap.tools.unknown)} 次工具结果未知；错误数仅显示已确认失败。`
+        : `${fmtInt(snap.tools.unknown)} tool outcomes unknown; error counts show observed failures.`}</Text> : null}
       {MdTable({ els, language: b.language, rows: agents, columns: fields, limit: TABLE_ROWS, width: columns })}
       {spawns.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Text dimColor>Spawned at:</Text>
+        <Text dimColor>{tr(b.language, 'Spawned at') + ':'}</Text>
         {spawns.map((agent, i) => <Button key={`spawn:${agent.id}:${agent.spawned_by_step}`} plain
-          {...(i === 0 ? { hotkey: 'g' } : {})} label={`${agent.label} · step #${agent.spawned_by_step}`}
+          {...(i === 0 ? { hotkey: 'g' } : {})} label={b.language === 'zh-CN' ? `${agent.label} · 步骤 #${agent.spawned_by_step}` : `${agent.label} · step #${agent.spawned_by_step}`}
           onPress={() => showStep($, b, agent.spawned_by_step, -1, undefined, 5)} />)}
       </Box> : null}
       <Box flexDirection="column">
@@ -402,7 +409,7 @@ function agentsBody($: EngineInterface, b: Body): RenderElement {
           <Text dimColor>{tr(b.language, 'Activity by step')}</Text>
           <Button key="agent-swimlane" hotkey="v" label={tr(b.language, 'Agent swimlane')} plain onPress={() => showView($, b, 'agent_swimlane', 'Agent swimlane', 5)} />
         </Box>
-        {Swimlane({ els, surface: e.surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless })}
+        {Swimlane({ els, language: b.language, surface: e.surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless })}
       </Box>
     </Box>
   )
@@ -583,7 +590,9 @@ function shortcutGuide($: EngineInterface, els: Els, body: RenderElement, tab: n
     selected ? !phase && ['0', 'Return to live session'] : ['w', watch ? 'Pause watch' : 'Start watch'],
     ['d', 'Open dashboard'],
     ['f', expanded ? 'Restore pane' : 'Expand pane'],
+    !full && ['Esc', expanded ? 'Esc restore' : 'Return to prompt'],
     ['x', 'Close pane'],
+    ['/obs language', 'Switch interface language'],
   ], columns, colorless, language)
   return <Box key="pane-keys" flexDirection="column">
     <Box flexDirection="row" columnGap={1} justifyContent="space-between">
@@ -628,7 +637,7 @@ async function refreshFromPane($: EngineInterface, extras: PaneExtras, live = fa
       await returnToLive($)
       revealTop($)
     }
-    $.ui.toast('⏳ ' + tr(language, 'Refreshing session…'), { ...bar, timeoutMs: 60_000 })
+    $.ui.toast((extras.colorless ? '... ' : '⏳ ') + tr(language, 'Refreshing session…'), { ...bar, timeoutMs: 60_000 })
     const row = await refreshPane($, options, undefined, undefined, telemetry)
     $.ui.toast(row ?? tr(language, 'Session refreshed.'), bar)
   } catch (error) {
@@ -680,7 +689,7 @@ export function renderPane(
   // Only the inline and docked terminal expose ui.key. Elsewhere the host
   // must keep drawing and dispatching its own button hotkeys.
   const compactTabs = e.surface === 'terminal' && !expanded && e.props.placement !== 'widget'
-    && columns < (language === 'zh-CN' ? 44 : 37) && mode !== 'review' && !!snap
+    && columns < (language === 'zh-CN' ? 56 : 37) && mode !== 'review' && !!snap
   const keySeat = e.surface === 'terminal' && e.props.isFocused && e.props.placement !== 'widget'
     && snap && !isEmpty(snap) && mode !== 'review' ? e.props.placement : undefined
   if (e.surface === 'terminal') {
@@ -709,7 +718,7 @@ export function renderPane(
     </Box>
   }
   if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1} borderStyle="round" borderColor="permission" paddingX={1}>
-    <Text color="permission" weight="semibold" wrap="wrap">⏳ {t(phase)}</Text>
+    <Text color="permission" weight="semibold" wrap="wrap">{(extras.colorless ? '... ' : '⏳ ') + t(phase)}</Text>
     <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
       {close}
       {escape ? <Text dimColor>{escape}</Text> : null}
@@ -744,6 +753,7 @@ export function renderPane(
     if (!keySeat && columns >= displayWidth(footer) + 12) footer += ' · /obs help'
   }
   const dock = e.surface === 'terminal' && !expanded && !!snap && !isEmpty(snap)
+  const bottomActions = dock && !inline
   const issueCount = snap && !isEmpty(snap) ? (snap.counts.issues ?? snap.issues.length) : 0
   // Native plain buttons add "1: " to each label. Budget the active marker
   // and count before painting the tabs, including double-width characters.
@@ -787,8 +797,8 @@ export function renderPane(
       const result = await $.ui.copy({ text: link.url, surface: press.surface }).catch(() => null)
       $.ui.toast(t(result?.isCopied ? 'URL copied.' : 'Clipboard unavailable. Select and copy the URL manually.'))
     }} /> : null,
-    dashboards.insight ? <Text dimColor wrap="wrap">{`Dashboard: ${dashboards.insight.url}`}</Text> : null,
-    dashboards.converge ? <Text dimColor wrap="wrap">{`Compare: ${dashboards.converge.url}`}</Text> : null,
+    dashboards.insight ? <Text dimColor wrap="wrap">{`${t('Dashboard')}: ${dashboards.insight.url}`}</Text> : null,
+    dashboards.converge ? <Text dimColor wrap="wrap">{`${t('Compare')}: ${dashboards.converge.url}`}</Text> : null,
   ]
   return (
     <Box flexDirection="column">
@@ -806,14 +816,14 @@ export function renderPane(
           </Button>
         })}
       </Box>
-      {!dock ? actions : null}
-      {showRules && !dock ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
-      {phase ? <Text color="permission" weight="semibold" wrap="wrap">⏳ {t(phase)}</Text> : null}
+      {!bottomActions ? actions : null}
+      {showRules && !bottomActions ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
+      {phase ? <Text color="permission" weight="semibold" wrap="wrap">{(extras.colorless ? '... ' : '⏳ ') + t(phase)}</Text> : null}
       {selected ? <Text color="warning" wrap="truncate-end">{t('Pinned') + ' · ' + clipCells(pinLabel, Math.max(1, pinWidth), extras.colorless) + ' · ' + t('manual refresh')}</Text> : null}
       {scrollBody ? <Box flexDirection="column" overflowY="scroll">{body}{dashLinks}</Box> : body}
       {!scrollBody ? dashLinks : null}
       {footer && showRules ? <Text dimColor>{horizontalRule(columns, extras.colorless)}</Text> : null}
-      {dock ? actions : null}
+      {bottomActions ? actions : null}
       {keySeat ? <Box flexDirection="row" columnGap={1} justifyContent="space-between">
         <Text dimColor wrap="truncate-end">{footer}</Text>
         <Button key="show-keys" hotkey="?" label={t('Keys')} plain onPress={() => showPaneKeys($, extras.inspection, keySeat)} />

@@ -60,6 +60,7 @@ type Host = {
   feedback: string[]
   notices: string[]
   actions: string[]
+  statuses: (string | undefined)[]
   snapshots: number
   usageArgs: unknown[]
   bridgeCalls: string[][]
@@ -77,7 +78,7 @@ type Host = {
  */
 function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: true }): Host {
   const clock = mock.clock(on, { now: NOW })
-  const h: Host = { clock, runs: [], opens: [], closes: [], feedback: [], notices: [], actions: [], snapshots: 0, usageArgs: [], bridgeCalls: [], responses: {}, usageBlock: null }
+  const h: Host = { clock, runs: [], opens: [], closes: [], feedback: [], notices: [], actions: [], statuses: [], snapshots: 0, usageArgs: [], bridgeCalls: [], responses: {}, usageBlock: null }
   on('command.register', () => ({ value: { command: 'obs' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -99,7 +100,7 @@ function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: t
     if (e.key?.startsWith('obs-action-') && e.place === 'bar') h.actions.push(e.isRemoval ? 'cleared' : e.text)
     return { value: undefined }
   })
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.status', (_, e) => { h.statuses.push(e.text); return { value: undefined } })
   on('ui.open', async (_, e) => {
     h.opens.push(e)
     await h.onOpen?.()
@@ -1723,5 +1724,30 @@ test('language switches an open pane and help without rereading the session or r
   expect((await ui.find({ key: 'auto-fix' }))?.props.label).toBe('Preview fix')
   expect(await obs($, 'help')).toContain('Start here:')
   expect(h.bridgeCalls.length).toBe(calls)
+  await ui.unmount()
+})
+
+test('language redraws the status line immediately, inline panes keep actions above body, and Chinese Patterns keep severity colors', async ($, on) => {
+  const patterns = {
+    ...SNAPSHOT.patterns,
+    insights: [{ title: 'Tool failure cluster', evidence: '3 failures.', action: 'Fix command.', steps: [0] }],
+    insights_zh: [{ title: '工具失败聚集', evidence: '3 次失败。', action: '先检查命令。', steps: [0] }],
+  }
+  const h = host(on, [{ ...ACTIONABLE, patterns }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  await obs($, 'statusline on')
+  const before = h.statuses.length
+  expect(await obs($, 'language zh-CN')).toContain('简体中文')
+  expect(h.statuses.length).toBeGreaterThan(before)
+  expect(h.statuses.at(-1)).toMatch(/[一-龥]/u)
+  // Inline pane keeps actions before the tab body so tall tabs never push controls below the 14-row fold.
+  const ui = await $.ui.mount(pane('terminal', 80, 'inline', 14))
+  await ui.press({ key: 'tab:4' })
+  const title = await ui.find({ type: 'Text', text: /工具失败聚集/ })
+  expect(title?.props.color).toBe('error')
+  const allButtons = await ui.findAll({ type: 'Button' })
+  const keys = allButtons.map(b => b.key)
+  expect(keys.indexOf('dashboard')).toBeLessThan(keys.indexOf('pattern:0:0'))
   await ui.unmount()
 })

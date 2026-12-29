@@ -29,7 +29,7 @@ export const chineseTabs = TABS.map(tab => caption('zh-CN', tab))
  * reserve the pointer and separators before spending cells on counts. */
 export function terminalTabs(width: number, active: number, issues = 0, ascii = false, lang?: Language) {
   const gap = width >= 21 ? 1 : 0
-  const space = width >= 48 ? ' ' : ''
+  const space = width >= (lang === 'zh-CN' ? 49 : 48) ? ' ' : ''
   const chrome = 1 + (TABS.length - 1) * gap + TABS.length * (space.length + 1)
   const labels = paneTabs(width, active, lang, chrome)
     .map((name, index) => String(index + 1) + (name ? space + name : ''))
@@ -408,7 +408,7 @@ const issueLines = (snap: Snapshot, limit: number, lang?: Language): string[] =>
 
 /** OpenCode 1 needs text plots. The 2.x panes draw their own charts and Desktop also renders custom cards. */
 export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number, columns: number,
-                         layout: 'text' | 'terminal' | 'desktop' | 'summary' = 'text', errorsOnly = false, lang?: Language): Section[] {
+                         layout: 'text' | 'terminal' | 'desktop' | 'summary' = 'text', errorsOnly = false, lang?: Language, ascii = false): Section[] {
   const zh = lang === 'zh-CN'
   const t = (key: string) => caption(lang, key)
   if (!snap) return [{ title: 'Session', lines: [t('Loading session data…')] }]
@@ -418,12 +418,13 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
   let result: Section[]
   switch (tab) {
     case 1: {
-      const tools = [zh ? '调用 ' + compact(snap.tools.calls) + ' 次 · ' + toolOutcomes(snap, lang) : (snap.tools.calls ? quantity(snap.tools.calls, 'call') + ' · ' : '') + toolOutcomes(snap)]
+      const tools = [zh ? (snap.tools.calls ? '调用 ' + compact(snap.tools.calls) + ' 次 · ' : '') + toolOutcomes(snap, lang) : (snap.tools.calls ? quantity(snap.tools.calls, 'call') + ' · ' : '') + toolOutcomes(snap)]
       if (layout === 'text') {
         const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
         const width = Math.max(4, Math.min(20, Math.floor(columns / 3)))
+        const barChar = ascii ? '#' : '━'
         for (const row of snap.tools.by_tool) {
-          const bar = '━'.repeat(Math.max(1, Math.round(row.calls / maximum * width)))
+          const bar = barChar.repeat(Math.max(1, Math.round(row.calls / maximum * width)))
           tools.push(`${row.tool} ${bar} ${row.calls}${row.errors !== 0 || row.unknown ? ` · ${failures(row.errors, row.unknown, lang)}` : ''}`)
         }
       }
@@ -435,17 +436,17 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
             quantity(snap.files.searches, 'search', 'searches')].join(' · '),
           ...snap.files.top.map(row => {
             const counts = zh ? `读取 ${row.reads} · 写入 ${row.writes}` : `${quantity(row.reads, 'read')} · ${quantity(row.writes, 'write')}`
-            const budget = Math.max(16, columns - counts.length - 4)
+            const budget = Math.max(16, columns - displayWidth(counts) - 4)
             let file = row.file
-            if (file.length > budget && file.includes('/')) {
+            if (displayWidth(file) > budget && file.includes('/')) {
               const parts = file.split('/')
               let tail = parts.at(-1) ?? file
               for (let i = parts.length - 2; i >= 0; i--) {
                 const candidate = parts[i] + '/' + tail
-                if (candidate.length + 2 > budget) break
+                if (displayWidth(candidate) + 2 > budget) break
                 tail = candidate
               }
-              file = tail.length + 2 <= budget ? '…/' + tail : '…' + file.slice(-(budget - 1))
+              file = displayWidth(tail) + 2 <= budget ? '…/' + tail : '…' + file.slice(-(budget - 1))
             }
             return `${file}: ${counts}`
           }),

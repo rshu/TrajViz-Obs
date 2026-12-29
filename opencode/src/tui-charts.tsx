@@ -99,7 +99,7 @@ export function TerminalCharts(props: { lang?: Language; snapshot: Snapshot; wid
   const columns = () => Math.max(1, Math.min(48, width() - margin() - peakWidth() - toolStats()))
   const model = createMemo(() => charts(props.snapshot, columns()))
   const text = (value: string, tone?: Tone) => <TerminalText palette={props.palette} tone={tone}>{value}</TerminalText>
-  const Row = (row: { label: string; cells: Cell[]; peak?: string }) => <box flexDirection="row" flexShrink={0} width={width() - toolStats()}>
+  const Row = (row: { label: string; cells: Cell[]; peak?: string }) => <box flexDirection="row" flexShrink={0} width={props.mode === 'tools' && toolStats() ? margin() + columns() : width() - toolStats()}>
     <text width={margin()} truncate wrapMode="none" fg={props.palette.muted} flexShrink={0}>{chartLabel(row.label,margin() - 1,props.palette.ascii)}</text>
     <text width={Math.min(columns(), row.cells.length)} wrapMode="none" flexShrink={0} fg={props.palette.base}><For each={row.cells}>{cell => <span style={{fg:cell.color ?? props.palette.base}}>{cell.text}</span>}</For></text>
     <Show when={peakWidth() && row.peak}>{peak => <text width={peakWidth()} wrapMode="none" truncate fg={props.palette.muted}>{` ${peak()}`}</text>}</Show>
@@ -228,7 +228,7 @@ export function TerminalCharts(props: { lang?: Language; snapshot: Snapshot; wid
         </Show>
       </box>
     }}</For>
-    <Show when={props.onRun} fallback={text('/obs view tool_usage for the full ranking.')}>{run =>
+    <Show when={props.onRun} fallback={text(zh() ? '/obs view tool_usage 查看完整工具排名。' : '/obs view tool_usage for the full ranking.')}>{run =>
       <text fg={props.palette.tone('info')} onMouseDown={() => run()('view tool_usage')}>[v {t('Full tool ranking')}]</text>
     }</Show>
   </box>
@@ -236,9 +236,9 @@ export function TerminalCharts(props: { lang?: Language; snapshot: Snapshot; wid
     {text(t('Agent work-step activity'), 'info')}
     <For each={model().agents} fallback={text(t('No recorded activity lanes.'))} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
     <TerminalText palette={props.palette} muted>{zh() ? '空白表示未记录到活动。' : 'Active work steps; blank means no recorded activity.'}</TerminalText>
-    <Show when={props.onRun} fallback={text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}>{run =>
+    <Show when={props.onRun} fallback={text(`${model().omittedLanes ? (zh() ? `${model().omittedLanes} 条更多泳道 · ` : quantity(model().omittedLanes, 'more lane') + ' · ') : ''}/obs view agent_swimlane`)}>{run =>
       <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
-        <Show when={model().omittedLanes}><TerminalText palette={props.palette} muted>{quantity(model().omittedLanes, 'more lane') + ' ·'}</TerminalText></Show>
+        <Show when={model().omittedLanes}><TerminalText palette={props.palette} muted>{(zh() ? `${model().omittedLanes} 条更多泳道` : quantity(model().omittedLanes, 'more lane')) + ' ·'}</TerminalText></Show>
         <text fg={props.palette.tone('info')} onMouseDown={() => run()('view agent_swimlane')}>[v {t('Agent swimlane')}]</text>
       </box>
     }</Show>

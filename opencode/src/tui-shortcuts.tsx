@@ -3,7 +3,8 @@ import { caption, keyLabel } from './ui-language.js'
 import type { RGBA } from '@opentui/core'
 import { createMemo, For } from 'solid-js'
 import type { Tone } from './presentation.js'
-import { sectionRule, shortcutRows, type Shortcut } from './shared/tui-widgets.js'
+import { shortcutRows, type Shortcut } from './shared/tui-widgets.js'
+import { SectionBand } from './tui-frame.js'
 import type { issueNavigation } from './tui-issues.js'
 import { detailActions, TABS, watchLabel } from './tui-model.js'
 import type { Snapshot } from './types.js'
@@ -50,7 +51,7 @@ export function TerminalToolbar(props: ToolbarProps) {
       // Imported captures have no change events. Leave the user's live
       // watch preference alone and keep the explicit refresh available.
       const row = props.manual ? items.filter(item => item[0] !== 'w') : items
-      if (props.width < 60 && row[0] === 'd Dashboard') continue
+      if (props.width < (props.lang === 'zh-CN' ? 50 : 60) && row[0] === 'd Dashboard') continue
       const labels = [...row, ...keys].map(label => keyLabel(props.lang, label))
       if (Bun.stringWidth(labels.join(' ')) + row.length * 2 <= props.width) return { labels, caps: true }
     }
@@ -117,16 +118,17 @@ export function ShortcutGuide(props: GuideProps) {
       props.hasLast && !props.pending && ['l', 'Reopen last result'],
       props.version === 2 && ['Esc', 'Return to prompt'],
       [props.version === 2 ? 'x' : 'Esc / x', 'Close pane'],
+      ['/obs language', 'Switch interface language'],
     ]
     const group = (name: string, items: Shortcut[]) => ({
-      title: sectionRule(name, width, '', ascii),
+      name,
       rows: shortcutRows(items.map(item => item && [item[0], t(item[1])]), width, ascii),
     })
     const title = t('Keys') + (ascii ? ' - ' : ' · ') + t(TABS[tab]!)
     return local.some(Boolean) ? [group(title, local), group(t('Pane'), common)] : [group(title, common)]
   })
   return <For each={groups()}>{group => <box flexDirection="column" flexShrink={0}>
-    <text fg={props.color('info')} wrapMode="none"><b>{group.title}</b></text>
+    <SectionBand title={group.name} width={props.width} ascii={props.ascii} text={props.color('info')} muted={props.color('muted')} />
     <For each={group.rows}>{row => <text wrapMode="none" fg={props.color('neutral')}>
       <span style={{ fg: props.color('info') }}>{row.key}</span>{row.label}
     </text>}</For>

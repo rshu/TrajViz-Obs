@@ -42,17 +42,20 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
 
   // DevEco's alert is capped at 60 cells with three cells of padding per side.
   const dialogWidth = () => Math.max(1, Math.min(60, api.renderer?.width || process.stdout.columns || 60) - 6)
+  const isAscii = () => process.env.TERM === 'dumb'
+  const cleanLine = (value: string) => Bun.stripANSI(value).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
 
   // The native dialog cannot scroll. Shorten the label before the command
   // so users can still find all eleven commands in a narrow terminal.
   function help() {
     const width = dialogWidth()
+    const ascii = isAscii()
     return helpText(language, TUI_HELP).split('\n').map(line => {
       if (cellWidth(line) <= width) return line
-      if (!line.startsWith('/')) return clipCells(language === 'zh-CN' ? 'Esc 关闭' : 'Esc to close', width)
+      if (!line.startsWith('/')) return clipCells(language === 'zh-CN' ? 'Esc 关闭' : 'Esc to close', width, ascii)
       const [command = '', label] = line.split(/ {2,}/)
       const room = width - command.length - 1
-      return room < 4 || !label ? command : command + ' ' + clipCells(label, room)
+      return room < 4 || !label ? clipCells(command, width, ascii) : command + ' ' + clipCells(label, room, ascii)
     }).join('\n')
   }
 
@@ -83,9 +86,11 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
     }
     busy = true
     void action().catch(error => {
+      const ascii = isAscii()
+      const mark = ascii ? 'x ' : '× '
       const text = Bun.stripANSI(error instanceof Error ? error.message : String(error))
         .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim()
-      show(title, text.startsWith('× ') ? text : `× ${text}`)
+      show(title, text.startsWith(mark) || text.startsWith('× ') ? text : `${mark}${text}`)
     }).finally(() => {
       busy = false
       if (inspection?.signal.aborted && !lifetime.signal.aborted) {
@@ -123,7 +128,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
       const visible = () => !signal.aborted && current() === id && api.state.path.directory === directory
       const progress = (message: string, duration = 6500) => {
-        if (visible()) api.ui.toast({ title: 'TrajViz Obs', message: '⏳ ' + tr(language, message), duration })
+        if (visible()) api.ui.toast({ title: 'TrajViz Obs', message: (isAscii() ? '... ' : '⏳ ') + tr(language, message), duration })
       }
       try {
         if (action === 'obs-dashboard') progress('Opening the dashboard…', 4500)
@@ -137,88 +142,98 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   }
 
   function checkDoctor() {
+    const title = 'TrajViz Obs · ' + tr(language, 'Doctor')
     perform(async () => {
       const directory = api.state.path.directory || process.cwd()
       const host = api.state.path.directory ? ensureBackend(directory) : (backend ?? new Backend(terminalClient(api.client.session, directory), directory, settings))
       const controller = new AbortController()
       inspection = controller
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
-      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ ' + tr(language, 'Checking the TrajViz runtime…'), duration: 2500 })
+      api.ui.toast({ title: 'TrajViz Obs', message: (isAscii() ? '... ' : '⏳ ') + tr(language, 'Checking the TrajViz runtime…'), duration: 2500 })
       try {
         const message = await doctor(host, signal, dialogWidth())
-        if (!signal.aborted) show('TrajViz Obs · ' + tr(language, 'Doctor'), message)
+        if (!signal.aborted) show(title, message)
       } catch (error) {
         if (!signal.aborted) throw error
       } finally {
         if (host !== backend) void host.close()
       }
-    }, 'TrajViz Obs · Doctor')
+    }, title)
   }
 
   function confirm(plan: LocalUpdatePlan) {
+    const width = dialogWidth()
+    const ascii = isAscii()
+    const arrow = ascii ? '->' : '→'
+    const zh = language === 'zh-CN'
     const message = [
-      sectionRule('Update plan', dialogWidth()),
-      `Checkout   ${plan.root}`,
-      `Revision   ${plan.current.slice(0, 12)} → ${plan.available.slice(0, 12)}`,
-      `Version    ${plan.currentVersion} → ${plan.availableVersion}`,
-      ...(plan.effectiveRemote === plan.remote ? [] : [`Source     ${plan.effectiveRemote}`]),
+      sectionRule(tr(language, 'Update plan'), width, '', ascii),
+      clipCells(`${zh ? '目录      ' : 'Checkout   '}${cleanLine(plan.root)}`, width, ascii),
+      clipCells(`${zh ? '提交      ' : 'Revision   '}${plan.current.slice(0, 12)} ${arrow} ${plan.available.slice(0, 12)}`, width, ascii),
+      clipCells(`${zh ? '版本      ' : 'Version    '}${cleanLine(plan.currentVersion)} ${arrow} ${cleanLine(plan.availableVersion)}`, width, ascii),
+      ...(plan.effectiveRemote === plan.remote ? [] : [clipCells(`${zh ? '来源      ' : 'Source     '}${cleanLine(plan.effectiveRemote)}`, width, ascii)]),
       '',
-      sectionRule('Before applying', dialogWidth()),
-      'Finish work in sessions that share this checkout.',
-      'Obs will pull, install locked deps, and rebuild.',
-      'Restart DevEco Code to load the update.',
+      sectionRule(tr(language, 'Before applying'), width, '', ascii),
+      clipCells(tr(language, 'Finish work in sessions that share this checkout.'), width, ascii),
+      clipCells(tr(language, 'Obs will pull, install locked deps, and rebuild.'), width, ascii),
+      clipCells(tr(language, 'Restart DevEco Code to load the update.'), width, ascii),
     ].join('\n')
     api.ui.dialog.replace(() => api.ui.DialogConfirm({
-      title: 'Update TrajViz Obs?',
+      title: tr(language, 'Update TrajViz Obs?'),
       message,
       initialActive: 'cancel',
       onCancel() {
         api.ui.dialog.clear()
-        api.ui.toast({ title: 'TrajViz Obs', message: CANCELLED, duration: 2500 })
+        api.ui.toast({ title: 'TrajViz Obs', message: tr(language, CANCELLED), duration: 2500 })
       },
       onConfirm() {
         api.ui.dialog.clear()
         perform(async () => {
           await idle()
-          api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Updating and building TrajViz Obs…' })
+          api.ui.toast({ title: 'TrajViz Obs', message: (isAscii() ? '... ' : '⏳ ') + tr(language, 'Updating and building TrajViz Obs…') })
           const result = await updater.apply(plan.token, { signal: lifetime.signal, beforeApply: idle })
-          show('TrajViz Obs · Update', result.text)
-        })
+          show('TrajViz Obs · ' + tr(language, 'Update'), result.text)
+        }, 'TrajViz Obs · ' + tr(language, 'Update'))
       },
     }))
   }
 
   function checkDetails(result: LocalUpdateResult): string {
-    const loaded = `Loaded Obs TUI version: ${manifest.version}.`
+    const width = dialogWidth()
+    const ascii = isAscii()
+    const zh = language === 'zh-CN'
+    const ok = ascii ? '+' : '✓'
+    const loaded = zh ? `已加载 Obs TUI 版本：${manifest.version}。` : `Loaded Obs TUI version: ${manifest.version}.`
     if (result.plan) return [
-      sectionRule('Update available', dialogWidth()),
-      ...(result.plan.currentVersion !== manifest.version ? [loaded] : []),
-      `Installed  ${result.plan.currentVersion} · ${result.plan.current.slice(0, 12)}`,
-      `Available  ${result.plan.availableVersion} · ${result.plan.available.slice(0, 12)}`,
+      sectionRule(tr(language, 'Update available'), width, '', ascii),
+      ...(result.plan.currentVersion !== manifest.version ? [clipCells(loaded, width, ascii)] : []),
+      clipCells(`${zh ? '已安装    ' : 'Installed  '}${cleanLine(result.plan.currentVersion)} · ${result.plan.current.slice(0, 12)}`, width, ascii),
+      clipCells(`${zh ? '可用版本  ' : 'Available  '}${cleanLine(result.plan.availableVersion)} · ${result.plan.available.slice(0, 12)}`, width, ascii),
       '',
-      'Next: /obs-update to review the update.',
+      clipCells(tr(language, 'Next: /obs-update to review the update.'), width, ascii),
     ].join('\n')
     if (result.state === 'current' && result.installedVersion) return [
-      sectionRule('Up to date', dialogWidth()),
-      ...(result.installedVersion !== manifest.version ? [loaded] : []),
-      `✓ Installed Obs version: ${result.installedVersion}.`,
-      'The checkout is current.',
-      ...(result.restartRequired ? ['Restart DevEco Code to load the rebuilt plugin.']
-        : result.installedVersion !== manifest.version ? ['Rebuild the DevEco adapter, then restart DevEco Code.'] : []),
+      sectionRule(tr(language, 'Up to date'), width, '', ascii),
+      ...(result.installedVersion !== manifest.version ? [clipCells(loaded, width, ascii)] : []),
+      clipCells(zh ? `${ok} 已安装 Obs 版本：${cleanLine(result.installedVersion)}。` : `${ok} Installed Obs version: ${cleanLine(result.installedVersion)}.`, width, ascii),
+      clipCells(tr(language, 'The checkout is current.'), width, ascii),
+      ...(result.restartRequired ? [clipCells(tr(language, 'Restart DevEco Code to load the rebuilt plugin.'), width, ascii)]
+        : result.installedVersion !== manifest.version ? [clipCells(tr(language, 'Rebuild the DevEco adapter, then restart DevEco Code.'), width, ascii)] : []),
     ].join('\n')
     return `${loaded}\n${result.text}`
   }
 
   function check(apply: boolean) {
+    const title = 'TrajViz Obs · ' + tr(language, 'Update check')
     perform(async () => {
-      api.ui.toast({ title: 'TrajViz Obs', message: '⏳ Checking for updates…', duration: 4000 })
+      api.ui.toast({ title: 'TrajViz Obs', message: (isAscii() ? '... ' : '⏳ ') + tr(language, 'Checking for updates…'), duration: 4000 })
       const result = await updater.check(lifetime.signal)
       if (lifetime.signal.aborted) return
       if (apply && result.plan) {
         await idle()
         if (!lifetime.signal.aborted) confirm(result.plan)
-      } else show('TrajViz Obs · Update check', checkDetails(result))
-    })
+      } else show(title, checkDetails(result))
+    }, title)
   }
 
   const unregister = api.keymap.registerLayer({ commands: [

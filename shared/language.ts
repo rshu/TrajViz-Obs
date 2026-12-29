@@ -2,7 +2,8 @@
 export type Language = 'en' | 'zh-CN'
 
 export function languageCommand(raw: string, current: Language): { language: Language; text: string } | undefined {
-  const [name, arg, ...rest] = raw.trim().toLowerCase().split(/\s+/)
+  const unquote = (token: string | undefined) => token?.replace(/^(['"])(.*)\1$/, '$2')
+  const [name, arg, ...rest] = raw.trim().toLowerCase().split(/\s+/).map(unquote)
   if (name !== 'language' && name !== 'lang') return
   const language = !arg ? current : ['zh', 'zh-cn', '中文', '简体中文'].includes(arg) ? 'zh-CN'
     : arg === 'en' || arg === 'english' ? 'en' : undefined
@@ -15,7 +16,7 @@ export function languageCommand(raw: string, current: Language): { language: Lan
 }
 
 const labels: Record<string, string> = {
-  All: '全部', Success: '成功率', Good: '良好', Warning: '警告', 'Needs attention': '需关注', loops: '循环', pace: '节奏',
+  All: '全部', Success: '成功率', Good: '良好', Warning: '警告', 'Needs attention': '需关注', loops: '循环', pace: '节奏', Loops: '循环', Pace: '节奏',
   'Nothing to analyze yet: this session has no assistant steps. Run /obs after the first turn.': '等助手完成首次回复后，再运行 /obs。',
   'Saved session · return to live session to preview fix.': '历史会话 · 返回当前会话后可预览修复。',
   'Partial evidence: file counts reflect recorded activity.': '文件统计仅包含已记录的活动。',
@@ -127,6 +128,44 @@ const labels: Record<string, string> = {
   'Dashboard · Running': '仪表盘运行中', 'Stop dashboard': '停止仪表盘', 'Dashboard stopped.': '仪表盘已停止。',
   'No TUI dashboard is running for this session.': '当前会话没有运行中的终端仪表盘。',
   'Use Load to refresh this session.': '点击加载以刷新会话。', 'Help': '帮助', 'Overview keys': '概览快捷键',
+  'Hide title': '隐藏标题', 'Loading session data…': '正在加载会话数据…', 'Press r to retry.': '按 r 重试。',
+  'Setup': '安装', 'Error': '错误', 'Unable to draw the obs pane.': '无法绘制 obs 面板。',
+  'Ask AI about this issue?': '向 AI 咨询此问题？', 'Apply fix?': '应用修复？', 'Update TrajViz Obs?': '更新 TrajViz Obs？',
+  'Remove detached copy?': '移除独立副本？', 'Install dashboard components?': '安装仪表盘组件？',
+  'No samples': '暂无数据', 'Scale unavailable': '无可用比例', 'No phases.': '暂无阶段。', 'No agents.': '暂无智能体。',
+  'Spawned at': '启动于', 'Highest cost': '最高费用', 'Latest phase': '最新阶段', 'Switch language': '切换语言',
+  'Inspect launch step': '查看启动步骤', 'failures unknown': '结果未知', 'No failures observed': '未观察到失败',
+  'Unavailable: timing evidence is incomplete.': '耗时依据不完整，无法显示。',
+  'Unavailable: tool inputs were not recorded.': '未记录工具输入，无法显示。',
+  'Partial evidence: counts reflect recorded activity.': '部分依据：统计仅反映已记录的活动。',
+  'First occurrence': '首次出现', 'Fix preview · OpenCode 1 supports manual review only.': '修复预览 · OpenCode 1 仅支持手动检查。',
+  'Waiting for session data': '等待会话数据', 'Unread': '未读', 'New': '新', 'New result ready': '新结果已就绪',
+  'Review': '检查', 'Original prompt': '原始提示词', 'Read-only preview': '只读预览', 'Remove copy': '移除副本',
+  'Confirm': '确认', 'Update available': '发现新版本', 'Up to date': '已是最新版本', 'Update plan': '更新计划',
+  'Before applying': '应用前注意', 'Switch interface language': '切换界面语言',
+  'Compare': '对比', 'Live pane': '实时面板', 'Pin in pane': '固定在面板中', 'Export JSON': '导出 JSON',
+  'AI fixes': 'AI 修复建议', 'AI analyze': 'AI 分析', 'Agents & phases': '智能体与阶段', 'Trends': '趋势',
+  'This request has ended.': '此请求已结束。', 'Copy prompt': '复制提示词',
+  'Copied. Close this view and paste to retry.': '已复制。关闭此视图并粘贴以重试。',
+  'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.': '查看并复制提示词以在此分支重试，不会自动发送。',
+  'Read-only preview. Copy the proposed line for manual review.': '只读预览。可复制建议内容供手动检查。',
+  'Run /obs issues for evidence and affected steps.': '运行 /obs issues 查看依据和相关步骤。',
+  'Pin this saved session to inspect the evidence in Issues.': '固定此历史会话后可在“问题”页签查看依据。',
+  'Use /obs pane --session with the same selection to pin this view.': '使用相同的 --session 参数运行 /obs pane 可固定此视图。',
+  'Issues unavailable. Evidence was not recorded.': '缺少必要记录，无法判断问题。',
+  'You can close this pane while setup continues.': '安装将在后台继续，您可以先关闭此面板。',
+  'Showing the last snapshot. Press r to retry.': '当前显示上次快照。按 r 重试。',
+  'Press r to retry, or x to close.': '按 r 重试，或按 x 关闭。',
+  'Unable to refresh': '无法刷新', 'Command failed': '命令执行失败',
+  'Fixes': '修复建议', 'Step labels': '步骤标签', 'Update check': '检查更新', 'Update': '更新',
+  'Checking for updates…': '正在检查更新…', 'Updating and building TrajViz Obs…': '正在更新并构建 TrajViz Obs…',
+  'Next: /obs-update to review the update.': '下一步：运行 /obs-update 查看并确认更新。',
+  'The checkout is current.': '当前工作区已是最新版本。',
+  'Restart DevEco Code to load the rebuilt plugin.': '请重启 DevEco Code 以加载重新构建的插件。',
+  'Rebuild the DevEco adapter, then restart DevEco Code.': '请重新构建 DevEco 适配器，然后重启 DevEco Code。',
+  'Finish work in sessions that share this checkout.': '请先完成共享此代码目录的其他会话。',
+  'Obs will pull, install locked deps, and rebuild.': 'Obs 将拉取更新、安装锁定依赖并重新构建。',
+  'Restart DevEco Code to load the update.': '完成后请重启 DevEco Code 以加载更新。',
 }
 
 /** Localize the pager's generated caption only, leaving the result itself intact. */
@@ -146,7 +185,7 @@ export function localizedPageLabel(language: Language | undefined, label: string
 export function tr(language: Language | undefined, english: string): string {
   if (language !== 'zh-CN') return english
   if (Object.hasOwn(labels, english)) return labels[english]!
-  const numbered = /^(Step|Issue|Preview|Inspect step) (#?\d+)$/.exec(english)
+  const numbered = /^(Step|Issue|Preview|Inspect step|Inspect launch step) (#?\d+)$/.exec(english)
   return numbered ? labels[numbered[1]!] + ' ' + numbered[2] : english
 }
 
@@ -167,7 +206,7 @@ const units: Record<string, string> = {
   'observed failure': '次已确认失败', 'unknown outcome': '次结果未知', call: '次调用', step: '步',
   prompt: '条提示词', compaction: '次压缩', issue: '个问题', file: '个文件', read: '次读取', write: '次写入',
   search: '次搜索', searches: '次搜索', agent: '个智能体', tool: '个工具', token: '令牌', skill: '项技能', failed: '次失败',
-  success: '成功率', total: '项', more: '项其他结果',
+  fail: '次失败', unknown: '未知', success: '成功率', total: '项', more: '项其他结果',
 }
 
 export function localizedIssue<T extends {title: string; title_zh?: string; suggestion?: string; suggestion_zh?: string; category?: string}>(language: Language | undefined, issue: T): T {

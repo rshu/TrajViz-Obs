@@ -1,4 +1,4 @@
-import { helpText, languageCommand, localizedPageLabel, type Language } from '../shared/language.js'
+import { helpText, languageCommand, localizedIssue, localizedPageLabel, type Language } from '../shared/language.js'
 import { caption, keyLabel } from '../ui-language.js'
 import type { TuiPluginApi, TuiPluginModule } from '@opencode-ai/plugin/tui'
 import type { ScrollBoxRenderable } from '@opentui/core'
@@ -108,7 +108,7 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
       const ascii = process.env.TERM === 'dumb'
       return <box flexDirection="column" paddingX={2} paddingBottom={1} gap={1}>
         <box flexDirection="column" flexShrink={0}>
-          <text fg={color('info')}><b>{safeText(title)}</b></text>
+          <text fg={color('info')}><b>{caption(lang, safeText(title))}</b></text>
           <text fg={color('muted')} wrapMode="none" truncate>{horizontalRule(ruleW(), ascii)}</text>
         </box>
         <scrollbox ref={scroll} height={rows()} scrollX={false}
@@ -136,7 +136,8 @@ const plugin: TuiPluginModule = {
   async tui(api, config) {
     const settings = options.parse(config ?? {})
     const { signal } = api.lifecycle
-    const [lang, setLang] = createSignal<Language>('en')
+    const [lang, setLangState] = createSignal<Language>(api.kv.get<string>('obs.language', 'en') === 'zh-CN' ? 'zh-CN' : 'en')
+    const setLang = (value: Language) => { api.kv.set('obs.language', value); setLangState(value) }
     const t = (label: string) => caption(lang(), label)
     const [watch, setWatch] = createSignal(api.kv.get('obs.watch', settings.watch ?? true))
     const [status, setStatus] = createSignal(api.kv.get('obs.statusline', settings.statusline))
@@ -223,13 +224,15 @@ const plugin: TuiPluginModule = {
           canFix: () => true,
           reviewOnly: (issue, step) => {
             if (!visible || host?.busy || owner !== currentSession(api)) return
+            const idx = facts ? Math.max(0, facts.issues.indexOf(issue)) : 0
+            const display = localizedIssue(lang(), issue)
             const lines = [
-              'Fix preview · OpenCode 1 supports manual review only.',
-              issueLabel(issue, 0, false), step === undefined ? '' : 'Step ' + step,
-              issue.evidence && step !== undefined && issue.steps[0] !== step
-                ? 'First occurrence · ' + issue.evidence : issue.evidence,
-              issue.detail, issue.suggestion || issue.why,
-              'Next: /obs issue_export' + target,
+              t('Fix preview · OpenCode 1 supports manual review only.'),
+              issueLabel(display, idx, false), step === undefined ? '' : t('Step') + ' ' + step,
+              display.evidence && step !== undefined && display.steps[0] !== step
+                ? t('First occurrence') + ' · ' + display.evidence : display.evidence,
+              display.detail, display.suggestion || display.why,
+              (lang() === 'zh-CN' ? '下一步：/obs issue_export' : 'Next: /obs issue_export') + target,
             ]
             show({ text: lines.filter(Boolean).join('\n') }, 'issues', 0, full(), { back: back() }, true)
           },
@@ -560,7 +563,7 @@ const plugin: TuiPluginModule = {
               <text fg={color('muted')}>{t(row.label)} <span style={{ fg: color(row.tone) }}><b>{safeText(t(row.value))}</b></span></text>
             }</For>
             <Show when={typeof snap().context.current_pct === 'number' && Number.isFinite(snap().context.current_pct!)}>
-              <text wrapMode="none">
+              <text wrapMode="none" truncate>
                 <span style={{ fg: color('muted') }}>{t('Context') + ' '}</span>
                 <span style={{ fg: color(metricTone(snap(), 'Context')) }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).filled}</span>
                 <span style={{ fg: color('muted') }}>{lineGaugeParts((snap().context.current_pct ?? 0) / 100, 10, ascii).unfilled}</span>

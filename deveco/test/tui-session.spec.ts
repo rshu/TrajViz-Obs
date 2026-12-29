@@ -8,7 +8,7 @@ import { DEFAULT_SOURCE, ENV_REVISION, VERSION_PROBE } from '../../opencode/src/
 import plugin from '../src/index.js'
 import type { Backend } from '../src/backend.js'
 import { tui } from '../src/tui.js'
-import { diagnose, terminalClient } from '../src/tui-session.js'
+import { diagnose, doctor, terminalClient } from '../src/tui-session.js'
 
 type Api = Parameters<typeof tui>[0]
 type Commands = Parameters<Api['keymap']['registerLayer']>[0]['commands']
@@ -364,4 +364,28 @@ test('language palette command switches local help and diagnostics without makin
   h.run('obs-language')
   h.run('obs-help')
   expect(h.dialogs[2]).toContain('Open dashboard')
+})
+
+test('doctor sanitizes untrusted runtime fields and bounds unavailable output to modal width', async () => {
+  const { RuntimeUnavailable } = await import('../../opencode/src/runtime.js')
+  const dirty = await doctor({
+    runtime: {
+      run: async () => ({
+        python: '3.13\x1b[31m\nInjected',
+        trajviz: { version: '0.7.1', path: '/tmp/very-long-path' },
+        plugins: { loaded: [], error: 'bad\x1b[2Jplugin\u202eerr' },
+        extras: { app: true },
+        llm_env: { ready: false, missing: [] },
+        attribution: { available: false },
+        reference_root: '/ref/\x1b[32m' + 'dir/'.repeat(20),
+      }),
+    },
+  } as unknown as Backend, new AbortController().signal, 40)
+  expect(dirty).not.toMatch(/[\x1b\u202e]/)
+  for (const line of dirty.split('\n')) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(40)
+  const cold = await doctor({
+    runtime: { run: async () => { throw new RuntimeUnavailable('missing') } },
+  } as unknown as Backend, new AbortController().signal, 36)
+  expect(cold).not.toStartWith('obs doctor')
+  for (const line of cold.split('\n')) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(36)
 })

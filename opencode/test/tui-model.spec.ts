@@ -552,6 +552,8 @@ describe('bounded terminal figures', () => {
 test('both OpenCode terminals use the same compact and expanded tab names in both languages', () => {
   expect(terminalTabs(56, 0).labels.join(' ')).toBe('▸1 Main 2 Tools 3 Issues 4 Pat 5 Agt 6 Ctx 7 Log')
   expect(terminalTabs(56, 6, 0, true, 'zh-CN').labels.join(' ')).toBe('1 概览 2 工具 3 问题 4 模式 5 代理 6 窗口 >7 时序')
+  expect(terminalTabs(48, 0, 0, false, 'zh-CN').labels.join(' ')).toBe('▸1概览 2工具 3问题 4模式 5代理 6窗口 7时序')
+  expect(terminalTabs(36, 0, 0, false, 'zh-CN').labels.join(' ')).toContain('6窗')
   expect(terminalTabs(96, 6).labels.at(-1)).toBe('▸7 Timeline')
   expect(terminalTabs(96, 6, 0, false, 'zh-CN').labels.at(-1)).toBe('▸7 时间线')
 })

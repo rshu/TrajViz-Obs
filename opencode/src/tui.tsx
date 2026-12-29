@@ -60,12 +60,15 @@ function dialogRows(text: string, width: number, maximum: number): number {
 
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
-  const [lang, setLang] = createSignal<Language>('en')
-  const t = (label: string) => caption(lang(), label)
   let mountedPanel: Panel | undefined
   const [resultID, setResultID] = createSignal<string>()
   const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix' | 'install' | 'cleanup'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
-  const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: typeof context.options.statusline === 'boolean' ? context.options.statusline : null } })
+  const [settings, updateSettings] = context.storage.store<{ watch: boolean; statusline: boolean | null; language?: Language }>('settings', {
+    initial: { watch: context.options.watch !== false, statusline: typeof context.options.statusline === 'boolean' ? context.options.statusline : null },
+  })
+  const lang = (): Language => settings.language === 'zh-CN' ? 'zh-CN' : 'en'
+  const setLang = (value: Language) => updateSettings(draft => { draft.language = value })
+  const t = (label: string) => caption(lang(), label)
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
     initial: { tab: 0, selected: {}, files: {}, snapshots: {}, errors: {}, jobs: {}, running: {} },
@@ -376,7 +379,7 @@ export function setup(context: Plugin.Context): () => void {
           return <FrameBox mode={bordered() ? 'rounded' : 'none'} color={palette().tone(accentTone())} ascii={palette().ascii}
             gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
             <box flexDirection="column" flexShrink={0}>
-              <text fg={palette().tone(accentTone())} wrapMode="word"><b>{safeText(question.title)}</b></text>
+              <text fg={palette().tone(accentTone())} wrapMode="word"><b>{caption(lang(), safeText(question.title))}</b></text>
               <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
             </box>
             <scrollbox ref={bindScroll} height={rows()} scrollX={false}
@@ -495,7 +498,7 @@ export function setup(context: Plugin.Context): () => void {
     const backToPane = () => {
       const current = job()
       return current && !current.pending && !page()?.previous && current.sessionID === mountedPanel?.sessionID &&
-        current.targetID === selected(current.sessionID) && ['step', 'dashboard'].includes(parseArgs(current.args).sub)
+        current.targetID === selected(current.sessionID) && ['step', 'dashboard', 'view', 'timeline', 'analyze', 'issues'].includes(parseArgs(current.args).sub)
     }
     context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => visible && resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel running command or copy result', enabled: () => !!job()?.pending || !!copy(),
@@ -524,7 +527,7 @@ export function setup(context: Plugin.Context): () => void {
       gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
       <box flexDirection="column" flexShrink={0}>
         <text fg={palette().tone(job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral')} wrapMode="word">
-          <b>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
+          <b>{chartLabel((job()?.pending ? (palette().ascii ? '... ' : statusIcon('pending') + ' ') : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
         </text>
         <Show when={page()?.previous || page()?.next}><Text muted>{localizedPageLabel(lang(), page()!.label)}</Text></Show>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
@@ -903,7 +906,7 @@ export function setup(context: Plugin.Context): () => void {
     const hideHeading = () => framedTrend() || issues() || ['Health', 'Data quality', 'Before and after'].includes(props.section.title)
       || (props.section.title === 'Context' && props.width >= 50)
     const fallbackText = () => ['Top issues', 'Issues'].includes(props.section.title) && sectionText() === t('No observed issues.')
-      ? '✓ ' + t('No observed issues.') : sectionText()
+      ? (palette().ascii ? '+ ' : '✓ ') + t('No observed issues.') : sectionText()
     const firstSpawnAgent = () => props.snapshot?.agents.find(a => typeof a.spawned_by_step === 'number' && Number.isSafeInteger(a.spawned_by_step) && a.spawned_by_step >= 0)
     return <box flexDirection="column" flexShrink={0}>
       <Show when={!hideHeading()}>
@@ -925,7 +928,7 @@ export function setup(context: Plugin.Context): () => void {
         <Match when={props.snapshot && props.section.title === 'Context'}>
           <box flexDirection="column" flexShrink={0}>
             <For each={props.section.lines}>{(line, idx) =>
-              <Text tone={idx() === 0 ? metricTone(props.snapshot!, 'Context') : undefined} muted={idx() > 0 && line.startsWith('Window')}>{line}</Text>
+              <Text tone={idx() === 0 ? metricTone(props.snapshot!, 'Context') : undefined} muted={idx() > 0 && (line.startsWith('Window') || line.startsWith('窗口'))}>{line}</Text>
             }</For>
           </box>
         </Match>
@@ -938,7 +941,7 @@ export function setup(context: Plugin.Context): () => void {
                 <span style={{ fg: palette().tone('info') }}>{parts().filled}</span>
                 <span style={{ fg: palette().muted }}>{parts().unfilled}</span>
                 <span style={{ fg: palette().base }}>{' ' + row.padded}</span>
-                <Show when={row.share}><span style={{ fg: palette().muted }}>{' ' + row.share.padStart(4)}</span></Show>
+                <Show when={row.share}><span style={{ fg: palette().muted }}>{' ' + row.share.padStart(6)}</span></Show>
               </text>
             }}</For>
           </box>}
@@ -1029,7 +1032,7 @@ export function setup(context: Plugin.Context): () => void {
       setExpandedTitle(value => !value)
       if (expandedTitle()) scroll?.scrollTo(0)
     }
-    const heading = () => !longTitle() ? provenance() : expandedTitle() ? sessionLabel() + ' [s Hide title]'
+    const heading = () => !longTitle() ? provenance() : expandedTitle() ? sessionLabel() + ` [s ${t('Hide title')}]`
       : chartLabel(provenance(), width() - 4, palette().ascii) + ' [s]'
     const selectTab = (tab: number) => {
       if (tab !== state.tab) paneAction(props.panel.sessionID, 'pane.tab', () => update(draft => { draft.tab = tab }))
@@ -1085,12 +1088,18 @@ export function setup(context: Plugin.Context): () => void {
       setGuide(open => !open)
     }
     const footerTail = () => {
-      if (lang() === 'zh-CN') return ' · Esc 输入' + (width() >= 40 ? state.tab === 2 && nav.rows().length > 1 ? ' · j/k 问题' : ' · Tab 切换' : '')
+      const time = known() ? ' · ' + localTime(known()!.generated_at) : ''
+      if (lang() === 'zh-CN') {
+        const available = width() - Bun.stringWidth(width() >= 34 ? '已聚焦 · ? 按键' : '? 按键')
+        const escape = width() < 24 ? ' · Esc' : ' · Esc 输入'
+        const extra = state.tab === 2 && nav.rows().length > 1 ? ' · j/k 问题' : ' · Tab 切换'
+        const hint = escape + (Bun.stringWidth(escape + extra) <= available ? extra : '')
+        return hint + (Bun.stringWidth(hint + time) <= available ? time : '')
+      }
       const available = width() - (width() >= 34 ? 'Focused · ? Keys' : '? Keys').length
       const escape = width() < 24 ? ' · Esc' : ' · Esc prompt'
       const extra = state.tab === 2 && nav.rows().length > 1 ? ' · j/k issues' : ' · Tab switch'
       const hint = escape + (escape.length + extra.length <= available ? extra : '')
-      const time = known() ? ' · ' + localTime(known()!.generated_at) : ''
       return hint + (hint.length + time.length <= available ? time : '')
     }
     onMount(() => {
@@ -1186,7 +1195,7 @@ export function setup(context: Plugin.Context): () => void {
       <Show when={chromeRule()}>
         <text fg={focused() ? palette().tone('info') : palette().muted} flexShrink={0} wrapMode="none" truncate>{horizontalRule(Math.max(8, props.panel.width - 2), palette().ascii)}</text>
       </Show>
-      <Show when={pending()}><Text tone="info">{statusIcon('pending') + ' ' + chartLabel(pending()?.text || 'Loading session data…', width() * 2 - 11, palette().ascii) + elapsed()}</Text></Show>
+      <Show when={pending()}><Text tone="info">{(palette().ascii ? '... ' : statusIcon('pending') + ' ') + chartLabel(pending()?.text || t('Loading session data…'), width() * 2 - 11, palette().ascii) + elapsed()}</Text></Show>
       <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false}
         onSizeChange={() => measureRows(scroll?.height ?? 0)}
         contentOptions={{ gap: state.tab === 0 && (rows() < 16 || width() < 44) ? 0 : 1 }}
@@ -1195,7 +1204,7 @@ export function setup(context: Plugin.Context): () => void {
         <Show when={saved()}><Action label="0 Back to live session" tone="warning" run={() => { void command() }} /></Show>
         <Show when={state.errors[id()] && !pending()}>
           <FrameBox mode={width() >= 32 ? 'left' : 'none'} color={palette().tone('danger')} ascii={palette().ascii}>
-            <Text tone="danger">{`× ${state.errors[id()]} Press r to retry.`}</Text>
+            <Text tone="danger">{`${palette().ascii ? 'x' : '×'} ${state.errors[id()]} ${t('Press r to retry.')}`}</Text>
             <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
               <Action label="r Retry" tone="info" run={() => { void manualRefresh() }} />
               <Action label="Doctor" tone="muted" run={() => { void command('doctor') }} />
@@ -1203,7 +1212,7 @@ export function setup(context: Plugin.Context): () => void {
           </FrameBox>
         </Show>
         <Show when={!snapshot() && pending() && pendingPhaseRatio() !== null}>
-          <FrameBox mode={width() >= 36 ? 'rounded' : 'none'} color={palette().tone('info')} ascii={palette().ascii} title=" Setup ">
+          <FrameBox mode={width() >= 36 ? 'rounded' : 'none'} color={palette().tone('info')} ascii={palette().ascii} title={` ${t('Setup')} `}>
             <text wrapMode="none">
               <span style={{ fg: palette().tone('info') }}>{pendingPhaseParts().filled}</span>
               <span style={{ fg: palette().muted }}>{pendingPhaseParts().unfilled}</span>
@@ -1271,7 +1280,7 @@ export function setup(context: Plugin.Context): () => void {
   }
 
   const stopPanel = context.ui.slot({ append: 'session.panel', render: panel => <Show when={panel.name === PANEL}>
-    <ErrorBoundary fallback={() => <FrameBox mode="rounded" color={palette().tone('danger')} ascii={palette().ascii} title=" Error " padding={1} gap={1}><Text tone="danger">Unable to draw the obs pane.</Text><box flexDirection="row" columnGap={2}><Action label="Retry" run={() => { context.ui.panel.close(); void command('pane') }} /><Action label="Close" tone="muted" run={() => paneAction(panel.sessionID, 'pane.close', () => panel.close())} /></box></FrameBox>}>
+    <ErrorBoundary fallback={() => <FrameBox mode="rounded" color={palette().tone('danger')} ascii={palette().ascii} title={` ${t('Error')} `} padding={1} gap={1}><Text tone="danger">{t('Unable to draw the obs pane.')}</Text><box flexDirection="row" columnGap={2}><Action label="Retry" run={() => { context.ui.panel.close(); void command('pane') }} /><Action label="Close" tone="muted" run={() => paneAction(panel.sessionID, 'pane.close', () => panel.close())} /></box></FrameBox>}>
       <Pane panel={panel} />
     </ErrorBoundary>
   </Show> })

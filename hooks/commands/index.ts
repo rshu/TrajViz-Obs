@@ -1,6 +1,7 @@
 import type { CommandPresentation, CommandRunResult, EngineInterface, HookFailure, PluginOptions } from 'claude-code'
 import { autoFixError, BOOLEAN_FLAGS, HELP_TOPICS, parseArgs, scorecardError, selectionError, suggest, TELEMETRY_DESTINATION_USAGE, type Parsed } from '../lib/args'
-import { readFlags, setLanguage } from '../lib/state'
+import { readFlags, readLatest, setLanguage } from '../lib/state'
+import { drawStatusLine } from '../lib/watch'
 import { languageCommand } from '../../shared/language'
 import { commandFeature, markOutcome, reportTelemetry, setTelemetryConsent, telemetryConsentAtStart, telemetryDestination, telemetryStatus, type OutcomeTracker } from '../lib/telemetry'
 import { browser } from './browser'
@@ -67,11 +68,16 @@ export async function dispatch($: EngineInterface, ctx: CommandContext): Promise
     ctx = { ...ctx, parsed: { ...ctx.parsed, sub: 'pane' } }
   }
   if (ctx.parsed.sub === 'language' || ctx.parsed.sub === 'lang') {
-    const current = (await readFlags($)).language ?? 'en'
+    const flags = await readFlags($)
+    const current = flags.language ?? 'en'
     const locale = languageCommand(ctx.args, current)
-    if (!locale) return { text: 'Usage · /obs language en | zh-CN' }
+    if (!locale) return { text: (current === 'zh-CN' ? '用法' : 'Usage') + ' · /obs language en | zh-CN' }
     if (current !== locale.language) {
       await setLanguage($, locale.language)
+      if (flags.statusline) {
+        const snap = await readLatest($)
+        if (snap) await drawStatusLine($, snap)
+      }
       $.ui.invalidate('ui.render')
     }
     return { text: locale.text }

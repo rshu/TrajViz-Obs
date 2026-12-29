@@ -28,41 +28,43 @@ export function terminalClient(session: TuiSession, directory: string): HostClie
 
 const clean = (text: string) => Bun.stripANSI(text).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
 // DialogAlert has no scroller. Budget actual terminal rows, including long paths and CJK.
-function excerpt(text: string, width: number, rows: number): string {
+function excerpt(text: string, width: number, rows: number, ascii = process.env.TERM === 'dumb'): string {
   let rest = clean(text)
   const lines: string[] = []
   while (lines.length < rows - 1 && cellWidth(rest) > width) {
-    const line = clipCells(rest, width).slice(0, -1) // Only the last row needs the ellipsis.
+    const line = clipCells(rest, width, ascii).slice(0, -1) // Only the last row needs the ellipsis.
     if (!line) break
     const space = line.lastIndexOf(' ')
     const end = space >= line.length / 2 ? space : line.length
     lines.push(line.slice(0, end))
     rest = rest.slice(end).trimStart()
   }
-  return [...lines, clipCells(rest, width)].join('\n')
+  return [...lines, clipCells(rest, width, ascii)].join('\n')
 }
 
 function contextLine(context: Snapshot['context'], width: number, language: Language): string {
+  const ascii = process.env.TERM === 'dumb'
   const current = Number.isFinite(context.current_pct)
   const value = current ? context.current_pct : context.peak_pct
-  if (value == null || !Number.isFinite(value)) return clipCells(tr(language, 'Context') + ' ' + UNKNOWN, width)
+  if (value == null || !Number.isFinite(value)) return clipCells(tr(language, 'Context') + ' ' + (ascii ? '-' : UNKNOWN), width, ascii)
   const label = tr(language, current ? 'Context' : 'Peak context') + (context.window_source === 'default' ? language === 'zh-CN' ? '估算' : ' est.' : '')
   const pct = panePercent(value)
   const cells = width - cellWidth(label + pct) - 2
-  if (cells < 5) return clipCells(label + ' ' + pct, width)
-  const bar = lineGaugeParts(value / 100, cells, process.env.TERM === 'dumb')
+  if (cells < 5) return clipCells(label + ' ' + pct, width, ascii)
+  const bar = lineGaugeParts(value / 100, cells, ascii)
   return `${label} ${bar.filled}${bar.unfilled} ${pct}`
 }
 
 function dashboardHint(width: number, ...actions: string[]): string {
+  const ascii = process.env.TERM === 'dumb'
   let hint = '/obs-dashboard'
   // Keep the first action if the optional help link would force a second row.
   for (const action of actions) {
-    const extended = action + ' · ' + hint
+    const extended = action + (ascii ? ' | ' : ' · ') + hint
     if (cellWidth(extended) > width) break
     hint = extended
   }
-  return clipCells(hint, width)
+  return clipCells(hint, width, ascii)
 }
 
 function finding(issue: Snapshot['issues'][number], index: number, language: Language, includeStep: boolean) {
@@ -85,8 +87,10 @@ function overview(snap: Snapshot | EmptySnapshot, width: number, language: Langu
   const lead = issue && finding(issue, index, language, false)
   const step = issue?.steps[0]
   const headline = lead
-    ? excerpt(lead.line, width, 2)
-    : clipCells(tr(language, snap.availability?.issues?.status === 'unavailable' ? '— Issues unavailable' : '✓ No issues flagged.'), width)
+    ? excerpt(lead.line, width, 2, ascii)
+    : clipCells(ascii
+      ? (snap.availability?.issues?.status === 'unavailable' ? '- ' + tr(language, 'Evidence unavailable') : '+ ' + tr(language, 'No issues flagged.'))
+      : tr(language, snap.availability?.issues?.status === 'unavailable' ? '— Issues unavailable' : '✓ No issues flagged.'), width, ascii)
   const quality = qualitySummary(snap, language)
   const half = Math.max(0, Math.floor((width - 2) / 2))
   const cell = (key: string, value: string, cells: number) => {
@@ -194,15 +198,23 @@ export const TUI_HELP = [
 ].join('\n')
 
 export async function doctor(backend: Backend, signal: AbortSignal, width: number): Promise<string> {
+  const ascii = process.env.TERM === 'dumb'
   try {
-    const doc = await backend.runtime.run<DoctorDoc>(doctorArgs('off'), signal)
+    const raw = await backend.runtime.run<DoctorDoc>(doctorArgs('off'), signal)
+    const doc: DoctorDoc = {
+      ...raw,
+      python: clean(raw.python),
+      plugins: { ...raw.plugins, error: raw.plugins.error ? clean(raw.plugins.error) : null },
+      reference_root: raw.reference_root ? clean(raw.reference_root) : null,
+    }
     // The modal has a title and no scrollback. Long cache paths can push health checks offscreen.
     return doctorText(doc, { host: 'DevEco Code', llmMode: 'off', dashboard: '/obs-dashboard' })
       .replace(` at ${doc.trajviz.path}`, '')
-      .split('\n').slice(2).map(line => clipCells(line, width)).join('\n')
+      .split('\n').slice(2).map(line => clipCells(clean(line), width, ascii)).join('\n')
   } catch (error) {
     if (error instanceof RuntimeUnavailable) {
       return doctorUnavailable({ host: 'DevEco Code', setup: 'Run /obs to prepare the runtime.' })
+        .split('\n').slice(2).map(line => clipCells(clean(line), width, ascii)).join('\n')
     }
     throw error
   }
@@ -211,17 +223,19 @@ export async function doctor(backend: Backend, signal: AbortSignal, width: numbe
 export type Diagnostic = 'obs' | 'obs-issues' | 'obs-patterns' | 'obs-dashboard' | 'obs-dashboard-stop'
 
 export async function diagnose(backend: Backend, sessionID: string, action: Diagnostic, signal: AbortSignal, width: number, language: Language = 'en') {
+  const ascii = process.env.TERM === 'dumb'
   if (action === 'obs-dashboard-stop') {
-    return tr(language, await backend.stop(sessionID) ? 'Dashboard stopped.' : 'No TUI dashboard is running for this session.')
+    return clipCells(tr(language, await backend.stop(sessionID) ? 'Dashboard stopped.' : 'No TUI dashboard is running for this session.'), width, ascii)
   }
   if (action === 'obs-dashboard') {
     const { url } = await backend.dashboard(sessionID, backend.options.dashboardPort, signal)
+    const ok = ascii ? '+' : '✓'
     return [
-      sectionRule(tr(language, 'Dashboard · Running'), width, '', process.env.TERM === 'dumb'),
-      language === 'zh-CN' ? `✓ 打开 ${url}` : `✓ Open ${url}`,
+      sectionRule(tr(language, 'Dashboard · Running'), width, '', ascii),
+      clipCells(language === 'zh-CN' ? `${ok} 打开 ${clean(url)}` : `${ok} Open ${clean(url)}`, width, ascii),
       '',
-      tr(language, 'Use Load to refresh this session.'),
-      language === 'zh-CN' ? '停止 · /obs-dashboard-stop' : 'Next: /obs-dashboard-stop',
+      clipCells(tr(language, 'Use Load to refresh this session.'), width, ascii),
+      clipCells(language === 'zh-CN' ? '停止 · /obs-dashboard-stop' : 'Next: /obs-dashboard-stop', width, ascii),
     ].join('\n')
   }
   const raw = await backend.inspect(sessionID, 'snapshot', [], signal) as Snapshot | EmptySnapshot

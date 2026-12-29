@@ -106,6 +106,7 @@ export function pageButtonLabel(lang: Language | undefined, direction: 'Previous
 
 /** Only for fixed key + caption controls, never tool, agent, or session names. */
 export function keyLabel(lang: Language | undefined, label: string): string {
-  if (lang !== 'zh-CN' || label[1] !== ' ') return label
+  if (lang !== 'zh-CN') return label
+  if (label[1] !== ' ') return caption(lang, label)
   return label.slice(0, 2) + caption(lang, label.slice(2))
 }

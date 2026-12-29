@@ -229,7 +229,7 @@ export class Controller {
       if (this.state.notice?.tone === 'error') this.state.notice = undefined
       this.showSnapshot(snapshot)
       this.state.refreshing = false; this.draw()
-      if (manual) this.notify(this.ctx, '✓ ' + tr(this.state.language, 'Session refreshed.'))
+      if (manual) this.notify(this.ctx, (process.env.TERM === 'dumb' ? '+ ' : '✓ ') + tr(this.state.language, 'Session refreshed.'))
       return 'success'
     } catch (error) {
       if (this.closed || controller.signal.aborted) return 'cancelled'
@@ -480,7 +480,7 @@ export class Controller {
         nav?.next && 'n ' + t(zh ? 'Next page' : 'Next'),
         copy && 'c ' + t(copyLabel), answer && '/obs last', t('Esc close'),
       ].filter(Boolean).join(' · ')
-      const title = answer ? zh ? { analyze: 'AI 分析', fixes: '修复建议', label: '步骤标签' }[answer.feature] : answer.feature
+      const title = answer ? tr(language, { analyze: 'AI analysis', fixes: 'Fixes', label: 'Step labels' }[answer.feature])
         : review ? t('Fix preview') : page ? page.args : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
       const heading = review?.dirty ? zh ? '只读预览 · ↑↓ 滚动' : 'Read-only preview · ↑↓ scroll'
         : nav ? localizedPageLabel(language, nav.label) : zh ? '↑↓ 滚动 · Home/End' : '↑↓ scroll · Home/End'
@@ -514,9 +514,13 @@ export class Controller {
       const abort = new AbortController()
       this.active = abort
       try {
-        const approved = await this.confirm(ctx, { title: 'Ask AI about ' + target + '?',
-          message: 'Send a session brief and this question to your configured model? This may incur charges. Your analysis thread will stay unchanged.' }, abort.signal)
-        if (!approved && !this.closed && !abort.signal.aborted) this.notify(ctx, CANCELLED)
+        const zh = this.state.language === 'zh-CN'
+        const approved = await this.confirm(ctx, {
+          title: zh ? `询问 AI（${issue ? '问题 #' + issue : '此问题'}${step === undefined ? '' : ' · 步骤 ' + step}）？` : 'Ask AI about ' + target + '?',
+          message: zh ? '将本会话摘要和该问题发送到已配置的模型？这可能会产生费用。您原有的分析对话保持不变。'
+            : 'Send a session brief and this question to your configured model? This may incur charges. Your analysis thread will stay unchanged.',
+        }, abort.signal)
+        if (!approved && !this.closed && !abort.signal.aborted) this.notify(ctx, tr(this.state.language, CANCELLED))
         if (!approved || this.closed || token !== this.paneToken || abort.signal.aborted || suffix !== this.selectedArgs()) return
       } finally { if (this.active === abort) this.active = undefined }
       const finding = JSON.stringify(safeText(title).replace(/\s+/g, ' ').slice(0, 240))
@@ -568,7 +572,7 @@ export class Controller {
         copyUrl: () => {
           const url = this.state.dashboardUrl
           if (this.closed || !url || token !== this.paneToken || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) return
-          void copyToClipboard(url).then(() => this.notify(ctx, '✓ ' + tr(this.state.language, 'URL copied.')),
+          void copyToClipboard(url).then(() => this.notify(ctx, (process.env.TERM === 'dumb' ? '+ ' : '✓ ') + tr(this.state.language, 'URL copied.')),
             () => this.notify(ctx, '! ' + tr(this.state.language, 'Clipboard unavailable. Select and copy the URL manually.'), 'warning'))
         },
         close: () => close(), changed: () => tui.requestRender(),
@@ -663,8 +667,8 @@ export class Controller {
       if (this.selection) {
         this.selection = undefined
         this.state.watchPaused = false
-        this.state.snapshot = undefined
-        this.state.dashboardUrl = undefined
+        this.state.snapshot = this.live?.snapshot
+        this.state.dashboardUrl = this.dashboardUrls.get(JSON.stringify(null))?.url
       }
       const pending = this.execute(input, ctx, true)
       this.openPane(ctx)

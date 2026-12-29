@@ -692,6 +692,12 @@ describe('Pi diagnostics presentation', () => {
 })
 
 describe('Pi diagnostics interactions', () => {
+  const { TERM, NO_COLOR } = process.env
+  beforeAll(() => { process.env.TERM = 'xterm-256color'; delete process.env.NO_COLOR })
+  afterAll(() => {
+    if (TERM === undefined) delete process.env.TERM; else process.env.TERM = TERM
+    if (NO_COLOR === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = NO_COLOR
+  })
   test('the keys guide owns input and scroll without losing the underlying issue, citation or position', () => {
     const h = harness({ tab: 2, dashboardUrl: 'http://127.0.0.1:7875/' }, 12)
     const used: string[] = []
@@ -1109,4 +1115,32 @@ test('Chinese headings and shortcuts fit every view at narrow and wide terminal 
   pane.handleInput('1')
   expect(plain(pane.render(56))).toContain(snap.issues[0]!.title.slice(0, 8))
   expect(JSON.stringify(snap)).toBe(source)
+})
+
+test('Chinese phase badges stay verbatim, Kitty bracket CSI u cycles citations, and clipped frame titles keep padding', () => {
+  const prevTerm = process.env.TERM
+  process.env.TERM = 'xterm-256color'
+  try {
+    const snap = snapshot()
+    snap.phases = [{ name: 'Read tools & files', start: 0, end: 10 }]
+    snap.issues[0] = { ...snap.issues[0]!, steps: [2, 8, 15] }
+    const { pane } = expanded({ snapshot: snap, language: 'zh-CN' }, 20)
+    const rendered = plain(pane.render(90))
+    expect(rendered).toContain('阶段 Read tools & files')
+    expect(rendered).not.toContain('次读取')
+    // Kitty CSI u sequences for '[' (91) and ']' (93) cycle cited steps on Issues tab.
+    pane.handleInput('3')
+    expect(plain(pane.render(80))).toContain('[e 步骤 2]')
+    pane.handleInput('\x1b[93u')
+    expect(plain(pane.render(80))).toContain('[e 步骤 8]')
+    pane.handleInput('\x1b[91u')
+    expect(plain(pane.render(80))).toContain('[e 步骤 2]')
+    // Clipped FramedComponent title retains a trailing space before the border rule.
+    const framed = new FramedComponent(pane, theme, () => 12, 'Esc close', undefined, () => 'TrajViz Obs · Very Long Session Title For Narrow Width')
+    const top = stripTerminalSequences(framed.render(32)[0]!)
+    expect(visibleWidth(top)).toBe(32)
+    expect(top).toMatch(/… ──╮$/)
+  } finally {
+    if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
+  }
 })
