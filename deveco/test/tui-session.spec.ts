@@ -389,3 +389,12 @@ test('doctor sanitizes untrusted runtime fields and bounds unavailable output to
   expect(cold).not.toStartWith('obs doctor')
   for (const line of cold.split('\n')) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(36)
 })
+
+test('obs-issues uses natural Chinese overflow phrasing matching other hosts', async () => {
+  const { SNAPSHOT } = await import('../../hooks/testdata/snapshot.js')
+  const snap = structuredClone(SNAPSHOT)
+  snap.counts.issues = 9
+  const zh = await diagnose({ inspect: async () => snap } as unknown as Backend, 'ses_1', 'obs-issues', new AbortController().signal, 50, 'zh-CN')
+  expect(zh).toContain('另有 6 项')
+  expect(zh).not.toContain('项其他结果')
+})

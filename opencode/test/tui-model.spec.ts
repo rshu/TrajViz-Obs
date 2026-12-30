@@ -589,3 +589,26 @@ test('Chinese tabs budget terminal cells and never change command IDs or transcr
   expect(translated.lines).toContain('  Tools · Issues · 7 failed')
   expect(translated.stepAt).toEqual(sections(snapshot, 6, 56)[0]!.stepAt)
 })
+
+test('issueSteps deduplicates citations, workflow tables left-align text columns, and text-mode sections localize Agents and Issues in zh-CN', async () => {
+  const { issueSteps } = await import('../src/tui-model.js')
+  const { formatTables } = await import('../src/shared/terminal-tables.js')
+  expect(issueSteps({ ...SNAPSHOT.issues[0]!, steps: [6, 23, 97, 97, 115, 23] })).toEqual([6, 23, 97, 115])
+  const formatted = formatTables('| Step | Activity | Duration | Tokens |\n|---|---|---|---|\n| 0 | User | — | — |\n| 29 | Task | 13s | 85k |', 60)
+  expect(formatted).toContain('0     User             —       —')
+  expect(formatted).toContain('29    Task           13s     85k')
+  const snap = structuredClone(SNAPSHOT)
+  snap.issues[0]!.category = 'bash_read'
+  snap.issues[0]!.steps = [6, 23, 97, 97, 115]
+  snap.issues[0]!.title_zh = '通过命令行读取文件'
+  snap.counts.issues = 9
+  const issueText = sections(snap, 2, 72, 'text', false, 'zh-CN')[0]!.lines.join('\n')
+  expect(issueText).toContain('通过命令行读取文件')
+  expect(issueText).toContain('步骤 6, 23, 97, 115')
+  expect(issueText).toContain('另有')
+  const agentText = sections(snap, 4, 72, 'text', false, 'zh-CN')[0]!.lines.join('\n')
+  expect(agentText).toContain('步')
+  expect(agentText).toContain('令牌')
+  expect(agentText).toContain('个工具')
+  expect(agentText).not.toContain('Spawned at step')
+})

@@ -796,3 +796,28 @@ def test_multiple_copies_require_an_explicit_selection(run_cli, checkout, comman
     assert doc["text"].count("/obs auto_fix cleanup ") == 2 and "--confirm" not in doc["text"]
     assert run_cli([*command, "--cleanup", "current", "--confirm", argv[-1]])[0] == 1
     assert all(tree.exists() for tree in trees)
+
+
+def test_auto_fix_menu_deduplicates_steps_and_cites_first_step(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+
+    fake_report = {
+        "schema": "trajviz_obs.issues.v1",
+        "steps_total": 40,
+        "steps_shown": 40,
+        "truncated": False,
+        "issue_count": 2,
+        "issues": [
+            {"id": 4, "kind": "antipattern", "category": "bash_read", "related_steps": [6, 23, 97, 97],
+             "title": "Shell used to read files", "title_zh": "通过命令行读取文件", "has_predefined_instruction": True},
+            {"id": 5, "kind": "antipattern", "category": "oversized_output", "related_steps": [54, 66],
+             "title": "Oversized tool output", "title_zh": "工具输出过长", "has_predefined_instruction": True},
+        ],
+    }
+    monkeypatch.setattr(issue_commands, "issue_export", lambda _run: fake_report)
+    code, menu = run_cli(command)
+    assert code == 0
+    assert "/obs auto_fix #4  Shell used to read files · step 6 +2" in menu["text"]
+    assert "/obs auto_fix #5  Oversized tool output · step 54 +1" in menu["text"]
+    assert "/obs auto_fix #4  通过命令行读取文件 · 步骤 6 +2" in menu["text_zh"]
+    assert "/obs auto_fix #5  工具输出过长 · 步骤 54 +1" in menu["text_zh"]

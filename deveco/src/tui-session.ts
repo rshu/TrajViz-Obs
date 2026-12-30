@@ -177,7 +177,9 @@ function issues(snap: Snapshot, width: number, language: Language): string {
     ...(tip ? [excerpt((language === 'zh-CN' ? '建议 · ' : 'Next · ') + tip, width, 2)] : []),
     ...(rows.length > 1 ? [sectionRule(tr(language, 'Other issues'), width, '', ascii), ...rows.slice(1)] : []),
     '',
-    dashboardHint(width, total > rows.length ? uiText(language, `+${total - rows.length} more`) : tr(language, 'Full evidence')),
+    dashboardHint(width, total > rows.length
+      ? (language === 'zh-CN' ? `另有 ${total - rows.length} 项` : `+${total - rows.length} more`)
+      : tr(language, 'Full evidence')),
   ].join('\n')
 }
 

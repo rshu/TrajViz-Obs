@@ -450,3 +450,22 @@ def test_snapshot_window_note_uses_terminal_cli_guidance(fixture_run, monkeypatc
     ctx, _ = snap_mod._context(fixture_run, fixture_run.view("context_pressure").data, 10)
     assert "Pass --window <tokens> to compute pressure." in ctx["window_note"]
     assert "Enter the model's window" not in ctx["window_note"]
+
+
+def test_snapshot_deduplicates_steps_and_matches_evidence_tool(fixture_run):
+    from trajviz_obs import snapshot as snap_mod
+
+    assert snap_mod._unique_steps([6, 23, 97, 97, 115, 23, -1, 120]) == [6, 23, 97, 115, 120]
+    fixture_run.steps[1]["tool_calls"] = [
+        {"tool_name": "Agent", "input": {"description": "subagent"}, "output": "ok"},
+        {"tool_name": "Bash", "input": {"command": "sed -n '1,20p' foo.py"}, "output": "x" * 20},
+        {"tool_name": "Read", "input": {"file_path": "/repo/big.log"}, "output": "y" * 5000},
+    ]
+    bash_ev = snap_mod._evidence(fixture_run, [1], kind="antipattern", title="Bash-for-reading (14×)", category="bash_read")
+    assert bash_ev == "Bash: sed -n '1,20p' foo.py"
+    big_ev = snap_mod._evidence(fixture_run, [1], kind="antipattern", title="Oversized tool outputs (5×)", category="oversized_output")
+    assert big_ev == "Read: /repo/big.log"
+    reread_ev = snap_mod._evidence(fixture_run, [1], kind="antipattern", title="Re-read an unchanged file (1×)", category="redundant_reread", detail="/repo/big.log re-read 2×")
+    assert reread_ev == "Read: /repo/big.log"
+    slow_ev = snap_mod._evidence(fixture_run, [1], kind="bottleneck", title="Tool bottleneck: Bash: sed ... (45s)", category="bottleneck_tool")
+    assert slow_ev == "Bash: sed -n '1,20p' foo.py"

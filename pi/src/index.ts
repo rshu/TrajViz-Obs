@@ -18,6 +18,24 @@ import { horizontalRule, lineGaugeParts, scrollbarColumn } from '../../shared/tu
 import { liveStatus } from '../../shared/statusline.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
 
+const VIEW_TITLES: Record<string, string> = {
+  workflow: 'Full timeline',
+  agent_swimlane: 'Agent swimlane',
+  hotspots: 'Hotspots',
+  data_quality: 'Data quality',
+  issues: 'All issues',
+  tool_outcomes: 'Full tool ranking',
+}
+
+function pageTitle(args: string, language?: Language): string {
+  const { sub, positional } = parseArgs(args)
+  if (sub === 'view' && positional[0]) return tr(language, VIEW_TITLES[positional[0]] ?? positional[0].replaceAll('_', ' '))
+  if (sub === 'timeline') return tr(language, 'Full timeline')
+  if (sub === 'issues') return tr(language, 'Issues')
+  if (sub === 'sessions') return tr(language, 'Sessions')
+  return tr(language, [sub, ...positional].filter(Boolean).join(' ') || 'Result')
+}
+
 export type RefreshOutcome = 'success' | 'error' | 'cancelled'
 
 /** Scrollable local output and optional approval. Neither enters Pi's conversation. */
@@ -481,7 +499,7 @@ export class Controller {
         copy && 'c ' + t(copyLabel), answer && '/obs last', t('Esc close'),
       ].filter(Boolean).join(' · ')
       const title = answer ? tr(language, { analyze: 'AI analysis', fixes: 'Fixes', label: 'Step labels' }[answer.feature])
-        : review ? t('Fix preview') : page ? page.args : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
+        : review ? t('Fix preview') : page ? pageTitle(page.args, language) : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
       const heading = review?.dirty ? zh ? '只读预览 · ↑↓ 滚动' : 'Read-only preview · ↑↓ scroll'
         : nav ? localizedPageLabel(language, nav.label) : zh ? '↑↓ 滚动 · Home/End' : '↑↓ scroll · Home/End'
       const pane = new ResultPane(() => current() ? result.text : zh ? '会话已切换。' : 'Session changed.', () => done(undefined),

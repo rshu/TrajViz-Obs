@@ -1144,3 +1144,25 @@ test('Chinese phase badges stay verbatim, Kitty bracket CSI u cycles citations, 
     if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
   }
 })
+
+test('duplicate issue steps cycle cleanly without getting stuck and Earlier findings avoids stray blank lines', () => {
+  const snap = snapshot()
+  snap.issues[0] = { ...snap.issues[0]!, steps: [6, 23, 97, 97, 115] }
+  const { pane } = expanded({ snapshot: snap }, 24)
+  pane.handleInput('3')
+  expect(plain(pane.render(80))).toContain('[6], 23, 97, 115')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 23')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 97')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 115')
+  // Errors-only timeline keeps no stray empty line between Earlier findings and the following Turn rule.
+  snap.timeline_history = { steps: [{ ...snap.timeline[0]!, step: 5, turn: 2, errors: 1 }], omitted_errors: 0 }
+  pane.handleInput('7')
+  pane.handleInput('e')
+  const lines = pane.render(80).map(l => stripTerminalSequences(l).trim())
+  const earlierIdx = lines.findIndex(l => l.includes('Earlier findings'))
+  expect(earlierIdx).toBeGreaterThan(-1)
+  expect(lines[earlierIdx + 1]).toContain('Turn 2')
+})

@@ -278,7 +278,7 @@ def issue_row(issue: OverviewIssue, number: int) -> dict:
         "id": number,
         "kind": issue.kind,
         "category": category,
-        "related_steps": list(issue.steps),
+        "related_steps": list(dict.fromkeys(issue.steps)),
         "title": guide.title[0],
         "title_zh": guide.title[1],
         "guidance": {

@@ -10,7 +10,7 @@ import { cellWidth, clipCells, findingSignal, horizontalRule, PANE_TABS, priorit
 import { dispatch } from '../commands/index'
 import { parseArgs, sessionOptions } from '../lib/args'
 import { autoFixId, issueCursorKeys, CANCELLED, issueLabel, issueNumber } from '../lib/display'
-import { clip, displayText, fmtInt, fmtSecs, stepsText, unavailableView } from '../lib/format'
+import { clip, displayText, fmtInt, fmtSecs, stepsText, unavailableView, uniqueSteps } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
 import { readLatest, readSavedPane, writePaneTab } from '../lib/state'
 import { issueColor, issueTitle, SectionHeading, type Els } from './widgets'
@@ -98,8 +98,9 @@ function currentSelection({ snap, inspection }: Pick<Props, 'snap' | 'inspection
 }
 
 /** Keep one action target when a finding cites several steps. Step 0 is valid. */
-export function citationPicker($: EngineInterface, props: Props, steps: number[], issueIndex?: number) {
+export function citationPicker($: EngineInterface, props: Props, rawSteps: number[], issueIndex?: number) {
   const { Box, Text, Button } = props.els
+  const steps = uniqueSteps(rawSteps)
   const selected = currentSelection(props)
   const issueKey = issueIndex === undefined ? undefined : issueCursorKeys(props.snap.issues)[issueIndex]
   const current = issueIndex === undefined ? selected?.patternStep : selected?.issueKey === issueKey ? selected?.issueStep : undefined
@@ -249,13 +250,13 @@ export function issueLink($: EngineInterface, props: Props, index: number, prima
   const { mark, tone } = findingSignal(issue, props.colorless, props.language)
   const label = displayText(issueLabel(issue, index, !props.pinned)).replace(/\s+/g, ' ')
   return <Button key={`issue:${index}`} label={mark + ' ' + label} plain onPress={() => showIssue($, props, index)}>
-    <Box><Text weight={primary ? 'semibold' : 'regular'} wrap="truncate-end"><Text color={tone}>{mark + ' '}</Text>{label}</Text></Box>
+    <Text weight={primary ? 'semibold' : 'regular'} wrap="truncate-end"><Text color={tone}>{mark + ' '}</Text>{label}</Text>
   </Button>
 }
 
 /** Keep the action order and emphasis identical on Overview and Issues.
  * The badges and callbacks always refer to this specific finding. */
-function findingActions($: EngineInterface, props: Props, index: number, width: number, overview: boolean, spaced = false, step = props.snap.issues[index]!.steps[0]) {
+function findingActions($: EngineInterface, props: Props, index: number, width: number, overview: boolean, spaced = false, step = uniqueSteps(props.snap.issues[index]!.steps)[0]) {
   const { Box, Button, Text } = props.els
   const row = props.snap.issues[index]!
   const returnTab = overview ? 1 : 3
@@ -269,7 +270,7 @@ function findingActions($: EngineInterface, props: Props, index: number, width: 
     columnGap={roomy ? 2 : 1} marginTop={spaced ? 1 : 0}>
     {overview || step !== undefined ? <Button key={overview ? 'overview-step' : 'evidence'} hotkey="e" label={label} variant="primary"
       onPress={() => step === undefined ? showIssue($, props, index) : showStep($, props, step, index, undefined, returnTab)}>
-      <Text weight="bold" inverse={!props.colorless}>{roomy ? ' e ' + primary + ' ' : 'e ' + primary}</Text>
+      <Text weight="bold" inverse={!props.colorless}>{'e ' + primary}</Text>
     </Button> : null}
     <Button key={overview ? 'overview-ai' : 'ask-ai'} hotkey="i" label={t('Ask AI')} onPress={() => askIssue($, props, index, returnTab)}>
       <Text>{roomy ? 'i ' + t('Ask AI') : 'i AI'}</Text>
@@ -295,7 +296,7 @@ export function priorityIssue($: EngineInterface, props: Props, columns: number,
   const frame = framed ? { borderStyle: 'round' as const, borderColor: tone, paddingX: 1 } : {}
   return <Box key="top-issues" flexDirection="column" {...frame}>
     <Button key={`issue:${index}`} label={mark + ' ' + title} plain onPress={() => showIssue($, props, index)}>
-      <Box><Text weight="bold" wrap="truncate-end"><Text color={tone}>{mark + ' '}</Text>{title}</Text></Box>
+      <Text weight="bold" wrap="truncate-end"><Text color={tone}>{mark + ' '}</Text>{title}</Text>
     </Button>
     {action ? <Box flexDirection="row" paddingLeft={framed ? 1 : 0}>
       <Text wrap={rows < 12 ? 'truncate-end' : 'wrap'}>{clipCells(action, (width - (framed ? 1 : 0)) * (rows < 12 ? 1 : 2), props.colorless)}</Text>
@@ -330,7 +331,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const zh = props.language === 'zh-CN'
   const { step } = detail
   const issue = props.snap.issues[index]
-  const citations = detail.patternSteps ?? issue?.steps
+  const citations = detail.patternSteps ? uniqueSteps(detail.patternSteps) : issue ? uniqueSteps(issue.steps) : undefined
   const position = step === undefined ? -1 : citations?.indexOf(step) ?? -1
   const prev = step === undefined ? undefined : citations ? citations[position - 1] : step > 0 ? step - 1 : undefined
   const last = props.snap.timeline.at(-1)?.step
@@ -423,7 +424,8 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
   const ascii = !!props.colorless
   const totalIssues = snap.counts.issues ?? count
   const moreIssues = Math.max(0, totalIssues - count)
-  const citation = citationPicker($, props, issue?.steps ?? [], index)
+  const issueSteps = issue ? uniqueSteps(issue.steps) : []
+  const citation = citationPicker($, props, issueSteps, index)
   return <Box flexDirection="column" gap={1}>
     {issue ? <Box flexDirection="column" borderStyle="round" borderColor={issueColor(issue)} paddingX={1}>
       {count > 1 ? <Box flexDirection="row" justifyContent="space-between" flexWrap="wrap" columnGap={1}>
@@ -435,7 +437,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
       <Box flexDirection="column">
         {issue.suggestion ? <Text wrap="wrap"><Text dimColor>{tr(props.language, 'Try') + ': '}</Text>{issue.suggestion}</Text> : null}
         {props.pinned && autoFixId(issue) ? <Text dimColor>{tr(props.language, 'Saved session · return to live session to preview fix.')}</Text> : null}
-        {issue.steps.length > 1 ? <Text dimColor wrap="wrap">{props.language === 'zh-CN' ? '步骤 ' + issue.steps.join(', ') : stepsText(issue.steps)}</Text> : null}
+        {issueSteps.length > 1 ? <Text dimColor wrap="wrap">{stepsText(issueSteps, props.language)}</Text> : null}
         {citation.controls}
         {findingActions($, props, index, cols - 4, false, false, citation.step)}
         {cols >= 32 ? <Text dimColor>{horizontalRule(cols - 4, ascii)}</Text> : null}

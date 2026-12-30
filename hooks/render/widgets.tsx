@@ -9,7 +9,7 @@ import { localizedIssue, tr, uiText, type Language } from '../../shared/language
 // on the Text beside it.
 import type { ElementTable, RenderElement, RenderSurface, ThemeKey } from 'claude-code'
 import type { HealthRow, Issue, Phase, Segment, Snapshot, Tokens, ToolRow } from '../../types'
-import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured } from '../lib/format'
+import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured, uniqueSteps } from '../lib/format'
 import { costText } from '../../shared/statusline'
 import { displayWidth } from '../../shared/terminal-tables'
 import { cellWidth, clipCells, contextTone, failureBadge, findingSignal, lineGaugeParts, panePercent, sectionRuleParts, sessionReadings } from '../../shared/tui-widgets'
@@ -807,7 +807,7 @@ export function IssuesList({ els, issues, limit, total = issues.length, summary 
         <Box flexDirection="column">
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
             <Text color={issueColor(issue)} weight="semibold" wrap={summary ? 'truncate-end' : 'wrap'}>{issueTitle(issue, i, live, colorless, language)}</Text>
-            {!summary && issue.steps.length > 0 ? <Text dimColor>{language === 'zh-CN' ? '步骤 ' + issue.steps.join(', ') : stepsText(issue.steps)}</Text> : null}
+            {!summary && uniqueSteps(issue.steps).length > 0 ? <Text dimColor>{stepsText(issue.steps, language)}</Text> : null}
           </Box>
           {!summary ? <Box key={`issue-body:${i}`} flexDirection="column" paddingLeft={2}>
             {issue.detail && !issue.title.includes(issue.detail) && ![issue.evidence, issue.why, issue.suggestion].includes(issue.detail)

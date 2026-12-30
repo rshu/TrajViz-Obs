@@ -481,7 +481,7 @@ def _remove_copy(root: Path, tree: Path, path: Path, checkout: dict, reviewed: b
 
 def _preview(run: Trajectory, issue: dict, head: str, name: str, line: str) -> str:
     # Show the trigger without exposing commands, paths, tool output or attachment contents.
-    steps = [i for i in issue["related_steps"] if type(i) is int and 0 <= i < len(run.steps)]
+    steps = list(dict.fromkeys(i for i in issue["related_steps"] if type(i) is int and 0 <= i < len(run.steps)))
     lines = [f"Preview · #{issue['id']} {issue['title']}"]
     if steps:
         index = steps[-1]
@@ -630,9 +630,10 @@ def auto_fix(args: argparse.Namespace) -> dict:
         lines = ["Choose one issue to preview. No changes made."]
         lines_zh = ["请选择一个问题预览修复。尚未做任何更改。"]
         for item, _ in choices:
-            steps = item["related_steps"]
-            where = f" · step {steps[-1]}" if steps else ""
-            where_zh = f" · 步骤 {steps[-1]}" if steps else ""
+            steps = list(dict.fromkeys(i for i in item["related_steps"] if type(i) is int and i >= 0))
+            more = f" +{len(steps) - 1}" if len(steps) > 1 else ""
+            where = f" · step {steps[0]}{more}" if steps else ""
+            where_zh = f" · 步骤 {steps[0]}{more}" if steps else ""
             lines.append(f"/obs auto_fix #{item['id']}  {item['title']}{where}")
             lines_zh.append(f"/obs auto_fix #{item['id']}  {item['title_zh']}{where_zh}")
         return {"text": "\n".join(lines), "text_zh": "\n".join(lines_zh)}

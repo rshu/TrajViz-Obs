@@ -140,12 +140,28 @@ export function quantity(n: number | null, unit: string, plural = unit + 's'): s
   return `${fmtInt(n)} ${n === 1 ? unit : plural}`
 }
 
+/** Non-negative integer step indices, deduplicated in original order. */
+export function uniqueSteps(steps: readonly (number | null | undefined)[]): number[] {
+  const seen = new Set<number>()
+  const out: number[] = []
+  for (const step of steps) {
+    if (typeof step === 'number' && Number.isSafeInteger(step) && step >= 0 && !seen.has(step)) {
+      seen.add(step)
+      out.push(step)
+    }
+  }
+  return out
+}
+
 /** A short step list for issue and pattern rows. */
-export function stepsText(steps: (number | null)[]): string {
-  if (steps.length === 0) return ''
-  const shown = steps.slice(0, 6).map(fmtInt).join(', ')
-  const more = steps.length - 6
-  return `${steps.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
+export function stepsText(steps: readonly (number | null)[], language?: 'en' | 'zh-CN'): string {
+  const list = steps.every(step => typeof step === 'number' && Number.isSafeInteger(step) && step >= 0)
+    ? uniqueSteps(steps) : steps
+  if (list.length === 0) return ''
+  const shown = list.slice(0, 6).map(fmtInt).join(', ')
+  const more = list.length - 6
+  if (language === 'zh-CN') return `步骤 ${shown}${more > 0 ? ` +${more}` : ''}`
+  return `${list.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
 }
 
 /** A count in at most four characters: `999`, `1.2k`, `12k`, `3.4M`, `2.5G`; `—` when not finite. */

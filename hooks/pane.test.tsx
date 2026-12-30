@@ -3,6 +3,7 @@ import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, PaneOpenArgs, RenderSurface, UiOpenResult } from 'claude-code'
 import { parseArgs } from './lib/args'
 import { localizedPageLabel } from '../shared/language'
+import { formatTables } from '../shared/terminal-tables'
 import { SNAPSHOT } from './testdata/snapshot'
 import { PARTIAL_SNAPSHOT } from './testdata/quality'
 import { adjacentTab, paneShortcut, PANE_USAGE_TIMEOUT_MS } from './render/pane'
@@ -1749,5 +1750,32 @@ test('language redraws the status line immediately, inline panes keep actions ab
   const allButtons = await ui.findAll({ type: 'Button' })
   const keys = allButtons.map(b => b.key)
   expect(keys.indexOf('dashboard')).toBeLessThan(keys.indexOf('pattern:0:0'))
+  await ui.unmount()
+})
+
+test('duplicate issue steps deduplicate for citation cycling, Chinese step lists cap cleanly, and workflow tables left-align text columns', async ($, on) => {
+  const table = formatTables('| Step | Activity | Duration | Tokens |\n|---|---|---|---|\n| 0 | User | — | — |\n| 29 | Task | 13s | 85k |', 60)
+  expect(table).toContain('0     User             —       —')
+  expect(table).toContain('29    Task           13s     85k')
+  const dup = {
+    ...ACTIONABLE.issues[0]!,
+    issue_id: 4, auto_fix_id: 4,
+    steps: [6, 23, 97, 97, 115, 120, 148, 183],
+  }
+  host(on, [{ ...ACTIONABLE, issues: [dup] }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'language zh-CN')
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 80))
+  await ui.press({ key: 'tab:3' })
+  // Chinese step list deduplicates 97 and caps at 6 + +1 instead of dumping every step.
+  expect(await ui.find({ type: 'Text', text: '步骤 6, 23, 97, 115, 120, 148 +1' })).toBeDefined()
+  // Cycling ']' must advance past 97 to 115 rather than looping at 97.
+  await ui.press({ key: 'citation-next' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('步骤 23')
+  await ui.press({ key: 'citation-next' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('步骤 97')
+  await ui.press({ key: 'citation-next' })
+  expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('步骤 115')
   await ui.unmount()
 })

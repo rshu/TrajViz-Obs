@@ -1145,3 +1145,30 @@ test('Pi language applies immediately to an open pane and help, then switches ba
   await h.controller.execute('lang en')
   expect(frame(pane)).toContain('Pane shortcuts')
 })
+
+test('Pi paged view overlay uses a clean localized title instead of leaking raw CLI flags and paths', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  const paged = {
+    text: '| Step | Activity |\n|---|---|\n| 0 | User |',
+    table: true,
+    data: { page: { offset: 0, count: 1, total: 100, unit: 'rows' } },
+    page: { args: 'view workflow --session "/Users/secret/path/run.jsonl" --limit 25 --offset 0' },
+  }
+  const pendingEn = h.controller.present(paged, h.context, true)
+  const overlayEn = h.overlays.at(-1)!
+  const topEn = frame(overlayEn.component!, 90).split('\n')[0]!
+  expect(topEn).toContain('TrajViz Obs · Full timeline')
+  expect(topEn).not.toContain('/Users/secret')
+  expect(topEn).not.toContain('--session')
+  overlayEn.component!.handleInput!('\x1b')
+  await pendingEn
+  await h.controller.execute('language zh-CN')
+  const pendingZh = h.controller.present(paged, h.context, true)
+  const overlayZh = h.overlays.at(-1)!
+  const topZh = frame(overlayZh.component!, 90).split('\n')[0]!
+  expect(topZh).toContain('TrajViz Obs · 完整时间线')
+  expect(topZh).not.toContain('--session')
+  overlayZh.component!.handleInput!('\x1b')
+  await pendingZh
+})

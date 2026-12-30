@@ -1,4 +1,4 @@
-import { type Language } from './shared/language.js'
+import { localizedIssue, uiText, type Language } from './shared/language.js'
 import { activitySeries, PANE_TABS as TABS, panePercent as percent, paneTabs, sessionReadings } from './shared/tui-widgets.js'
 import { caption } from './ui-language.js'
 import { displayWidth, formatTables, type Measure } from './shared/terminal-tables.js'
@@ -40,7 +40,7 @@ export function terminalTabs(width: number, active: number, issues = 0, ascii = 
 }
 
 export function issueSteps(issue: Issue) {
-  return issue.steps.filter(step => Number.isSafeInteger(step) && step >= 0)
+  return [...new Set(issue.steps.filter(step => Number.isSafeInteger(step) && step >= 0))]
 }
 
 export function issueDetails(issue: Issue) {
@@ -395,14 +395,19 @@ export function statusLine(snap: Snapshot | EmptySnapshot | undefined, width = 8
 
 const issueLines = (snap: Snapshot, limit: number, lang?: Language): string[] => {
   if (!snap.issues.length) return [caption(lang, unavailable(snap, 'issues') ? 'Issues unavailable: required evidence was not recorded.' : 'No observed issues.')]
-  const lines = snap.issues.slice(0, limit).flatMap((issue, index) => [
-    `${issueLabel(issue, index)} · steps ${issue.steps.join(', ') || '—'}`,
-    ...(issue.evidence ? [issue.evidence] : []),
-    ...(issue.detail ? [issue.detail] : []),
-    ...(issue.why ? [issue.why] : []),
-  ])
+  const zh = lang === 'zh-CN'
+  const lines = snap.issues.slice(0, limit).flatMap((raw, index) => {
+    const issue = localizedIssue(lang, raw)
+    const steps = issueSteps(issue)
+    return [
+      `${issueLabel(issue, index)} · ${zh ? '步骤 ' : 'steps '}${steps.join(', ') || '—'}`,
+      ...(issue.evidence ? [issue.evidence] : []),
+      ...(issue.detail ? [issue.detail] : []),
+      ...(issue.why ? [issue.why] : []),
+    ]
+  })
   const total = snap.counts.issues ?? snap.issues.length
-  if (total > limit) lines.push(`${total - limit} more · /obs issues for details`)
+  if (total > limit) lines.push(zh ? `另有 ${total - limit} 项 · 运行 /obs issues 查看详情` : `${total - limit} more · /obs issues for details`)
   return lines
 }
 
@@ -473,15 +478,15 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
       result = layout === 'desktop' ? [] : [{ title: 'Agents', lines: snap.agents.length ? snap.agents.flatMap(row => {
         const failed = row.unknown_outcomes ? row.observed_errors ?? row.errors : row.errors
         const stats = [
-          quantity(row.steps, 'step'),
-          quantity(row.tokens, 'token'),
-          quantity(row.tool_calls, 'tool'),
-          ...(failed !== 0 || row.unknown_outcomes ? [failures(failed, row.unknown_outcomes)] : []),
+          uiText(lang, quantity(row.steps, 'step')),
+          uiText(lang, quantity(row.tokens, 'token')),
+          uiText(lang, quantity(row.tool_calls, 'tool')),
+          ...(failed !== 0 || row.unknown_outcomes ? [failures(failed, row.unknown_outcomes, lang)] : []),
           duration(row.duration_s),
         ]
         return [
           `${row.label}${row.type ? ` (${row.type})` : ''}`,
-          ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`Spawned at step #${row.spawned_by_step}`] : []),
+          ...(typeof row.spawned_by_step === 'number' && Number.isSafeInteger(row.spawned_by_step) && row.spawned_by_step >= 0 ? [`${t('Spawned at step')} #${row.spawned_by_step}`] : []),
           stats.join(' · '),
           ...(row.description ? [row.description] : []),
         ]

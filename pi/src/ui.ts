@@ -5,7 +5,7 @@ import { qualitySummary } from '../../shared/quality.js'
 import { patternSections } from '../../shared/patterns.js'
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from '@earendil-works/pi-tui'
-import { autoFixId, issueCursorKeys, fmtCompact as compact, fmtSecs as duration, fmtTime, issueLabel, statusIcon, watchLabel } from '../../hooks/lib/display.js'
+import { autoFixId, issueCursorKeys, fmtCompact as compact, fmtSecs as duration, fmtTime, issueLabel, statusIcon, uniqueSteps, watchLabel } from '../../hooks/lib/display.js'
 import { timelineEntries, timelineNote } from '../../shared/timeline.js'
 import { activityDirection, activityRows, contextTone, failureBadge, findingSignal, horizontalRule, lineGaugeParts, panePercent as pct,
   PANE_TABS as TABS, paneTabs, priorityIndex, scrollbarColumn, sectionRule, sectionRuleParts, sessionReadings, shortcutRows } from '../../shared/tui-widgets.js'
@@ -485,7 +485,7 @@ function finding(snap: Snapshot, out: Lines, live: boolean, inspect: boolean): v
       out.lines.push(rail + (i ? ' '.repeat(visibleWidth(prefix)) : prefix) + boldColor(theme, 'text', line))
     }
     if (tip) for (const line of previewLines(tip, room)) out.lines.push(rail + color(theme, 'text', line))
-    const step = inspect ? issue.steps[0] : undefined
+    const step = inspect ? uniqueSteps(issue.steps)[0] : undefined
     const action = step === undefined ? '3 ' + out.t('All issues') : `e ${out.t('Step')} ${step}`
     let actions = highlighted(theme, action)
     const fix = live && inspect && autoFixId(issue)
@@ -589,8 +589,9 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true,
       const tip = issueTitle(out, top, index, live, true)
       if (tip) out.add((out.language === 'zh-CN' ? '下一步' : 'Next') + ': ' + tip)
       else if (top.detail || top.evidence) out.add(top.detail || top.evidence, 'muted')
+      const topSteps = uniqueSteps(top.steps)
       const actions = [
-        badge ? '' : count, top.steps.length ? `e Step ${top.steps[0]}` : '', 'i Ask AI',
+        badge ? '' : count, topSteps.length ? `e Step ${topSteps[0]}` : '', 'i Ask AI',
         live && autoFixId(top) ? 'a Preview fix' : '',
       ]
       out.add(uiText(out.language, actions.filter(Boolean).join(' · ')), 'accent')
@@ -698,7 +699,8 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
     : (ascii ? '+ ' : '✓ ') + out.t('No observed issues.'), unavailable(snap, 'issues') ? 'muted' : 'success')
   const issue = snap.issues[selected]
   if (issue) {
-    const step = issue.steps[citation]
+    const steps = uniqueSteps(issue.steps)
+    const step = steps[citation]
     issueTitle(out, issue, selected, live)
     if (!badge && browse) out.clip(browse, 'muted')
     let controls = step === undefined ? '' :
@@ -713,14 +715,14 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
       controls += (controls ? '  ' : '') + button
     }
     out.lines.push(controls)
-    if (!issue.steps.length) out.clip(out.t('Steps') + ': —', 'muted')
-    if (issue.steps.length > 1) {
+    if (!steps.length) out.clip(out.t('Steps') + ': —', 'muted')
+    if (steps.length > 1) {
       // Shrink the visible range around the selected citation before clipping any step number.
       const more = process.env.TERM === 'dumb' ? '...' : '…'
-      const total = issue.steps.length
+      const total = steps.length
       for (let count = Math.min(8, total); count > 0; count--) {
         const start = Math.min(Math.max(0, citation - Math.floor(count / 2)), total - count)
-        const visible = issue.steps.slice(start, start + count).map((s, i) =>
+        const visible = steps.slice(start, start + count).map((s, i) =>
           start + i === citation ? boldColor(out.theme, 'accent', `[${s}]`) : color(out.theme, 'muted', String(s)))
         const prefix = boldColor(out.theme, 'accent', '[/] ') + color(out.theme, 'muted', out.t('Steps') + ': ' + (start ? more + ' ' : ''))
         const suffix = start + count < total ? color(out.theme, 'muted', ' ' + more) : ''
@@ -918,7 +920,11 @@ function timeline(snap: Snapshot, out: Lines, errorsOnly: boolean, canView: bool
   const pipe = ascii ? '  | ' : '  │ '
   let sawTurn = false
   for (const row of rows) {
-    if (row.earlier) out.lines.push(color(out.theme, 'muted', out.width >= 28 ? sectionRule(out.t('Earlier findings'), out.width, '', ascii) : out.t('Earlier findings')))
+    if (row.earlier) {
+      if (sawTurn) out.lines.push('')
+      sawTurn = false
+      out.lines.push(color(out.theme, 'muted', out.width >= 28 ? sectionRule(out.t('Earlier findings'), out.width, '', ascii) : out.t('Earlier findings')))
+    }
     if (row.divider) {
       if (sawTurn) out.lines.push('')
       sawTurn = true
@@ -1017,14 +1023,15 @@ export class ObsPane implements Component {
     const inspect = !state.busy && this.actions.inspect ? issue : undefined
     const browse = tab === 2 && (snap?.issues.length ?? 0) > 1
     const refs = tab === 3 && snap && this.actions.step && !state.busy ? patternSteps(patternSections(snap, state.language)) : []
-    const step = issue ? issue.steps[this.citation(issue.steps)] : refs.find(n => n === this.patternStep) ?? refs[0]
+    const issueSteps = issue ? uniqueSteps(issue.steps) : []
+    const step = issue ? issueSteps[this.citation(issueSteps)] : refs.find(n => n === this.patternStep) ?? refs[0]
     const view = !state.busy && this.actions.view ? snap : undefined
     const pending = canCancel(state, this.actions)
     const peaks = !state.busy && this.actions.step && tab === 0 && snap ? activityRows(snap, 80, ascii, state.language) : []
     const arrows = ascii ? 'Up / Down' : '↑ / ↓'
     const entries = shortcutRows([
       browse && ['j / k', 'Next / previous issue'],
-      (tab === 2 && (issue?.steps.length ?? 0) > 1 || refs.length > 1) && ['[ / ]', 'Previous / next cited step'],
+      (tab === 2 && issueSteps.length > 1 || refs.length > 1) && ['[ / ]', 'Previous / next cited step'],
       (inspect || refs.length > 0) && step !== undefined && ['e', 'Inspect step ' + step],
       inspect && ['i', 'Ask AI about this issue'],
       inspect && !state.watchPaused && !!autoFixId(inspect) && ['a', 'Preview fix'],
@@ -1175,8 +1182,8 @@ export class ObsPane implements Component {
     }
     if (change && snap && !snap.empty && this.tab() === 2) {
       const index = this.selectedIssue(snap.issues)
-      const steps = snap.issues[index]?.steps
-      if (steps && steps.length > 1) {
+      const steps = uniqueSteps(snap.issues[index]?.steps ?? [])
+      if (steps.length > 1) {
         this.issueKey = issueCursorKeys(snap.issues)[index]
         this.issueStep = steps[(this.citation(steps) + change + steps.length) % steps.length]
         this.offset = 0
@@ -1203,7 +1210,8 @@ export class ObsPane implements Component {
         return
       }
       if (!state.busy) {
-        const step = active.steps[this.citation(active.steps)]
+        const activeSteps = uniqueSteps(active.steps)
+        const step = activeSteps[this.citation(activeSteps)]
         if (matchesKey(data, 'e') && step !== undefined) return this.actions.inspect?.('evidence', active, step)
         if (matchesKey(data, 'i')) return this.actions.inspect?.('ask', active, step)
         if (matchesKey(data, 'a') && !state.watchPaused && autoFixId(active)) return this.actions.inspect?.('fix', active)
@@ -1299,7 +1307,7 @@ export class ObsPane implements Component {
         else if (tab === 2) {
           // Keep action identity independent of localized titles and suggestions.
           const selected = this.selectedIssue(state.snapshot && !state.snapshot.empty ? state.snapshot.issues : [])
-          issues(snap, out, selected, this.citation(snap.issues[selected]?.steps ?? []), !state.watchPaused, !state.busy && !!this.actions.step)
+          issues(snap, out, selected, this.citation(uniqueSteps(snap.issues[selected]?.steps ?? [])), !state.watchPaused, !state.busy && !!this.actions.step)
         }
         else if (tab === 3) patterns(snap, out, !state.busy && !!this.actions.step, !state.busy && !!this.actions.view, this.patternStep)
         else if (tab === 4) agents(snap, out, !state.busy && !!this.actions.step, !state.busy && !!this.actions.view)

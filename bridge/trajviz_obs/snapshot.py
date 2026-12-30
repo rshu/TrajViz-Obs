@@ -12,6 +12,7 @@ import argparse
 import heapq
 import math
 import os
+import re
 import time
 import zipfile
 from bisect import bisect_right
@@ -146,24 +147,93 @@ def empty_snapshot(reason: str, transcript_path: str) -> dict:
             "transcript": _transcript(transcript_path, None, None)}
 
 
-def _evidence(run: Trajectory, steps: list, *, kind: str = "", title: str = "") -> str:
-    """``"<tool>: <command or path excerpt>"`` of the first step's first tool call; ``""`` when there is none."""
-    index = steps[0] if steps else None
-    if not isinstance(index, int) or not 0 <= index < len(run.steps):
-        return ""
-    calls = run.steps[index].get("tool_calls") or []
-    if not calls or not isinstance(calls[0], dict):
-        return ""
-    call = calls[0]
-    if kind == "error":
+_SHELL_READ_RE = re.compile(r"\b(?:cat|head|tail|sed|awk|nl|less|more|bat)\b")
+
+
+def _unique_steps(steps: list | tuple | None, limit: int = ROW_STEPS) -> list[int]:
+    """Deduplicate non-negative integer step indices while preserving original order."""
+    seen: set[int] = set()
+    out: list[int] = []
+    for step in steps or ():
+        if type(step) is int and step >= 0 and step not in seen:
+            seen.add(step)
+            out.append(step)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _call_input(call: dict) -> dict:
+    return call.get("input") if isinstance(call.get("input"), dict) else {}
+
+
+def _pick_evidence_call(calls: list[dict], *, kind: str, title: str, category: str, detail: str) -> dict:
+    if len(calls) == 1:
+        return calls[0]
+    if kind == "error" or category in {"tool_errors", "recovered_error", "system_error", "cascade"}:
         from agent_trajviz.insight.shell_cmd import tool_chart_name
         from agent_trajviz.insight.tool_failure import tool_call_failed
 
-        failed = [c for c in calls if isinstance(c, dict) and tool_call_failed(c)]
+        failed = [c for c in calls if tool_call_failed(c)]
         if failed:
-            call = next((c for c in failed if title.startswith(tool_chart_name(c) + ":")), failed[0])
+            return next((c for c in failed if title.startswith(tool_chart_name(c) + ":")), failed[0])
+    if category == "bash_read":
+        cmds = [c for c in calls if isinstance(_call_input(c).get("command"), str) and _call_input(c)["command"].strip()]
+        if cmds:
+            return next((c for c in cmds if _SHELL_READ_RE.search(_call_input(c)["command"])), cmds[0])
+    if category == "oversized_output":
+        sized = [c for c in calls if isinstance(c.get("output"), str) and c["output"]]
+        if sized:
+            return max(sized, key=lambda c: len(c["output"]))
+    if category == "redundant_reread":
+        reads = [c for c in calls if any(isinstance(_call_input(c).get(k), str) and _call_input(c)[k].strip()
+                                         for k in ("file_path", "path", "notebook_path"))]
+        if reads:
+            if detail:
+                by_detail = next((c for c in reads if any(
+                    str(_call_input(c).get(k) or "").strip() and str(_call_input(c)[k]).strip() in detail
+                    for k in ("file_path", "path", "notebook_path"))), None)
+                if by_detail is not None:
+                    return by_detail
+            return next((c for c in reads if any(tok in str(c.get("tool_name") or "").lower()
+                                                 for tok in ("read", "view", "file"))), reads[0])
+    if category in {"fruitless", "repeated_search"}:
+        searches = [c for c in calls if any(isinstance(_call_input(c).get(k), str) and _call_input(c)[k].strip()
+                                            for k in ("pattern", "query"))
+                    or any(tok in str(c.get("tool_name") or "").lower() for tok in ("grep", "glob", "search", "find"))]
+        if searches:
+            return searches[0]
+    if category in {"edit_thrash", "unvalidated_writes"}:
+        writes = [c for c in calls if any(tok in str(c.get("tool_name") or "").lower()
+                                          for tok in ("edit", "write", "patch", "replace", "notebook"))]
+        if writes:
+            return writes[0]
+    if category == "bottleneck_tool":
+        from agent_trajviz.insight.shell_cmd import tool_chart_name
+
+        matched = next((c for c in calls if f"{tool_chart_name(c)}:" in title
+                        or f"{c.get('tool_name') or ''}:" in title), None)
+        if matched is not None:
+            return matched
+        timed = [c for c in calls if _number(c.get("duration_s") or c.get("duration"))]
+        if timed:
+            return max(timed, key=lambda c: float(c.get("duration_s") or c.get("duration") or 0))
+    titled = next((c for c in calls if c.get("tool_name") and f"{c['tool_name']}:" in title), None)
+    return titled if titled is not None else calls[0]
+
+
+def _evidence(run: Trajectory, steps: list, *, kind: str = "", title: str = "",
+              category: str = "", detail: str = "") -> str:
+    """``"<tool>: <command or path excerpt>"`` of the first step's matching tool call; ``""`` when there is none."""
+    index = steps[0] if steps else None
+    if not isinstance(index, int) or not 0 <= index < len(run.steps):
+        return ""
+    calls = [c for c in (run.steps[index].get("tool_calls") or []) if isinstance(c, dict)]
+    if not calls:
+        return ""
+    call = _pick_evidence_call(calls, kind=kind, title=title, category=category, detail=detail)
     tool = str(call.get("tool_name") or "tool")
-    params = call.get("input") if isinstance(call.get("input"), dict) else {}
+    params = _call_input(call)
     excerpt = next((params[k] for k in EVIDENCE_KEYS if isinstance(params.get(k), str) and params[k].strip()), "")
     excerpt = " ".join(excerpt.split())
     return f"{tool}: {_clip(excerpt, EVIDENCE_CHARS)}" if excerpt else tool
@@ -465,8 +535,9 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
                   "by_tool": _by_tool(views["tool_outcomes"]["calls"])},
         "health": [{k: h.get(k) for k in ("metric", "status", "label", "detail")} for h in views["health"]],
         "issues": [{**action, "kind": i.get("kind"), "title": i.get("title"), "detail": i.get("detail"), "why": i.get("why"),
-                    "steps": list(i.get("steps") or [])[:ROW_STEPS], "evidence": _evidence(
-                        run, i.get("steps") or [], kind=i.get("kind", ""), title=i.get("title", ""))}
+                    "steps": _unique_steps(i.get("steps")), "evidence": _evidence(
+                        run, i.get("steps") or [], kind=i.get("kind", ""), title=i.get("title", ""),
+                        category=action.get("category", ""), detail=i.get("detail", ""))}
                    for i, action in zip(top_issues, issue_actions(run, top_issues, live=live), strict=True)],
         "bottlenecks": [{"step": b.get("step_idx"), "duration_s": b.get("duration"), "cause": b.get("cause"),
                          "title": b.get("title"), "detail": b.get("detail")}

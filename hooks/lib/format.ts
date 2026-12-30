@@ -2,7 +2,7 @@
 import type { RenderElement } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { displayText, fmtInt, quantity, UNKNOWN } from './display'
-export { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtTime, fmtSecs, quantity, stepsText, sumMeasured, watchLabel } from './display'
+export { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtTime, fmtSecs, quantity, stepsText, sumMeasured, uniqueSteps, watchLabel } from './display'
 
 /** A file size: `512 B`, `1.0 KB`, `20 KB`, `1.2 MB`, `5.0 GB` (1024-based, one decimal under 10); `—` when not finite. */
 export function fmtBytes(n: number): string {
