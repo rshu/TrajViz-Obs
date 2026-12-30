@@ -1172,3 +1172,30 @@ test('Pi paged view overlay uses a clean localized title instead of leaking raw 
   overlayZh.component!.handleInput!('\x1b')
   await pendingZh
 })
+
+test('Pi step detail overlay uses a localized Step title and supports [/] step cycling across cited steps', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  const executed: string[] = []
+  h.backend.runtime.run = async <T>(argv: readonly string[]) => {
+    const idx = argv.indexOf('--step')
+    const step = idx >= 0 ? argv[idx + 1]! : '0'
+    executed.push(step)
+    return { text: `Step ${step} · assistant\nDetails for step ${step}` } as T
+  }
+  const pending = h.controller.present({ text: 'Step 66 · assistant\nInitial', step: 66 }, h.context, 'pane-detail', [54, 66, 76])
+  const firstOverlay = h.overlays.at(-1)!
+  const firstFrame = frame(firstOverlay.component!, 90)
+  expect(firstFrame.split('\n')[0]).toContain('TrajViz Obs · Step 66')
+  expect(firstFrame).toContain('[ Step 54')
+  expect(firstFrame).toContain('] Step 76')
+  firstOverlay.component!.handleInput!(']')
+  for (let i = 0; i < 100 && h.overlays.length < 3; i++) await Bun.sleep(5)
+  const secondOverlay = h.overlays.at(-1)!
+  const secondFrame = frame(secondOverlay.component!, 90)
+  expect(secondFrame.split('\n')[0]).toContain('TrajViz Obs · Step 76')
+  expect(secondFrame).toContain('[ Step 66')
+  secondOverlay.component!.handleInput!('\x1b')
+  await pending
+  expect(executed).toEqual(['76'])
+})

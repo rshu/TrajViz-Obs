@@ -54,12 +54,12 @@ export function clearInspection(inspection: Inspection, keepCursors = false): vo
 export function inspectionMode(snap: Snapshot, inspection: Inspection, tab: number): Inspection['mode'] {
   if (inspection.current && inspection.current.session !== sessionKey(snap)) clearInspection(inspection)
   const detail = currentSelection({ snap, inspection })?.detail
-  if (detail?.kind === 'view' && detail.returnTab === tab) return 'detail'
+  if ((detail?.kind === 'view' || detail?.kind === 'step') && detail.returnTab === tab) return 'detail'
   if (tab === 3 && detail?.kind !== 'step' && detail?.kind !== 'view') {
     if (detail) return detail.approval ? 'review' : 'detail'
     if (snap.issues.length > 1) return 'issues'
   }
-  return tab === 7 && detail?.kind === 'step' ? 'detail' : undefined
+  return undefined
 }
 
 export async function cancelInspection($: EngineInterface, inspection: Inspection, language?: Language): Promise<void> {
@@ -216,8 +216,7 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
     args = `auto_fix --issue ${id}`
   }
   inspection.current = entry
-  if (detail.step !== undefined) await writePaneTab($, 7)
-  else if (detail.kind === 'fix' || detail.kind === 'ai') await writePaneTab($, 3)
+  if (detail.kind === 'fix' || detail.kind === 'ai') await writePaneTab($, 3)
   $.ui.invalidate('ui.render')
   revealTop($)
   if (args) void runDetail($, props, entry, args, generation)
@@ -238,14 +237,18 @@ export function showView($: EngineInterface, props: Props, viewId: string, title
 
 export function activeViewDetail($: EngineInterface, props: Props, tab: number): RenderElement | null {
   const selected = currentSelection(props)
-  if (selected?.detail?.kind === 'view' && selected.detail.returnTab === tab) {
-    return detailBody($, props, -1, selected.detail)
+  const detail = selected?.detail
+  if (!detail || detail.returnTab !== tab) return null
+  if (detail.kind === 'view') return detailBody($, props, -1, detail)
+  if (detail.kind === 'step') {
+    const match = detail.issueKey ? issueCursorKeys(props.snap.issues).indexOf(detail.issueKey) : -1
+    return detailBody($, props, match, detail)
   }
   return null
 }
 
 export function issueLink($: EngineInterface, props: Props, index: number, primary = false): RenderElement {
-  const { Button, Text, Box } = props.els
+  const { Button, Text } = props.els
   const issue = localizedIssue(props.language, props.snap.issues[index]!)
   const { mark, tone } = findingSignal(issue, props.colorless, props.language)
   const label = displayText(issueLabel(issue, index, !props.pinned)).replace(/\s+/g, ' ')
@@ -456,7 +459,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
     {snap.bottlenecks.length ? <Box flexDirection="column">
       <SectionHeading els={props.els} title={tr(props.language, 'Bottlenecks')} width={cols} colorless={ascii} />
       {snap.bottlenecks.map((b, i) => <Button key={`bottleneck:${i}`} plain label={tr(props.language, `Step ${b.step}`)} onPress={() => showStep($, props, b.step, -1, undefined, 3)}>
-        <Box><Text wrap="wrap"><Text color="permission">{tr(props.language, 'Step ' + b.step)}</Text>{'  '}<Text color="warning" weight="semibold">{fmtSecs(b.duration_s)}</Text>{'  ' + b.title}<Text dimColor>{[b.cause, b.detail].filter(part => part && !b.title.includes(part)).map(part => ' · ' + part).join('')}</Text></Text></Box>
+        <Text wrap="wrap"><Text color="permission">{tr(props.language, 'Step ' + b.step)}</Text>{'  '}<Text color="warning" weight="semibold">{fmtSecs(b.duration_s)}</Text>{'  ' + b.title}<Text dimColor>{[b.cause, b.detail].filter(part => part && !b.title.includes(part)).map(part => ' · ' + part).join('')}</Text></Text>
       </Button>)}
     </Box> : null}
   </Box>

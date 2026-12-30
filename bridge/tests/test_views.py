@@ -181,9 +181,26 @@ def test_chart_views_draw_series_and_bars(synthetic_run, tmp_artifacts):
     assert [line.split()[0] for line in pressure["inline"]["series"].splitlines()[:2]] == ["main", "Worker"]
     tools = view_payload(synthetic_run, "tool_usage", {}, limit=2, offset=1, out_dir=tmp_artifacts, inline_json=False)
     bars = tools["inline"]["series"].splitlines()
-    data = synthetic_run.view("tool_usage").data["tools"]
+    data = sorted(synthetic_run.view("tool_usage").data["tools"], key=lambda row: row["calls"], reverse=True)
     assert len(bars) == 4 and bars[0].startswith(data[1]["tool"]) and bars[0].endswith(f" {data[1]['calls']}")
     assert "█" in bars[0] and bars[-1] == f"rows 2–3 of {len(data)}"
+
+
+def test_compact_terminal_projections_for_tool_usage_hotspots_and_swimlane(synthetic_run, tmp_artifacts):
+    ranked = views_cmd._bars([{"tool": "Skill", "calls": 1}, {"tool": "grep", "calls": 93}, {"tool": "Read", "calls": 75}],
+                             "tool", "calls", limit=3, offset=0)
+    assert [line.split()[0] for line in ranked.splitlines()[:3]] == ["grep", "Read", "Skill"]
+    hotspots = view_payload(synthetic_run, "hotspots", {}, limit=10, offset=0, out_dir=tmp_artifacts, inline_json=False)
+    hot_table = hotspots["inline"]["table"]
+    assert "| Rank | Step | Time | Tokens | Cache | Tools |" in hot_table
+    assert "tokens_per_sec" not in hot_table
+    swimlane = view_payload(synthetic_run, "agent_swimlane", {}, limit=10, offset=0, out_dir=tmp_artifacts, inline_json=False)
+    lane_table = swimlane["inline"]["table"]
+    assert "| Agent | Span | Steps | Tools | Tokens |" in lane_table
+    assert '"segments"' not in lane_table and "color_index" not in lane_table
+    dq = view_payload(synthetic_run, "data_quality", {}, limit=20, offset=0, out_dir=tmp_artifacts, inline_json=False)
+    dq_table = dq["inline"]["table"]
+    assert "| tokens.total |" in dq_table and '{"tokens.total"' not in dq_table
 
 
 def test_view_payload_inline_json_and_size_cap(fixture_run, tmp_artifacts, monkeypatch):

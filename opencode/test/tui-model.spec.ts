@@ -612,3 +612,14 @@ test('issueSteps deduplicates citations, workflow tables left-align text columns
   expect(agentText).toContain('个工具')
   expect(agentText).not.toContain('Spawned at step')
 })
+
+test('resultTitle formats clean bilingual titles without leaking CLI flags or session paths', async () => {
+  const { resultTitle } = await import('../src/tui-model.js')
+  expect(resultTitle('step 66 --session "/Users/secret/run.jsonl"')).toBe('Step 66')
+  expect(resultTitle('step 66 --session "/Users/secret/run.jsonl"', 'zh-CN')).toBe('步骤 66')
+  expect(resultTitle('view workflow --session "/Users/secret/run.jsonl" --limit 25 --offset 0')).toBe('Full timeline')
+  expect(resultTitle('view tool_usage --session "/Users/secret/run.jsonl"', 'zh-CN')).toBe('完整工具排名')
+  expect(resultTitle('auto_fix --issue 5')).toBe('Fix preview #5')
+  expect(resultTitle('auto_fix --issue 5', 'zh-CN')).toBe('修复预览 #5')
+  expect(resultTitle('view hotspots --session "/Users/secret/run.jsonl"')).not.toContain('/Users/secret')
+})

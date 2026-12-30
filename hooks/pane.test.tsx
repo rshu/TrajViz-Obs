@@ -1222,7 +1222,7 @@ test('select a finding and walk its citations beyond the recent timeline without
   expect((await ui.find({ key: 'evidence' }))?.props).toMatchObject({ hotkey: 'e', label: 'Step 0' })
   await ui.press({ key: 'evidence' })
   await h.clock.settle()
-  expect((await ui.find({ key: 'tab:7' }))?.props.variant).toBe('primary')
+  expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
   expect(await ui.find({ type: 'Text', text: command })).toBeDefined()
   expect(await ui.find({ key: 'step-prev' })).toBeUndefined()
   await ui.press({ key: 'step-next' })
@@ -1777,5 +1777,38 @@ test('duplicate issue steps deduplicate for citation cycling, Chinese step lists
   expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('步骤 97')
   await ui.press({ key: 'citation-next' })
   expect((await ui.find({ key: 'evidence' }))?.props.label).toBe('步骤 115')
+  await ui.unmount()
+})
+
+test('Claude Code binds Data quality to v instead of host-reserved q, tail-elides long file paths, and keeps origin tab on step drill-down', async ($, on) => {
+  const longPath = '/Users/example/Documents/GitHub/TrajViz-Obs/bridge/trajviz_obs/issue_commands.py'
+  const snap = {
+    ...PARTIAL_SNAPSHOT,
+    availability: { ...PARTIAL_SNAPSHOT.availability, file_interactions: { status: 'available' as const, basis: 'source_records' as const } },
+    files: { ...SNAPSHOT.files, top: [{ file: longPath, reads: 8, writes: 0 }] },
+    agents: [SNAPSHOT.agents[0]!, { ...SNAPSHOT.agents[1]!, spawned_by_step: 6 }],
+  }
+  const h = host(on, [snap])
+  h.responses.step = { text: 'Step 6 · Spawn', step: 6, inline: { data: {} } }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 80, 'full', 34))
+  // Overview Partial data / Data quality must bind 'v', never 'q' (host fullscreen quit).
+  const dqOverview = await ui.find({ key: 'data-quality' })
+  expect(dqOverview?.props.hotkey).toBe('v')
+  // Tab 2 tail-elides long absolute paths so rows stay scannable as a compact table.
+  await ui.press({ key: 'tab:2' })
+  expect((await ui.find({ type: 'Markdown' }))?.text).toContain('.../TrajViz-Obs/bridge/trajviz_obs/issue_commands.py')
+  // Tab 4 Patterns Data quality also binds 'v', never 'q'.
+  await ui.press({ key: 'tab:4' })
+  const dqPattern = await ui.find({ key: 'pattern-action:0:data_quality' })
+  if (dqPattern) expect(dqPattern.props.hotkey).toBe('v')
+  const allButtons = await ui.findAll({ type: 'Button' })
+  expect(allButtons.some(b => b.props.hotkey === 'q')).toBe(false)
+  // Step drill-down from Tab 5 keeps Tab 5 highlighted instead of jumping to Tab 7.
+  await ui.press({ key: 'tab:5' })
+  await ui.press({ key: 'spawn:agent-7b2e:6' })
+  expect((await ui.find({ key: 'tab:5' }))?.props.variant).toBe('primary')
+  expect((await ui.find({ key: 'tab:7' }))?.props.variant).not.toBe('primary')
   await ui.unmount()
 })

@@ -1,4 +1,39 @@
 import { parseArgs, quoteArgument, tokenize } from '../hooks/lib/args.js'
+import { tr, type Language } from './language.js'
+
+const VIEW_TITLES: Record<string, string> = {
+  workflow: 'Full timeline',
+  tool_usage: 'Full tool ranking',
+  tool_outcomes: 'Full tool ranking',
+  agent_swimlane: 'Agent swimlane',
+  hotspots: 'Hotspots',
+  data_quality: 'Data quality',
+  issues: 'All issues',
+}
+
+/** Human-readable localized title for a bridge command result, without raw flags or file paths. */
+export function resultTitle(args: string, language?: Language): string {
+  const { sub, positional, flags } = parseArgs(args)
+  if (!sub || sub === 'overview') return tr(language, 'Overview')
+  if (sub === 'step' && positional[0] && /^\d+$/.test(positional[0])) return tr(language, 'Step ' + positional[0])
+  if (sub === 'view' && positional[0]) return tr(language, VIEW_TITLES[positional[0]] ?? positional[0].replaceAll('_', ' '))
+  if (sub === 'timeline') return tr(language, 'Full timeline')
+  if (sub === 'issues') return tr(language, 'Issues')
+  if (sub === 'patterns') return tr(language, 'Patterns')
+  if (sub === 'agents') return tr(language, 'Agents')
+  if (sub === 'context') return tr(language, 'Context')
+  if (sub === 'sessions') return tr(language, 'Sessions')
+  if (sub === 'analyze') return tr(language, 'AI analysis')
+  if (sub === 'auto_fix') {
+    const issue = typeof flags.issue === 'string' && /^\d+$/.test(flags.issue) ? flags.issue
+      : positional[0]?.startsWith('#') && /^\d+$/.test(positional[0].slice(1)) ? positional[0].slice(1) : ''
+    return tr(language, 'Fix preview') + (issue ? ' #' + issue : '')
+  }
+  if (sub === 'dashboard') return tr(language, 'Dashboard')
+  if (sub === 'doctor') return tr(language, 'Doctor')
+  if (sub === 'help') return tr(language, 'Help')
+  return tr(language, [sub, ...positional].filter(Boolean).join(' ') || 'Result')
+}
 
 export const PAGED_COMMANDS = ['view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline']
 type ResultPage = { label: string; previous?: string; next?: string }

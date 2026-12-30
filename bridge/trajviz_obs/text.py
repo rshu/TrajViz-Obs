@@ -191,6 +191,43 @@ def _workflow_line(row: dict) -> dict:
     }
 
 
+def _hotspot_line(row: dict) -> dict:
+    """Compact ranked hotspot row for terminals; full metrics stay in JSON."""
+    ratio = row.get("cache_ratio")
+    cache = f"{ratio * 100:.0f}%" if type(ratio) in (int, float) and math.isfinite(ratio) else UNKNOWN
+    calls = row.get("tool_calls")
+    errors = row.get("errors")
+    tools = _num(calls)
+    if type(errors) is int and errors > 0:
+        tools = f"{tools} ({errors} failed)"
+    return {
+        "Rank": str(row.get("list") or UNKNOWN).replace("_", " "),
+        "Step": row.get("index"),
+        "Time": _duration(row.get("duration")),
+        "Tokens": _num(row.get("tokens_total")),
+        "Cache": cache,
+        "Tools": tools,
+    }
+
+
+def _swimlane_line(row: dict) -> dict:
+    """Compact agent swimlane summary for terminals; raw segments stay in JSON."""
+    segments = [s for s in (row.get("segments") or []) if isinstance(s, dict)]
+    starts = [s["start"] for s in segments if type(s.get("start")) is int]
+    ends = [s["end"] for s in segments if type(s.get("end")) is int]
+    span = f"#{min(starts)}–#{max(ends)}" if starts and ends else UNKNOWN
+    steps = sum(s["steps"] for s in segments if type(s.get("steps")) is int)
+    tools = sum(s["tool_calls"] for s in segments if type(s.get("tool_calls")) is int)
+    tokens = sum(s["tokens"] for s in segments if type(s.get("tokens")) is int)
+    return {
+        "Agent": _clip(row.get("label") or row.get("id") or UNKNOWN, 28),
+        "Span": span,
+        "Steps": _num(steps) if segments else UNKNOWN,
+        "Tools": _num(tools) if segments else UNKNOWN,
+        "Tokens": _num(tokens) if segments else UNKNOWN,
+    }
+
+
 def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | None = None) -> str:
     """Rows ``offset`` to ``offset + limit`` as a markdown table over the union of their keys (first-seen order),
     nested values as JSON, then a ``rows N–M of T`` footer."""
@@ -201,6 +238,10 @@ def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | No
         return f"rows 0 of {len(rows)}"
     if view_id == "workflow":
         page = [_workflow_line(row) for row in page]
+    elif view_id == "hotspots":
+        page = [_hotspot_line(row) for row in page]
+    elif view_id == "agent_swimlane":
+        page = [_swimlane_line(row) for row in page]
     keys = list(dict.fromkeys(k for row in page for k in row))
     # Keep internal identifiers in the saved view and JSON responses. Only show
     # the judgment column when at least one issue on this page has a judgment.

@@ -229,7 +229,8 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
   const focusFirst = e.surface === 'terminal' && !e.props.isFocused
   const quality = qualitySummary(snap, b.language)
   const partial = summary && quality === '! ' + tr(b.language, 'Partial data')
-  const qualityAction = partial ? <Button key="data-quality" hotkey="q" label={tr(b.language, 'Partial data')}
+  // Claude Code reserves 'q' in fullscreen panes; bind Data quality to 'v' instead.
+  const qualityAction = partial ? <Button key="data-quality" hotkey="v" label={tr(b.language, 'Partial data')}
     dimColor plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} /> : undefined
   const title = displayText(snap.title ?? '').replace(/\s+/g, ' ').trim()
   const identity = !pinned && (!short || (summary && e.props.scroll.bodyRows >= 16))
@@ -278,7 +279,7 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
         </Box>}
         {quality && !partial ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
           <Text color="warning" wrap="wrap">{quality}</Text>
-          <Button key="data-quality" hotkey="q" label={tr(b.language, 'Data quality')} plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} />
+          <Button key="data-quality" hotkey="v" label={tr(b.language, 'Data quality')} plain onPress={() => showView($, b, 'data_quality', 'Data quality', 1)} />
         </Box> : null}
       </Box>
       {summary && e.props.scroll.bodyRows >= 18 ? activityBody($, b) : null}
@@ -290,6 +291,19 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
       {!summary && !short && columns < NARROW_COLUMNS ? <Text dimColor>{tr(b.language, DRAG_TEXT)}</Text> : null}
     </Box>
   )
+}
+
+/** Keep the filename and deepest parent segments when a full path would wrap mid-name. */
+function elidePath(file: string, budget: number): string {
+  if (displayWidth(file) <= budget || !file.includes('/')) return file
+  const parts = file.split('/')
+  let tail = parts.at(-1) ?? file
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const candidate = parts[i] + '/' + tail
+    if (displayWidth(candidate) + 4 > budget) break
+    tail = candidate
+  }
+  return displayWidth(tail) + 4 <= budget ? '.../' + tail : clipCells(tail, budget)
 }
 
 /** Tab 2: the totals, one bar per tool, the files touched and the skills used. */
@@ -315,7 +329,7 @@ function toolsBody($: EngineInterface, b: Body): RenderElement {
           right={!unavailableView(snap, 'file_interactions') ? uiText(language, quantity(files.unique, 'file')) : undefined} />
         {snap.availability?.file_interactions?.status === 'partial' ? <Text dimColor>{tr(language, 'Partial evidence: file counts reflect recorded activity.')}</Text> : null}
         <Text dimColor>{unavailableView(snap, 'file_interactions') ? tr(language, 'File activity unavailable: tool inputs were not recorded.') : language === 'zh-CN' ? `读取 ${fmtInt(files.reads)} 次 · 写入 ${fmtInt(files.writes)} 次 · 搜索 ${fmtInt(files.searches)} 次` : `${quantity(files.reads, 'read')} · ${quantity(files.writes, 'write')} · ${quantity(files.searches, 'search', 'searches')}`}</Text>
-        {!unavailableView(snap, 'file_interactions') && files.top.length ? MdTable({ els, language, rows: files.top, columns: FILE_COLUMNS, limit: files.top.length, width: columns }) : null}
+        {!unavailableView(snap, 'file_interactions') && files.top.length ? MdTable({ els, language, rows: files.top.map(row => ({ ...row, file: elidePath(row.file, Math.max(20, columns - 25)) })), columns: FILE_COLUMNS, limit: files.top.length, width: columns }) : null}
       </Box>
       {skills.length ? <Box flexDirection="column">
         <SectionHeading els={els} title={tr(language, 'Skills')} width={columns} right={uiText(language, quantity(skills.length, 'skill'))} tone="permission" colorless={colorless} />
@@ -368,7 +382,7 @@ function patternsBody($: EngineInterface, b: Body): RenderElement {
             {s.actions.map(action => {
               const viewId = action.command.startsWith('view ') ? action.command.slice(5).trim() : ''
               if (!viewId) return null
-              const hotkey = viewId === 'hotspots' ? 'h' : viewId === 'data_quality' ? 'q' : undefined
+              const hotkey = viewId === 'hotspots' ? 'h' : viewId === 'data_quality' ? 'v' : undefined
               const label = tr(b.language, action.label)
               return <Button key={`pattern-action:${rank}:${viewId}`} label={label}
                 {...(hotkey ? { hotkey } : {})} onPress={() => showView($, b, viewId, action.label, 4)}>{hotkey ? hotkey + ' ' + label : label}</Button>
@@ -456,7 +470,7 @@ function contextBody({ els, e, snap, columns, usage, colorless, pinned, language
       <Box flexDirection="column">
         <SectionHeading els={els} title={tr(language, 'Context window')} width={columns} right={window} colorless={colorless} />
         {columns < displayWidth(window) + 14 ? <Text dimColor>{window}</Text> : null}
-        <Box flexDirection="row" justifyContent="space-between" columnGap={2} flexWrap="wrap">
+        <Box flexDirection="row" columnGap={4} flexWrap="wrap">
           {measures.map(([label, value]) => <Box flexDirection="column">
             <Text dimColor>{label}</Text><Text weight="bold">{value}</Text>
           </Box>)}

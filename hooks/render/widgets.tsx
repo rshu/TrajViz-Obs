@@ -555,13 +555,20 @@ export function ContextBlock({ els, surface, snap, columns, colorless, language 
   const c = snap.series.context
   const window = snap.context.window
   const capacity = window !== null && window > 0 && Number.isFinite(window) ? window : undefined
+  const compactions = c.compactions.length
+    ? (language === 'zh-CN' ? '压缩轮次 ' : 'compactions at turns ') + list(c.compactions)
+    : undefined
+  const scope = !capacity && snap.counts.agents > 1
+    ? (language === 'zh-CN' ? '仅主智能体序列' : 'main-agent series')
+    : undefined
+  const caption = [scope, compactions].filter(Boolean).join(' · ') || undefined
   return SparklineBlock({
     els,
     surface,
     colorless,
     language,
-    label: language === 'zh-CN' ? capacity ? '上下文占用' : '相对上下文用量' : capacity ? 'context occupancy' : 'context tokens · relative',
-    caption: c.compactions.length ? (language === 'zh-CN' ? '压缩轮次 ' : 'compactions at turns ') + list(c.compactions) : undefined,
+    label: language === 'zh-CN' ? (capacity ? '上下文占用' : '相对上下文用量') : (capacity ? 'context occupancy' : 'context tokens · relative'),
+    caption,
     key: 'context',
     values: c.occupancy,
     capacity,
@@ -850,11 +857,11 @@ export function MdTable({ els, rows, columns, limit, width, language }: { langua
   const singleWidth = [headers, ...shown].every(row => row.every(cell => /^[\x20-\x7e—]*$/.test(cell)))
   const more = rows.length - shown.length
   if (width !== undefined && (!singleWidth || cells > Math.max(1, width))) return (
-    <Box key="records" flexDirection="column" gap={1}>
+    <Box key="records" flexDirection="column" gap={0}>
       {shown.map((row, i) => (
-        <Box flexDirection="column" {...(width >= 44 ? { borderStyle: 'round', borderDimColor: true, paddingX: 1 } : {})}>
+        <Box flexDirection="column" marginBottom={i + 1 < shown.length ? 1 : 0}>
           <Text color="permission" weight="semibold" wrap="wrap">{`${i + 1}. ${headers[0]}: ${row[0]}`}</Text>
-          <Box flexDirection="row" flexWrap="wrap" columnGap={2} paddingLeft={width >= 44 ? 0 : 2}>
+          <Box flexDirection="row" flexWrap="wrap" columnGap={2} paddingLeft={2}>
             {headers.slice(1).map((header, index) => {
               const value = row[index + 1]!
               const isErr = (columns[index + 1] === 'errors' || columns[index + 1] === 'observed_errors') && value !== '0' && value !== '—'

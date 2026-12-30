@@ -17,7 +17,7 @@ import { horizontalRule, lineGaugeParts } from './shared/tui-widgets.js'
 import { FrameBox, phaseRatio, scrollbarOptions, SectionBand } from './tui-frame.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, watchLabel, duration, errorMessage as errorText, failures, tokenBreakdown, terminalTabs, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, watchLabel, duration, errorMessage as errorText, failures, tokenBreakdown, terminalTabs, quantity, resultNavigation, resultTitle, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, metricTone, resultFragments, type Tone } from './presentation.js'
 import { detailActions, ShortcutGuide, TerminalToolbar } from './tui-shortcuts.js'
 import { TerminalActivity, TerminalHealth } from './tui-health.js'
@@ -375,7 +375,7 @@ export function setup(context: Plugin.Context): () => void {
           const bordered = () => terminal().height >= 22 && terminal().width >= 48
           const tight = () => terminal().height < 24
           const accentTone = (): Tone => action === 'cleanup' ? 'danger' : fix || action === 'update' ? 'warning' : 'info'
-          const ruleW = () => Math.max(8, width() - (bordered() ? 2 : 0))
+          const ruleW = () => measured() ? measured() + 2 : Math.max(8, width() - (bordered() ? 2 : 0))
           return <FrameBox mode={bordered() ? 'rounded' : 'none'} color={palette().tone(accentTone())} ascii={palette().ascii}
             gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
             <box flexDirection="column" flexShrink={0}>
@@ -393,7 +393,7 @@ export function setup(context: Plugin.Context): () => void {
               <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
               <box flexDirection="row" flexWrap="wrap" gap={2}>
                 <Action label="x Cancel" tone="muted" run={controls.cancel} />
-                <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'r Run'} tone={accentTone()} run={accept} />
+                <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : action === 'install' ? 'y Install' : action === 'cleanup' ? 'y Remove copy' : 'y Run'} tone={accentTone()} run={accept} />
               </box>
               <Text muted>{lang() === 'zh-CN' ? 'Enter/y 确认 · Esc/n/x 取消 · ↑↓ j/k PgUp/PgDn 滚动' : 'Enter/y accept · Esc/n/x cancel · ↑↓ j/k PgUp/PgDn scroll'}</Text>
             </box>
@@ -518,7 +518,7 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'home', title: 'Start of result', run: () => scroll?.scrollTo(0) },
       { bind: 'end', title: 'End of result', run: () => scroll?.scrollTo(scroll.scrollHeight) },
     ] }))
-    const ruleW = () => Math.max(8, width() - (bordered() ? 2 : 0))
+    const ruleW = () => measured() ? measured() + 2 : Math.max(8, width() - (bordered() ? 2 : 0))
     const canOpenPane = () => !job()?.pending && !!active() && job()?.sessionID !== 'home'
     const progressRatio = () => job()?.pending ? phaseRatio(job()?.text) : null
     const progressParts = () => lineGaugeParts(progressRatio(), Math.min(28, Math.max(8, width() - 6)), palette().ascii)
@@ -527,7 +527,7 @@ export function setup(context: Plugin.Context): () => void {
       gap={tight() ? 0 : 1} padding={tight() ? 0 : 1} paddingX={1}>
       <box flexDirection="column" flexShrink={0}>
         <text fg={palette().tone(job()?.pending ? 'info' : job()?.error ? 'danger' : 'neutral')} wrapMode="word">
-          <b>{chartLabel((job()?.pending ? (palette().ascii ? '... ' : statusIcon('pending') + ' ') : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
+          <b>{chartLabel((job()?.pending ? (palette().ascii ? '... ' : statusIcon('pending') + ' ') : '') + 'TrajViz Obs · ' + resultTitle(job()?.args || 'overview', lang()), width() - Bun.stringWidth(elapsed()), palette().ascii) + elapsed()}</b>
         </text>
         <Show when={page()?.previous || page()?.next}><Text muted>{localizedPageLabel(lang(), page()!.label)}</Text></Show>
         <text fg={palette().muted} wrapMode="none" truncate>{horizontalRule(ruleW(), palette().ascii)}</text>
@@ -1092,14 +1092,18 @@ export function setup(context: Plugin.Context): () => void {
       if (lang() === 'zh-CN') {
         const available = width() - Bun.stringWidth(width() >= 34 ? '已聚焦 · ? 按键' : '? 按键')
         const escape = width() < 24 ? ' · Esc' : ' · Esc 输入'
-        const extra = state.tab === 2 && nav.rows().length > 1 ? ' · j/k 问题' : ' · Tab 切换'
-        const hint = escape + (Bun.stringWidth(escape + extra) <= available ? extra : '')
+        const issueHint = state.tab === 2 && nav.rows().length > 1
+          ? (Bun.stringWidth(escape + ' · j/k 问题 · ↑↓ 滚动') <= available ? ' · j/k 问题 · ↑↓ 滚动' : ' · j/k 问题')
+          : ' · Tab 切换'
+        const hint = escape + (Bun.stringWidth(escape + issueHint) <= available ? issueHint : '')
         return hint + (Bun.stringWidth(hint + time) <= available ? time : '')
       }
       const available = width() - (width() >= 34 ? 'Focused · ? Keys' : '? Keys').length
       const escape = width() < 24 ? ' · Esc' : ' · Esc prompt'
-      const extra = state.tab === 2 && nav.rows().length > 1 ? ' · j/k issues' : ' · Tab switch'
-      const hint = escape + (escape.length + extra.length <= available ? extra : '')
+      const issueHint = state.tab === 2 && nav.rows().length > 1
+        ? (escape.length + ' · j/k issues · ↑↓ scroll'.length <= available ? ' · j/k issues · ↑↓ scroll' : ' · j/k issues')
+        : ' · Tab switch'
+      const hint = escape + (escape.length + issueHint.length <= available ? issueHint : '')
       return hint + (hint.length + time.length <= available ? time : '')
     }
     onMount(() => {
@@ -1220,7 +1224,7 @@ export function setup(context: Plugin.Context): () => void {
             <Text muted>{lang() === 'zh-CN' ? 'Esc 输入 · c 取消' : 'Esc prompt · c cancel'}</Text>
           </FrameBox>
         </Show>
-        <Show when={known() && [1,4,5].includes(state.tab)}>
+        <Show when={known() && (state.tab === 1 || state.tab === 4 || (state.tab === 5 && (known()!.context.window != null || rows() >= 22)))}>
           <FrameBox mode={framedTabChart() ? 'rounded' : 'none'} color={palette().muted} ascii={palette().ascii}
             title={framedTabChart() ? tabChartTitle() : undefined} titleColor={palette().tone('info')}>
             <TerminalCharts lang={lang()} snapshot={known()!} width={framedTabChart() ? Math.max(8, width() - 4) : width()} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()} onRun={args => nav.run(args)}/>

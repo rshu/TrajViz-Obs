@@ -3,8 +3,8 @@ import path from 'node:path'
 import { VERSION, copyToClipboard, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type OverlayHandle } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
-import { resultNavigation, type PageRequest } from '../../shared/result-page.js'
-import { autoFixId, CANCELLED, issueNumber } from '../../hooks/lib/display.js'
+import { resultNavigation, resultTitle, type PageRequest } from '../../shared/result-page.js'
+import { autoFixId, CANCELLED, issueNumber, uniqueSteps } from '../../hooks/lib/display.js'
 import { Backend } from './backend.js'
 import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
@@ -17,24 +17,6 @@ import { formatTables } from '../../shared/terminal-tables.js'
 import { horizontalRule, lineGaugeParts, scrollbarColumn } from '../../shared/tui-widgets.js'
 import { liveStatus } from '../../shared/statusline.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
-
-const VIEW_TITLES: Record<string, string> = {
-  workflow: 'Full timeline',
-  agent_swimlane: 'Agent swimlane',
-  hotspots: 'Hotspots',
-  data_quality: 'Data quality',
-  issues: 'All issues',
-  tool_outcomes: 'Full tool ranking',
-}
-
-function pageTitle(args: string, language?: Language): string {
-  const { sub, positional } = parseArgs(args)
-  if (sub === 'view' && positional[0]) return tr(language, VIEW_TITLES[positional[0]] ?? positional[0].replaceAll('_', ' '))
-  if (sub === 'timeline') return tr(language, 'Full timeline')
-  if (sub === 'issues') return tr(language, 'Issues')
-  if (sub === 'sessions') return tr(language, 'Sessions')
-  return tr(language, [sub, ...positional].filter(Boolean).join(' ') || 'Result')
-}
 
 export type RefreshOutcome = 'success' | 'error' | 'cancelled'
 
@@ -52,12 +34,12 @@ class ResultPane implements Component {
     readonly rows: () => number,
     readonly changed: () => void = () => {},
     readonly title = 'TrajViz Obs · ↑↓ scroll',
-    readonly controls: { language?: Language; theme?: Theme; table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void>; progress?: boolean; back?: boolean } = {},
+    readonly controls: { language?: Language; theme?: Theme; table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; step?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void>; progress?: boolean; back?: boolean } = {},
   ) {}
   invalidate(): void {}
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
-    const { approve, guardEnter, copy, page } = this.controls
+    const { approve, guardEnter, copy, page, step } = this.controls
     const explicit = this.visible && !isKeyRepeat(data)
     if (matchesKey(data, Key.escape) || matchesKey(data, 'q') || (!approve && matchesKey(data, 'x')) || (approve && matchesKey(data, 'n'))) this.close()
     else if (this.controls.back && matchesKey(data, 'b')) {
@@ -68,6 +50,8 @@ class ResultPane implements Component {
       if (!guardEnter || matchesKey(data, 'y') || (this.atEnd && this.armedVisible)) approve()
       else if (!this.atEnd) this.offset += Math.max(1, this.rows() - 3)
       else this.armed = true
+    } else if (step && explicit && (data === '[' || matchesKey(data, Key.leftbracket) || data === ']' || matchesKey(data, Key.rightbracket))) {
+      step(data === '[' || matchesKey(data, Key.leftbracket) ? 'previous' : 'next')
     } else if (page && explicit && (matchesKey(data, 'b') || matchesKey(data, 'n'))) {
       page(matchesKey(data, 'b') ? 'previous' : 'next')
     } else if (copy && explicit && matchesKey(data, 'c') && this.copyStatus !== 'copying') {
@@ -439,7 +423,7 @@ export class Controller {
       if (this.progressToken === token) { this.closeProgress = undefined; this.progressRender = undefined; this.progressToken = undefined }
     })
   }
-  async present(result: CommandResult, ctx: ExtensionContext, overlay: boolean | 'pane-detail' = false): Promise<void> {
+  async present(result: CommandResult, ctx: ExtensionContext, overlay: boolean | 'pane-detail' = false, steps?: number[]): Promise<void> {
     if (this.closed) return
     if (ctx.mode === 'tui') {
       if (result.pane) { this.openPane(ctx); return }
@@ -465,7 +449,7 @@ export class Controller {
       }
       const session = ctx.sessionManager.getSessionId()
       while (!this.closed && session === ctx.sessionManager.getSessionId()) {
-        const request = await this.presentPage(result, ctx, session, overlay === 'pane-detail')
+        const request = await this.presentPage(result, ctx, session, overlay === 'pane-detail', steps)
         if (!request || this.closed || session !== ctx.sessionManager.getSessionId()) return
         const pending = this.execute(request.args, ctx)
         this.openProgress(ctx)
@@ -476,13 +460,19 @@ export class Controller {
     } else if (ctx.hasUI) ctx.ui.notify(result.text, result.outcome === 'error' ? 'error' : 'info')
     // Print/JSON have no command-result UI. Keep their protocol stdout untouched.
   }
-  private presentPage(result: CommandResult, ctx: ExtensionContext, session: string, fromPane: boolean) {
-    const { fixReview: review, answer, page } = result
+  private presentPage(result: CommandResult, ctx: ExtensionContext, session: string, fromPane: boolean, citations?: number[]) {
+    const { fixReview: review, answer, page, step } = result
     const language = this.state.language
     const zh = language === 'zh-CN'
     const t = (name: string) => tr(language, name)
     const back = fromPane && !page && !review && !answer
     const nav = page && resultNavigation(page.args, result.data, page.back)
+    const snap = this.state.snapshot && !this.state.snapshot.empty ? this.state.snapshot : undefined
+    const cited = citations?.length ? uniqueSteps(citations) : undefined
+    const stepPos = step !== undefined && cited ? cited.indexOf(step) : -1
+    const lastStep = snap?.timeline.at(-1)?.step
+    const prevStep = step === undefined ? undefined : stepPos >= 0 ? cited![stepPos - 1] : step > 0 ? step - 1 : undefined
+    const nextStep = step === undefined ? undefined : stepPos >= 0 ? cited![stepPos + 1] : lastStep !== undefined && step < lastStep ? step + 1 : undefined
     return ctx.ui.custom<PageRequest | undefined>((tui, theme, _keys, done) => {
       const current = () => !this.closed && session === ctx.sessionManager.getSessionId() && (!answer || answer.owner === session)
       const text = answer?.text ?? (review ? review.line : safeText(result.url ?? result.text))
@@ -494,17 +484,24 @@ export class Controller {
         : review ? review.dirty ? 'Copy instruction' : 'Copy launch command'
         : result.url ? 'Copy URL' : 'Copy result'
       const footer = [
+        prevStep !== undefined && `[ ${t('Step ' + prevStep)}`,
+        nextStep !== undefined && `] ${t('Step ' + nextStep)}`,
         back ? 'b ' + t('Back') : nav?.previous && 'b ' + t('Previous'),
         nav?.next && 'n ' + t(zh ? 'Next page' : 'Next'),
         copy && 'c ' + t(copyLabel), answer && '/obs last', t('Esc close'),
       ].filter(Boolean).join(' · ')
       const title = answer ? tr(language, { analyze: 'AI analysis', fixes: 'Fixes', label: 'Step labels' }[answer.feature])
-        : review ? t('Fix preview') : page ? pageTitle(page.args, language) : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
+        : review ? t('Fix preview') : step !== undefined ? t('Step ' + step) : page ? resultTitle(page.args, language) : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
+      const posBadge = cited && stepPos >= 0 && cited.length > 1 ? ` · ${stepPos + 1}/${cited.length}` : ''
       const heading = review?.dirty ? zh ? '只读预览 · ↑↓ 滚动' : 'Read-only preview · ↑↓ scroll'
-        : nav ? localizedPageLabel(language, nav.label) : zh ? '↑↓ 滚动 · Home/End' : '↑↓ scroll · Home/End'
+        : nav ? localizedPageLabel(language, nav.label) : (zh ? '↑↓ 滚动 · Home/End' : '↑↓ scroll · Home/End') + posBadge
+      const stepNav = prevStep !== undefined || nextStep !== undefined ? (direction: 'previous' | 'next') => {
+        const target = direction === 'previous' ? prevStep : nextStep
+        if (current() && target !== undefined) done({ args: `step ${target}${this.selectedArgs()}` })
+      } : undefined
       const pane = new ResultPane(() => current() ? result.text : zh ? '会话已切换。' : 'Session changed.', () => done(undefined),
         () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(), heading, {
-          language, theme, table: result.table, fixTheme: review?.dirty ? theme : undefined, copy, back,
+          language, theme, table: result.table, fixTheme: review?.dirty ? theme : undefined, copy, back, step: stepNav,
           page: nav?.previous || nav?.next ? direction => { if (current() && nav[direction]) done(nav[direction]) } : undefined,
         })
       return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, undefined, () => 'TrajViz Obs · ' + title)
@@ -519,7 +516,7 @@ export class Controller {
     if (!s) return ''
     return ' ' + quoteOption('session', s.selector) + (s.captureSessionID ? ' ' + quoteOption('session-id', s.captureSessionID) : '')
   }
-  private async inspect(ctx: ExtensionContext, action: 'evidence' | 'ask' | 'fix', issue: number | undefined, step?: number, fix?: number, title = ''): Promise<void> {
+  private async inspect(ctx: ExtensionContext, action: 'evidence' | 'ask' | 'fix', issue: number | undefined, step?: number, fix?: number, title = '', steps?: number[]): Promise<void> {
     if (this.closed || this.active) return
     const suffix = this.selectedArgs()
     let command: string
@@ -549,7 +546,7 @@ export class Controller {
     }
     const pending = this.execute(command, ctx, true)
     this.openProgress(ctx)
-    await this.present(await pending, ctx, action === 'evidence' ? 'pane-detail' : true)
+    await this.present(await pending, ctx, action === 'evidence' ? 'pane-detail' : true, action === 'evidence' ? steps : undefined)
   }
   openPane(ctx: ExtensionContext = this.ctx): void {
     if (this.closed || ctx.mode !== 'tui') return
@@ -615,7 +612,7 @@ export class Controller {
         inspect: (action, issue, step) => {
           const snap = this.state.snapshot
           if (!snap || snap.empty || !snap.issues.includes(issue)) return
-          void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title)
+          void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title, issue.steps)
             .catch(() => { if (!this.closed) this.notify(ctx, 'Could not show the selected issue. Refresh the pane.', 'error') })
         },
         selectTab: tab => { this.state.tab = tab; this.track('pane.tab') },

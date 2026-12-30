@@ -21,7 +21,7 @@ import type { PageRequest } from '../../shared/result-page.js'
 import type { UpdateResult } from './update.js'
 import { promptExplorerArgs } from '../../shared/prompt-capture.js'
 
-export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; fixReview?: { dirty: boolean; owner: string; line?: string }; retrySession?: string; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string; dashboardWarning?: boolean }
+export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; step?: number; table?: boolean; fixReview?: { dirty: boolean; owner: string; line?: string }; retrySession?: string; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string; dashboardWarning?: boolean }
 export type Actions = { language?: Language; watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult> }
 
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
@@ -93,7 +93,11 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     })
     return { text: lines.length ? ['Pi sessions, newest first:', ...lines, nextCue('sessions')].join('\n') : 'No saved Pi sessions for this project.', data: rows }
   }
-  if (sub === 'step') return written(await run(['step', ...(await source()).argv, '--step', positional[0]!]))
+  if (sub === 'step') {
+    const res = written(await run(['step', ...(await source()).argv, '--step', positional[0]!]))
+    const num = Number(positional[0])
+    return Number.isSafeInteger(num) && num >= 0 ? { ...res, step: num } : res
+  }
   if (sub === 'view' || TABS[sub]) {
     const page = pageArguments(flags)
     if (typeof page === 'string') return rejected(page)

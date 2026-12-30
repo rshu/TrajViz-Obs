@@ -22,7 +22,7 @@ import { issueNavigation, type IssueCursor } from '../tui-issues.js'
 import { detailActions, ShortcutGuide, TerminalToolbar } from '../tui-shortcuts.js'
 import {
   ASK_ISSUE, PAGED_COMMANDS, TABS, canReopen, commandDisplay, copyInTerminal, errorMessage, localTime,
-  metrics, modelCopyAction, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
+  metrics, modelCopyAction, resultNavigation, resultText, resultTitle, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
 } from '../tui-model.js'
 import { currentSession, registerCommands, terminalHost } from './host.js'
 import { TerminalController } from './controller.js'
@@ -382,7 +382,7 @@ const plugin: TuiPluginModule = {
           </Show>
           <Show when={titleVisible()}>
             <Show when={snapshot} fallback={
-              <text fg={color('info')}><b>TrajViz Obs · {safeText(args.trim() || parseArgs(args).sub)}</b></text>
+              <text fg={color('info')}><b>TrajViz Obs · {resultTitle(args, lang())}</b></text>
             }>
               <text fg={color(target ? 'warning' : 'muted')} wrapMode="none" truncate>
                 {t(target ? 'Saved session' : 'Current session')}{manual ? ' · ' + t('Manual refresh') : ''}{facts?.title ? ' · ' + safeText(facts.title).replace(/\s+/g, ' ').trim() : ''}

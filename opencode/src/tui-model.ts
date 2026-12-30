@@ -12,7 +12,7 @@ export { duration, watchLabel, qualitySummary }
 import type { EmptySnapshot, Issue, Snapshot } from './types.js'
 import { parseArgs, quoteOption, sessionOptions } from './shared/args.js'
 import type { Page } from './shared/result-page.js'
-export { PAGED_COMMANDS, resultPage, resultNavigation, type Page, type PageRequest } from './shared/result-page.js'
+export { PAGED_COMMANDS, resultPage, resultNavigation, resultTitle, type Page, type PageRequest } from './shared/result-page.js'
 
 export { TABS }
 export const COMPACT_TABS = ['Main', 'Tools', 'Issues', 'Pat', 'Agt', 'Ctx', 'Log'] as const
