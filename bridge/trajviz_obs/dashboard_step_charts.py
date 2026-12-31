@@ -5,11 +5,13 @@ from __future__ import annotations
 import inspect
 from dataclasses import replace
 from functools import wraps
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-import gradio as gr
-
 from .native_quality import distinct_lane_labels, project_dashboard_session
+
+if TYPE_CHECKING:
+    import gradio as gr
 
 # More than 3 stacked agent subplots exceed the chart viewport height and crush y-axes;
 # the agent scope dropdown above the charts isolates any individual agent cleanly.
@@ -70,6 +72,11 @@ def _stamp_token_chart(figure, revision):
 
 
 def mount_step_chart_scope(app: gr.Blocks) -> gr.State:
+    import gradio as gr
+
+    from .compat import load_plugins
+
+    load_plugins()
     from agent_trajviz.insight.session import session_from_run
     from agent_trajviz.insight.ui.shared import is_latest_run, safe_callback
 

@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     import gradio as gr
 
 _MAX_EXPANDED_TOOL_CHARS = 200_000
+_MAX_EXPANDED_TOTAL_CHARS = 2_000_000
+_EXPANDED_OVERFLOW_PREVIEW_CHARS = 500
 _EMPTY_CHART = {
     "token-chart": ("y", "No step token usage was recorded."),
     "duration-chart": ("y", "No step durations were recorded."),
@@ -1376,6 +1378,9 @@ def _normalize_pressure_chips(app: gr.Blocks) -> None:
 
 def _scope_overview_issues(app: gr.Blocks) -> None:
     """Use the displayed findings when a native action rebuilds Overview issues."""
+    from .compat import load_plugins
+
+    load_plugins()
     from agent_trajviz.insight.session import session_from_run
     from agent_trajviz.insight.ui import overview_tab, settings
 
@@ -1486,6 +1491,7 @@ def _bound_expanded_workflow(app: gr.Blocks) -> None:
         if not expanded:
             return native_render(steps)
         shown = []
+        budget_used = 0
         for step in steps:
             parts = []
             for part in step.get("parts", []):
@@ -1494,8 +1500,18 @@ def _bound_expanded_workflow(app: gr.Blocks) -> None:
                     for key in ("input", "output", "error"):
                         if key in part:
                             text = transcript._plain(part[key])
-                            if len(text) > _MAX_EXPANDED_TOOL_CHARS:
+                            if budget_used >= _MAX_EXPANDED_TOTAL_CHARS and len(text) > _EXPANDED_OVERFLOW_PREVIEW_CHARS:
+                                preview = text[:_EXPANDED_OVERFLOW_PREVIEW_CHARS]
+                                clipped[key] = (
+                                    preview
+                                    + f"\n... (truncated: expanded workflow {_MAX_EXPANDED_TOTAL_CHARS:,}-char page budget reached)"
+                                )
+                                budget_used += len(preview)
+                            elif len(text) > _MAX_EXPANDED_TOOL_CHARS:
                                 clipped[key] = text[:_MAX_EXPANDED_TOOL_CHARS] + "\n... (truncated at 200,000 chars)"
+                                budget_used += _MAX_EXPANDED_TOOL_CHARS
+                            else:
+                                budget_used += len(text)
                 parts.append({**part, **clipped} if clipped else part)
             shown.append({**step, "parts": parts})
         return native_render(shown, expanded=True).replace(

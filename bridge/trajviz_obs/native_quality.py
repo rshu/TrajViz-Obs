@@ -293,8 +293,9 @@ def _generation_metrics(steps):
     }
 
 
-def _project_row(row, step):
-    result = copy.deepcopy(row)
+def _project_row(row, step, *, _tool_duration_ms=None):
+    # Only top-level scalar fields are replaced; avoid deep-copying nested blocks across thousands of steps.
+    result = dict(row)
     fields = {"tokens_total": "total", "tokens_input": "input", "tokens_output": "output", "cache_read": "cache_read",
               "non_cache_tokens": "input", "tok_total": "total", "non_cache_tok": "input"}
     for key, token in fields.items():
@@ -311,10 +312,11 @@ def _project_row(row, step):
                 result[key] = None
     if any(not _outcome(call) for call in step.get("tool_calls", [])) and "errors" in result:
         result["observed_errors"], result["errors"] = result["errors"], None
-    from agent_trajviz.insight.metrics import tool_call_duration_ms
+    if _tool_duration_ms is None:
+        from agent_trajviz.insight.metrics import tool_call_duration_ms as _tool_duration_ms
 
     calls = step.get("tool_calls", [])
-    observed_clocks = sum(tool_call_duration_ms(call) is not None for call in calls)
+    observed_clocks = sum(_tool_duration_ms(call) is not None for call in calls)
     if calls and not observed_clocks:
         for key in ("tool_time_sum", "tool_time_ms"):
             if key in result:
@@ -458,13 +460,19 @@ class _Projection:
 
     @cached_property
     def message_rows(self):
+        from agent_trajviz.insight.metrics import tool_call_duration_ms
+
         steps = {step["index"]: step for step in self.steps}
-        return [_project_row(row, steps[row["index"]]) for row in self._original.message_rows]
+        return [_project_row(row, steps[row["index"]], _tool_duration_ms=tool_call_duration_ms)
+                for row in self._original.message_rows]
 
     @cached_property
     def step_analytics(self):
+        from agent_trajviz.insight.metrics import tool_call_duration_ms
+
         steps = {step["index"]: step for step in self.steps}
-        return [_project_row(row, steps[row["index"]]) for row in self._original.step_analytics]
+        return [_project_row(row, steps[row["index"]], _tool_duration_ms=tool_call_duration_ms)
+                for row in self._original.step_analytics]
 
     @cached_property
     def hotspots(self):
@@ -587,9 +595,12 @@ def project_dashboard_session(session):
     # initial chart packing consumes shown. Give the pinned source's full run
     # the same private view dispatch, without altering core .views() exports.
     if has_request_scope(session.run):
+        from .compat import inherit_truncated_run
+
         full = _DashboardTrajectory(**{field.name: getattr(session.run, field.name)
                                       for field in dataclass_fields(session.run)})
         inherit_request_scope(session.run, full)
+        inherit_truncated_run(session.run, full)
         session = replace(session, run=full)
     projection = project_analysis(run)
     shown = _DashboardTrajectory(**{field.name: getattr(run, field.name) for field in dataclass_fields(run)})
@@ -640,26 +651,10 @@ def project_view(run, view):
         return view
     direct = {"metrics": "metrics", "health": "verdicts", "data_quality": "data_quality", "agents": "agent_summaries",
               "steps": "message_rows", "step_analytics": "step_analytics", "hotspots": "hotspots"}
-    data = copy.deepcopy(getattr(projection, direct[view.id]) if view.id in direct else view.data)
-    steps = {step["index"]: step for step in run.steps}
-    if view.id == "summary":
-        data.update(tokens=copy.deepcopy(projection.metrics["tokens"]), data_quality=copy.deepcopy(projection.data_quality),
-                    wall_clock_s=projection.metrics.get("wall_clock"),
-                    tool_success_rate=projection.metrics.get("tool_success_rate"),
-                    output_tokens_per_sec=projection.metrics.get("output_tokens_per_sec"),
-                    health={row["metric"]: row["status"] for row in projection.verdicts},
-                    issues=len(projection.issues))
-    elif view.id == "issues":
+    if view.id == "issues":
         from agent_trajviz.views import _jsonable
 
         data = _jsonable(projection.issues)
-    elif view.id == "token_usage":
-        for row in data["steps"]:
-            step = steps[row["step"]]
-            for key, token in {"fresh_input": "input", "cache_read": "cache_read", "cache_write": "cache_write",
-                "output": "output", "reasoning": "reasoning", "total": "total", "usable_total": "total"}.items():
-                if not _observed(step, f"tokens.{token}"):
-                    row[key] = None
     elif view.id == "agent_tokens":
         from agent_trajviz.insight.chart_data import agent_tokens
 
@@ -669,14 +664,46 @@ def project_view(run, view):
             # steps, so their totals cannot identify how the components overlap.
             for row in data["agents"]:
                 row["segments"].update(fresh=row["input"], cache_write=row["cache_write"], output=row["output"])
+    elif view.id == "summary":
+        data = {
+            **view.data,
+            "tokens": dict(projection.metrics["tokens"]),
+            "data_quality": copy.deepcopy(projection.data_quality),
+            "wall_clock_s": projection.metrics.get("wall_clock"),
+            "tool_success_rate": projection.metrics.get("tool_success_rate"),
+            "output_tokens_per_sec": projection.metrics.get("output_tokens_per_sec"),
+            "health": {row["metric"]: row["status"] for row in projection.verdicts},
+            "issues": len(projection.issues),
+        }
+    elif view.id == "token_usage":
+        steps = {step["index"]: step for step in run.steps}
+        rows = []
+        token_keys = {"fresh_input": "input", "cache_read": "cache_read", "cache_write": "cache_write",
+                      "output": "output", "reasoning": "reasoning", "total": "total", "usable_total": "total"}
+        for source_row in view.data["steps"]:
+            row = dict(source_row)
+            step = steps[row["step"]]
+            for key, token in token_keys.items():
+                if not _observed(step, f"tokens.{token}"):
+                    row[key] = None
+            rows.append(row)
+        data = {**view.data, "steps": rows}
     elif view.id == "workflow":
         # Published schema 2 still requires an integer workflow token count.
-        # Explicit observation metadata lets the UI suppress that placeholder.
-        for row in data["steps"]:
-            row["tokens_observed"] = _observed(steps[row["step"]], "tokens.total")
+        # Explicit observation metadata lets the UI suppress that placeholder
+        # without deep-copying every step's tool I/O parts.
+        steps = {step["index"]: step for step in run.steps}
+        data = {
+            **view.data,
+            "steps": [{**row, "tokens_observed": _observed(steps[row["step"]], "tokens.total")}
+                      for row in view.data["steps"]],
+        }
     elif view.id == "agent_swimlane":
         from agent_trajviz.insight.chart_data import USER_LANE_ID, USER_LANE_LABEL
 
+        steps = {step["index"]: step for step in run.steps}
+        data = {**view.data, "lanes": [{**lane, "segments": [dict(seg) for seg in lane["segments"]]}
+                                       for lane in view.data["lanes"]]}
         agent_lanes = [lane for lane in data["lanes"] if lane["id"] != USER_LANE_ID]
         labels = distinct_lane_labels({lane["id"]: lane["label"] for lane in agent_lanes},
                                       {lane["id"]: lane["segments"][0]["start"] for lane in agent_lanes
@@ -690,12 +717,26 @@ def project_view(run, view):
                         segment["start"], segment["end"] + 1) if index in steps):
                     segment["tokens"] = None
     elif view.id == "step_durations":
+        steps = {step["index"]: step for step in run.steps}
+        data = {**view.data, "steps": [dict(row) for row in view.data["steps"]]}
         _project_step_durations(data, steps)
     elif view.id == "tool_outcomes":
         calls = [call for step in run.steps for call in step.get("tool_calls", [])]
-        for row, call in zip(data["calls"], calls, strict=True):
+        rows = []
+        for source_row, call in zip(view.data["calls"], calls, strict=True):
+            row = dict(source_row)
             if not _outcome(call):
                 row["ok"] = None
+            rows.append(row)
+        data = {**view.data, "calls": rows}
+    elif view.id in {"steps", "step_analytics"}:
+        # Rows come from _project_row with scalar values only; shallow row copies isolate caller mutations.
+        data = [dict(row) for row in getattr(projection, direct[view.id])]
+    elif view.id in direct:
+        data = copy.deepcopy(getattr(projection, direct[view.id]))
+    else:
+        # Fresh on-demand views that project_view does not mutate need no deep copy of step/tool payloads.
+        data = view.data
     dependencies = {"token_usage": tuple(f"tokens.{key}" for key in TOKEN_LABELS),
                     "agent_tokens": tuple(f"tokens.{key}" for key in TOKEN_LABELS),
                     "agent_swimlane": ("tokens.total",),
