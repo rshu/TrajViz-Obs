@@ -5,12 +5,14 @@ from __future__ import annotations
 import functools
 import inspect
 from bisect import bisect_right
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 _COMPRESSED_TITLE = "Execution Timeline (compressed)"
 _COMPRESSED_AXIS = "Elapsed time from the first message · idle gaps compressed"
 _PROMPT_WINDOW_S = 5.0
 _PROMPT_GAP_CAP_S = 15.0
+# Individual wait labels overlap long before a session reaches hundreds of turns.
+_MAX_WAIT_LABELS = 8
 TIMELINE_TRANSLATIONS = {
     "Compress idle gaps (default)": "压缩空闲间隔（默认）",
     _COMPRESSED_TITLE: "执行时间线（压缩空闲间隔）",
@@ -30,12 +32,71 @@ def _legend_header(fig):
     return fig
 
 
+class _DenseWaitAxis:
+    """Keep the native wait lane and style, drawing its many intervals in one trace.
+
+    Plotly revalidates every existing annotation on each add_annotation. Let the
+    presenter build one example wait band, then fill it with all the intervals
+    and move the labels to per-interval hover text. The full set of gaps still
+    controls time mapping, compression, and the real elapsed-time tick labels.
+    """
+
+    def __init__(self, axis):
+        self.compressed = axis.compressed
+        self.gaps = axis.gaps[:1]
+        self._all = axis.gaps
+        self._starts = [start for start, *_ in self._all]
+        self._shifts = list(accumulate((end - start - width for start, end, width, _ in self._all), initial=0.0))
+        self._shown = [start - self._shifts[i] for i, start in enumerate(self._starts)]
+
+    def map(self, time):
+        index = bisect_right(self._starts, time) - 1
+        if index < 0:
+            return time
+        start, end, width, _ = self._all[index]
+        if time >= end:
+            return time - self._shifts[index + 1]
+        return self._shown[index] + width * (time - start) / (end - start)
+
+    def _elapsed(self, position):
+        index = bisect_right(self._shown, position) - 1
+        if index < 0:
+            return position
+        start, end, width, _ = self._all[index]
+        offset = position - self._shown[index]
+        if offset >= width:
+            return position + self._shifts[index + 1]
+        return start + (end - start) * offset / width
+
+    def ticks(self, real_max, fmt):
+        # Uniform visual spacing with the *real* time at each tick, including
+        # ticks inside compressed gaps. Native boundaries can number thousands.
+        span = self.map(real_max)
+        positions = [span * i / 8 for i in range(9)]
+        return positions, [fmt(self._elapsed(x)) for x in positions]
+
+    def populate(self, fig, gantt):
+        trace = next(item for item in fig.data if item.name == gantt._WAIT_LEGEND)
+        labels = []
+        for start, end, width, prompt in self._all:
+            label = f"idle {gantt._fmt_duration(end - start)}"
+            if prompt:
+                label += " before user message"
+            if width < end - start - 0.5:
+                label += f"<br>(axis compressed, real {start:.0f}s → {end:.0f}s)"
+            labels.append(label)
+        trace.update(x=[width for _, _, width, _ in self._all], base=self._shown,
+                     y=[gantt._WAIT_LANE_LABEL] * len(labels), hovertext=labels)
+        fig.layout.annotations = [a for a in fig.layout.annotations if a.y != gantt._WAIT_LANE_LABEL]
+
+
 @functools.cache
 def timeline_builder():
     """Apply upstream's prompt-aware mapping without replacing chart rendering."""
     from agent_trajviz.i18n import localize_figure
     from agent_trajviz.insight.charts import gantt
 
+    from .compat import TRAJVIZ_VERSION
     from .native_quality import _clone_native_function, distinct_lane_labels
 
     def bind_distinct(steps):
@@ -50,10 +111,33 @@ def timeline_builder():
     build = _clone_native_function(gantt.build_execution_gantt_chart, {"bind_timeline_agents": bind_distinct})
     original_axis = getattr(gantt, "_IdleGapAxis", None)
     if original_axis is None or "user_times" in inspect.signature(original_axis).parameters:
-        # Newer engines fix prompt gaps natively; the plugin still owns its
-        # legend placement independently of that axis implementation.
+        # Newer engines identify prompt gaps natively. Preserve their selection
+        # and actual widths on both compressed and wall-clock axes.
         def render_native(steps, dark=False, axis_mode=gantt.GANTT_AXIS_SKIP_IDLE):
-            return _legend_header(build(steps, dark=dark, axis_mode=axis_mode))
+            # Batching relies on the 0.7.1 four-field gaps and wait-trace
+            # metadata. A different engine may use another layout entirely.
+            if original_axis is None or TRAJVIZ_VERSION != "0.7.1":
+                return _legend_header(build(steps, dark=dark, axis_mode=axis_mode))
+            dense = None
+
+            def idle_axis(*args, **kwargs):
+                nonlocal dense
+                axis = original_axis(*args, **kwargs)
+                if len(axis.gaps) <= _MAX_WAIT_LABELS:
+                    return axis
+                dense = _DenseWaitAxis(axis)
+                return dense
+
+            def ticks(axis, real_max):
+                if isinstance(axis, _DenseWaitAxis):
+                    return axis.ticks(real_max, gantt._fmt_duration)
+                return gantt._axis_ticks(axis, real_max)
+
+            native = _clone_native_function(build, {"_IdleGapAxis": idle_axis, "_axis_ticks": ticks})
+            fig = native(steps, dark=dark, axis_mode=axis_mode)
+            if dense is not None and fig is not None:
+                dense.populate(fig, gantt)
+            return _legend_header(fig)
 
         return render_native
 

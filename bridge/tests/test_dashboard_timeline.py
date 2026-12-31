@@ -75,6 +75,96 @@ def test_prompt_pause_caps_at_fifteen_seconds_even_in_a_busy_session():
     assert _trace(wall, "User message").hovertext == _trace(compressed, "User message").hovertext
 
 
+def _turns(count):
+    steps = []
+    start = 1_790_000_000_000
+    for turn in range(count):
+        # Uneven pauses include short uncompressed gaps and longer compressed
+        # ones. Each prompt lands inside the gap before its model response.
+        start += (12_000, 60_000, 90_000)[turn % 3]
+        steps.extend([
+            {"role": "user", "index": turn * 2, "time_created_ms": start},
+            {"role": "assistant", "index": turn * 2 + 1, "time_created_ms": start + 200,
+             "time_completed_ms": start + 1000,
+             "tool_calls": [{"tool_name": "Read", "time_start": start + 400, "time_end": start + 900}]},
+        ])
+    return steps
+
+
+@pytest.mark.parametrize("axis_mode", ["skip_idle", "wallclock"])
+def test_batched_waits_keep_native_positions_and_real_time_labels(axis_mode):
+    from agent_trajviz.insight.charts import gantt
+
+    steps = _turns(14)
+    native = gantt.build_execution_gantt_chart(steps, dark=True, axis_mode=axis_mode)
+    fig = timeline_builder()(steps, dark=True, axis_mode=axis_mode)
+    for name in ("Step (thinking)", "Tool execution", "User message"):
+        actual, expected = _trace(fig, name), _trace(native, name)
+        assert actual.x == pytest.approx(expected.x)
+        if actual.type == "bar":
+            assert actual.base == pytest.approx(expected.base)
+        assert actual.hovertext == expected.hovertext
+    waits = [trace for trace in native.data if trace.name == "User wait (idle)"]
+    batch = _trace(fig, "User wait (idle)")
+    assert batch.showlegend and batch.marker == waits[0].marker
+    assert batch.base == pytest.approx([wait.base[0] for wait in waits])
+    assert batch.x == pytest.approx([wait.x[0] for wait in waits])
+    assert batch.hovertext == tuple(wait.hovertext for wait in waits)
+    if axis_mode == "wallclock":
+        assert fig.layout.xaxis.tickvals is None
+    else:
+        ticks = zip(fig.layout.xaxis.tickvals, fig.layout.xaxis.ticktext, strict=True)
+        wall = timeline_builder()(steps, axis_mode="wallclock")
+        widths = _trace(wall, "User wait (idle)").x
+        elapsed = (steps[-1]["time_completed_ms"] - steps[0]["time_created_ms"]) / 1000
+        # Every tick, even inside an idle interval, shows actual wall time.
+        for position, label in ticks:
+            time = position
+            for wait, actual in zip(waits, widths, strict=True):
+                progress = max(0, min(1, (position - wait.base[0]) / wait.x[0]))
+                time += progress * (actual - wait.x[0])
+            assert label == gantt._fmt_duration(time)
+        assert time == pytest.approx(elapsed)
+
+
+def test_1500_step_timeline_avoids_per_wait_annotations_and_traces(monkeypatch):
+    import plotly.graph_objects as go
+
+    # Guard the work done, not only the final shape. Repeated add_annotation
+    # revalidates every preceding label even if later discarded.
+    original = go.Figure.add_annotation
+    calls = 0
+
+    def count(fig, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        assert calls <= 1
+        return original(fig, *args, **kwargs)
+
+    monkeypatch.setattr(go.Figure, "add_annotation", count)
+    fig = timeline_builder()(_turns(750))
+    assert len(fig.data) == 4 and not fig.layout.annotations
+    assert len(fig.layout.xaxis.tickvals) <= 10
+    assert len(_trace(fig, "User wait (idle)").hovertext) == 749
+    for name in ("Step (thinking)", "Tool execution", "User message"):
+        assert len(_trace(fig, name).x) == 750
+
+
+def test_unrecognized_engine_keeps_its_own_wait_renderer(monkeypatch):
+    from agent_trajviz.insight.charts import gantt
+
+    from trajviz_obs import compat
+
+    monkeypatch.setattr(compat, "TRAJVIZ_VERSION", "0.7.2")
+    steps = _turns(12)
+    native = gantt.build_execution_gantt_chart(steps)
+    # Build a fresh renderer without affecting the cached version under test.
+    fig = timeline_builder.__wrapped__()(steps)
+    assert fig.data == native.data
+    assert fig.layout.annotations == native.layout.annotations
+    assert fig.layout.xaxis == native.layout.xaxis
+
+
 @pytest.mark.parametrize("dark", [False, True])
 @pytest.mark.parametrize("axis_mode", ["wallclock", "skip_idle"])
 def test_wrapped_timeline_legend_stays_above_wait_lane_without_shrinking_the_plot(dark, axis_mode):

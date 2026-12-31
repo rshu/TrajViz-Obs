@@ -2,6 +2,8 @@
 
 Inspect session health, tools, subagents, context use, and step labels. Use `/obs` for a summary and `/obs dashboard` for the browser dashboard.
 
+Use `/obs language zh-CN` for Simplified Chinese or `/obs language en` for English. OpenCode 2 Desktop also has a **中文 / EN** button. The choice lasts for the current client, or for the current chat on Desktop 1.x. The browser dashboard has its own language switch.
+
 ## Install
 
 Check `opencode --version` for the terminal or **About OpenCode** for Desktop. They can have different versions. Both versions require Git, [Bun](https://bun.sh) **1.3.0+**, and either [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**.
@@ -72,9 +74,10 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 2. Complete a task. Type `/obs` or `/obs overview` for metrics up to the start of this command. If Enter selects the command in the picker, press Enter again to send it.
 3. Run `/obs dashboard` and open the localhost link for charts, step details, and Prompt Evolution. Run `/obs dashboard stop` to close the server for that session.
 
-**Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots include these turns.
+**Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots count the model reply but exclude the inspection command from repeated-prompt checks.
 
 - `/obs` shows health metrics, peak context, compactions, tool failures and up to three issue categories with affected steps.
+- `/obs language zh-CN` switches this chat to Simplified Chinese. Use `/obs language en` to switch back.
 - `/obs patterns` shows the finding count and the first finding’s step numbers. Open the local dashboard for the evidence.
 - `/obs issue_export` lists issue numbers, categories and steps in chat. It saves the detailed `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`.
 - `/obs telemetry` shows the current setting, queued events and delivery status. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change the setting.
@@ -174,21 +177,23 @@ After an assistant response, run `/obs` to open the seven tabs. Use `/obs overvi
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
 
-Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix --issue N` for a finding marked `[auto-fix]`. You can preview with uncommitted changes. [Apply fix](../README.md#review-and-fix-issues) requires a clean checkout and creates an isolated fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
+Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, `/obs auto_fix` lists choices when several findings qualify. To preview issue 3 directly, use `/obs auto_fix #3` or `/obs auto_fix --issue 3`. Only findings marked `[auto-fix]` qualify. You can preview with uncommitted changes. [Apply fix](../README.md#review-and-fix-issues) requires a clean checkout and creates an isolated fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
 
 After reviewing the preview in the terminal, press **Enter** or **y** to approve, **Esc** or **n** to cancel. In Desktop, choose **Apply fix**, then **Copy launch command**. Run the full command on the server’s machine. In the fork, use `/obs auto_fix --retry` to review and repeat the original prompt and `/obs auto_fix --finish` to compare the results. After closing the fork, review removal with `/obs auto_fix cleanup` in the original session.
 
 `/obs analyze` shows the current turn. Use `--new` or `--reset` to start a new thread, or `--once` for a single question outside the thread. In either terminal, press **c** on an analysis or fixes result to copy the answer. Press **l** in the pane to reopen the last result without a new call. Desktop 2.6.5 offers **Copy result** and **Last result**. After `/obs label`, use the displayed `/obs labels` command for a phase summary.
 
-On **3 · Issues**, use **j/k** in the terminal to select a finding, **←/→** to change the cited step, **e** to inspect it and **i** for a one-off AI question. Press **a** to preview an eligible fix in 2.x or review manual guidance in 1.x. On Desktop 2.6.5, click a step number, **Ask AI** or **Preview fix** on the finding.
+On **3 · Issues**, use **j/k** in the terminal to select a finding. Press **i** for a one-off AI question or **a** to preview an eligible fix in 2.x or review manual guidance in 1.x. On Desktop 2.6.5, click a step number, **Ask AI** or **Preview fix** on the finding.
 
-**4 · Patterns** and `/obs patterns` explain repeated behavior and resource spikes. Select a cited step on Desktop, or use **←/→** and **e** in the terminal. For raw rankings, run `/obs view hotspots`.
+**4 · Patterns** and `/obs patterns` explain repeated behavior and resource spikes. In Issues and Patterns, use **[** / **]** or **←/→** to select a cited step, **e** to inspect it and **b** to return. On Desktop, click the step.
 
 **7 · Timeline** shows the latest steps first. In the terminal, press **e** to filter errors or **t** for the full timeline. Desktop offers both controls. Use `/obs step N` for any step.
 
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 
-In either terminal, use **1–7** or **Tab / Shift+Tab** to switch tabs. Scroll with **j/k**, **↑/↓**, **PgUp/PgDn** or **Home/End**. Press **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or restore, **0** to return to live and **x** to close.
+In either terminal, press **?** to see shortcuts for the current tab. Press **?** or **Esc** to return. On Overview, press **t** for the slowest measured step or **u** for the step with the most tokens. You can also click an activity chart to inspect its peak. Press **f** to expand the metrics and trends, then **f** again to restore the summary.
+
+Use **1–7** or **Tab / Shift+Tab** to switch tabs. Press **v** in Tools or Agents for the full view. Press **r** to refresh, **w** to toggle watch, **d** for the dashboard, **0** to return to live and **x** to close. In the focused Desktop panel, **?** opens shortcut help and **/** focuses the command field. Shortcuts pause while you type.
 
 In either terminal, use **b/n** to page through results and **c** to copy the result or dashboard URL. During a command, **c** cancels when the progress indicator offers **Cancel**. Desktop 2.6.5 offers **Previous**, **Next**, **Copy result** and **Copy URL** when available. You can also run `/obs cancel` to stop a command.
 

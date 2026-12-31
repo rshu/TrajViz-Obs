@@ -1,12 +1,14 @@
 import type { CommandPresentation, CommandRunResult, EngineInterface, HookFailure, PluginOptions } from 'claude-code'
 import { autoFixError, BOOLEAN_FLAGS, HELP_TOPICS, parseArgs, scorecardError, selectionError, suggest, TELEMETRY_DESTINATION_USAGE, type Parsed } from '../lib/args'
-import { readFlags } from '../lib/state'
+import { readFlags, readLatest, setLanguage } from '../lib/state'
+import { drawStatusLine } from '../lib/watch'
+import { languageCommand } from '../../shared/language'
 import { commandFeature, markOutcome, reportTelemetry, setTelemetryConsent, telemetryConsentAtStart, telemetryDestination, telemetryStatus, type OutcomeTracker } from '../lib/telemetry'
 import { browser } from './browser'
 import { compare } from './compare'
 import { exportCmd } from './exports'
 import { help } from './help'
-import { inline } from './inline'
+import { inline, type ViewPayload } from './inline'
 import { llm } from './llm'
 import { misc } from './misc'
 import { overview, SESSION_USAGE } from './overview'
@@ -26,6 +28,8 @@ export type CommandContext = {
   /** A focused pane reviews the bridge's validated approval in place. */
   onFixPreview?: (flags: { issue: string; apply: string }) => void
   onFixCopy?: (instruction: string) => void
+  /** Navigate clipped pages from the bridge's counts, never the display text. */
+  onViewPage?: (view: ViewPayload) => void
   /** Only the interactive terminal permits plugin-origin native reloads. */
   interactiveTerminal?: boolean
   telemetry?: OutcomeTracker
@@ -62,6 +66,21 @@ export async function dispatch($: EngineInterface, ctx: CommandContext): Promise
   // Keep the shared parser's text default for OpenCode and for callers without a pane.
   if (ctx.args.trim() === '' && ctx.personRequested && (await readFlags($)).isInteractive) {
     ctx = { ...ctx, parsed: { ...ctx.parsed, sub: 'pane' } }
+  }
+  if (ctx.parsed.sub === 'language' || ctx.parsed.sub === 'lang') {
+    const flags = await readFlags($)
+    const current = flags.language ?? 'en'
+    const locale = languageCommand(ctx.args, current)
+    if (!locale) return { text: (current === 'zh-CN' ? '用法' : 'Usage') + ' · /obs language en | zh-CN' }
+    if (current !== locale.language) {
+      await setLanguage($, locale.language)
+      if (flags.statusline) {
+        const snap = await readLatest($)
+        if (snap) await drawStatusLine($, snap)
+      }
+      $.ui.invalidate('ui.render')
+    }
+    return { text: locale.text }
   }
   const feature = commandFeature(ctx.parsed)
   if (!feature) return route($, ctx)

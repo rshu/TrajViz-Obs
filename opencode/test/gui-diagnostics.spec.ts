@@ -9,8 +9,8 @@ import type { Snapshot } from '../src/types.js'
 
 // Render the actual Solid components without starting a browser or an HTTP listener.
 let server: ViteDevServer
-let render: (snapshot: Snapshot | undefined, tab: number, canFix?: boolean, errorsOnly?: boolean) => string
-let review: (message: string) => string
+let render: (snapshot: Snapshot | undefined, tab: number, canFix?: boolean, errorsOnly?: boolean, lang?: 'en' | 'zh-CN') => string
+let review: (message: string, lang?: 'en' | 'zh-CN') => string
 beforeAll(async () => {
   server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, logLevel: 'silent',
@@ -18,8 +18,8 @@ beforeAll(async () => {
     plugins: [solid({ ssr: true })],
   })
   const { DesktopDiagnostics, FixReview } = await server.ssrLoadModule('/src/gui-diagnostics.tsx')
-  review = message => renderToString(() => FixReview({ message, apply() {}, cancel() {} }))
-  render = (snapshot, tab, canFix, errorsOnly) => renderToString(() => DesktopDiagnostics({ snapshot, tab, openIssues() {}, actions() {}, canFix, toggleErrors() {}, errorsOnly }))
+  review = (message, lang) => renderToString(() => FixReview({ message, lang, apply() {}, cancel() {} }))
+  render = (snapshot, tab, canFix, errorsOnly, lang) => renderToString(() => DesktopDiagnostics({ lang, snapshot, tab, openIssues() {}, actions() {}, canFix, toggleErrors() {}, errorsOnly }))
 })
 afterAll(async () => { await server?.close() })
 
@@ -47,6 +47,11 @@ test('Desktop review highlights the trigger, attachment warning and added line, 
   expect(html).not.toContain('<file>')
   expect(html.indexOf('Cancel')).toBeGreaterThan(0)
   expect(html.indexOf('Cancel')).toBeLessThan(html.indexOf('Apply fix'))
+  const zh = review('+ - Keep English evidence unchanged.', 'zh-CN')
+  expect(zh).toContain('+ - Keep English evidence unchanged.')
+  expect(zh).toContain('Enter/y 应用 · Esc/n 取消')
+  expect(zh).toContain('取消')
+  expect(zh.indexOf('取消')).toBeLessThan(zh.indexOf('应用修复'))
 })
 
 test('Desktop groups newest steps by turn and renders failures as distinct links', () => {
@@ -117,7 +122,7 @@ test('Desktop assigns the failure indicator to the failed calls, not all tools',
   const tools = (snap: Snapshot) => render(snap, 0).replace(/<!--.*?-->/g, '')
     .split('>Tools</dt>')[1]?.split('</div>')[0]
   expect(tools(SNAPSHOT)).toContain('>196</dd>')
-  expect(tools(SNAPSHOT)).toContain('× 7 failed · 96% success')
+  expect(tools(SNAPSHOT)).toContain('× 7 failed · 96.4% success')
   expect(tools({ ...SNAPSHOT, tools: { ...SNAPSHOT.tools, unknown: 1, success_rate: null } }))
     .toContain('× 7 observed failures · 1 unknown outcome')
 })
@@ -131,8 +136,12 @@ test('Desktop health disclosure summarizes verdicts and exposes evidence without
   expect(summary).toContain('2 good')
   expect(summary).not.toContain('%')
   expect(checks).not.toContain('title=')
-  expect(checks).toContain('Tool success 96% · ✓ Good')
+  expect(checks).toContain('Tool success 96.4% · ✓ Good')
   expect(checks).toContain('7 of 196 tool calls failed')
+  expect(checks).toContain('Context 71.2%')
+  const partial = { ...SNAPSHOT, tools: { ...SNAPSHOT.tools, unknown: 1 } }
+  expect(health(partial)).toContain('Tool success · — Unavailable')
+  expect(render(partial, 0)).not.toContain('96.4% success')
   expect(health({ ...SNAPSHOT, health: [] })).toBe('')
   const unknown = health(PARTIAL_SNAPSHOT)
   expect(unknown).toContain('2 unrated')
@@ -188,7 +197,7 @@ test('Desktop tool bars partition known and unknown outcomes, preserving long la
   expect(html).toContain('>' + tool + '</text>')
   expect(html).toContain('Unknown outcomes · 1')
   const bars = [...html.matchAll(/<rect[^>]* width="([^"]+)"[^>]* fill="var\(--obs-(\w+)\)"/g)]
-  expect(bars.map(m => m[2])).toEqual(['info', 'danger', 'neutral'])
+  expect(bars.map(m => m[2])).toEqual(['success', 'danger', 'neutral'])
   const sum = bars.reduce((total, bar) => total + Number(bar[1]), 0)
   expect(bars.map(m => Number(m[1]) / sum)).toEqual([5 / 8, 2 / 8, 1 / 8])
   snapshot.tools.by_tool = [{ tool: '<tag>'.repeat(15), calls: 7, errors: null }]
@@ -196,7 +205,7 @@ test('Desktop tool bars partition known and unknown outcomes, preserving long la
   expect(missing).toContain('aria-valuetext="' + '<tag>'.repeat(15))
   expect(missing).toMatch(/<text [^>]+>&lt;tag.*?…<\/text>/)
   expect(missing).toContain('fill="var(--obs-neutral)"')
-  expect(missing).not.toContain('fill="var(--obs-info)"')
+  expect(missing).not.toContain('fill="var(--obs-success)"')
   snapshot.tools.by_tool = []
   expect(render(snapshot, 1)).not.toContain('role="slider"')
 })
@@ -264,6 +273,12 @@ test('Desktop issue actions distinguish a fixable current session from a saved c
   expect(overview).toContain('Inspect step 0')
   expect(overview).toContain('Ask AI')
   expect(overview).toContain('Preview fix')
+  for (const key of ['e', 'i', 'a']) {
+    expect(overview).toContain('aria-keyshortcuts="' + key + '"')
+    expect(issues).toContain('aria-keyshortcuts="' + key + '"')
+  }
+  expect(visible(0, false)).not.toContain('aria-keyshortcuts="a"')
+  expect(issues).not.toMatch(/aria-keyshortcuts="e"[^>]+aria-label="Inspect step 6"/)
   expect(overview).toContain('#17 [auto-fix]')
   expect(issues).toContain('#17 [auto-fix]')
   expect(issues).toContain('#19 ')
@@ -275,4 +290,50 @@ test('Desktop issue actions distinguish a fixable current session from a saved c
   expect(visible(2, false)).not.toContain('Preview fix')
   expect(visible(6, false)).toContain('Browse full timeline')
   expect(render(snapshot, 6).match(/class="obs-button obs-step obs-tone-info"/g)).toHaveLength(snapshot.timeline.length)
+})
+
+test('Electron translates UI labels and supplied issue advice without rewriting evidence', () => {
+  const snap = structuredClone(SNAPSHOT)
+  Object.assign(snap.issues[0]!, {
+    category: 'bash_read', title_zh: '使用命令行读取文件', suggestion_zh: '优先使用读取工具。',
+    evidence: 'Health · Steps · Turn 17',
+  })
+  const overview = render(snap, 0, true, false, 'zh-CN')
+  expect(overview).toContain('健康状况')
+  expect(overview).toContain('使用命令行读取文件')
+  expect(overview).toContain('优先使用读取工具。')
+  expect(render(snap, 2, true, false, 'zh-CN')).toContain('Health · Steps · Turn 17')
+  expect(render(snap, 0, true, false, 'en')).not.toContain('优先使用读取工具。')
+})
+
+test('Electron shows the same unresolved finding on Overview and Issues, preserving issue IDs on saved sessions', () => {
+  const snap = structuredClone(SNAPSHOT)
+  Object.assign(snap.issues[0]!, { category: 'recovered_error', kind: 'error', issue_id: 2 })
+  Object.assign(snap.issues[1]!, {
+    category: 'bash_read', kind: 'antipattern', title: 'Shell read',
+    title_zh: '命令行读取', steps: [0, 0, 4], issue_id: 21, auto_fix_id: 21,
+  })
+  const overview = render(snap, 0, true).replace(/<!--.*?-->/g, '')
+  expect(overview).toContain('! #21 [auto-fix] Shell read')
+  expect(overview).not.toContain('#2 ')
+  expect(overview).toMatch(/<button [^>]*obs-open-step[^>]*>Step 0<\/button>/)
+  expect(overview.indexOf('>Activity<')).toBeGreaterThan(overview.indexOf('>Session<'))
+  const issues = render(snap, 2, false, false, 'zh-CN').replace(/<!--.*?-->/g, '')
+  expect(issues).toContain('✓ 已恢复 #2')
+  expect(issues).toMatch(/<details [^>]*data-obs-issue="1"[^>]*open[^>]*><summary[^>]*>! #21 命令行读取/)
+  expect(issues.match(/>步骤 0<\/button>/g)).toHaveLength(1)
+  expect(issues).not.toMatch(/\[auto-fix\]|预览修复<\/button>/)
+})
+
+test('Electron Chinese charts localize legends, hover content and screen reader hints', () => {
+  const html = render(SNAPSHOT, 0, true, false, 'zh-CN').replace(/<!--.*?-->/g, '')
+  for (const label of ['Fresh input', 'Cache written', 'Work step', 'Hover to inspect', 'Step 0', 'Step 1', ' seconds']) {
+    expect(html).not.toContain(label)
+  }
+  for (const label of ['新增输入', '缓存写入', '步骤耗时', '聚焦图表后用方向键查看', '窗口占比']) {
+    expect(html).toContain(label)
+  }
+  const tools = render(SNAPSHOT, 1, true, false, 'zh-CN')
+  expect(tools).toContain('完整排名 · /obs view tool_usage')
+  expect(tools).not.toContain('Failures · ')
 })

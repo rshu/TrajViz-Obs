@@ -1,4 +1,5 @@
 import type { Register } from 'claude-code'
+import type { Language } from '../shared/language'
 import { isCurrentSnapshot } from './lib/actions'
 import { obsCompletions, parseArgs } from './lib/args'
 import { safeRenderText } from './lib/format'
@@ -15,7 +16,7 @@ import { dismissPane, paneOpening } from './commands/pane'
 import { cardColumns, renderCard, showsButtons } from './render/card'
 import { dismissReview, renderConfirmation } from './render/confirmation'
 import { backInspection, cancelInspection, clearInspection, type Inspection } from './render/inspection'
-import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab } from './render/pane'
+import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab, showPaneKeys } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
 export const register: Register = (on, options) => {
@@ -23,6 +24,7 @@ export const register: Register = (on, options) => {
   let interactiveTerminal = false
   let interactiveSession = false
   let colorless = false
+  let currentLanguage: Language = 'en'
   const updateNotice: UpdateNoticeTrigger = {}
   const inspection: Inspection = {}
   let promptCapture = createPromptCapture(options)
@@ -113,6 +115,7 @@ export const register: Register = (on, options) => {
     }
     const previouslyEnabled = (await readFlags($)).statusline
     await seedFlags($, options, e.isInteractive)
+    currentLanguage = (await readFlags($)).language ?? 'en'
     // Usage may be delayed; a status draw must not hold up plugin startup.
     void resetStatusLine($, previouslyEnabled, interactiveSession).catch(error => {
       $.ui.log(`obs statusline: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
@@ -139,7 +142,9 @@ export const register: Register = (on, options) => {
       const parsed = parseArgs(e.args)
       if (e.args.trim() === '' || parsed.sub === 'pane' && parsed.positional[0] === 'close') clearInspection(inspection)
       void scheduleUpdateNotice($, updateNotice, { interactive: interactiveSession, personRequested, sub: parsed.sub })
-      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal, interactiveSession })
+      const result = await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal, interactiveSession })
+      if (parsed.sub === 'language' || parsed.sub === 'lang') currentLanguage = (await readFlags($)).language ?? 'en'
+      return result
     } catch (error) {
       return { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
     }
@@ -148,7 +153,7 @@ export const register: Register = (on, options) => {
   // The obs tool, answered here: the model's call never reaches a server.
   on('tool.call', { tool: 'mcp__trajviz-obs__obs' }, ($, e) => serveTool($, options, e))
 
-  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e, colorless && e.surface === 'terminal'))
+  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e, colorless && e.surface === 'terminal', currentLanguage))
 
   // The overview card: the text output row drawn from the snapshot its
   // provenance line names (never the latest). An error row carries no id,
@@ -161,7 +166,7 @@ export const register: Register = (on, options) => {
     const marker = e.props.text.split('\n', 2)[1]
     let savedLabel = marker?.startsWith('Saved session · ') ? marker : undefined
     if (!savedLabel && !await isCurrentSnapshot($, snap)) savedLabel = 'Saved session · one-time view'
-    return safeRenderText(renderCard($, e, snap, { options, savedLabel, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
+    return safeRenderText(renderCard($, e, snap, { language: currentLanguage, options, savedLabel, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
   })
 
   // The live pane (`$.ui.open({ id: 'obs' })`): the latest snapshot on the
@@ -172,24 +177,27 @@ export const register: Register = (on, options) => {
     const snap = selected?.snap ?? await readLatest($)
     const tab = await readPaneTab($)
     const flags = await readFlags($)
+    currentLanguage = flags.language ?? 'en'
     const dashboards = await readDashboards($)
     const refresh = await readRefresh($)
     const phase = refresh.busy ? refresh.phase ?? 'Analyzing steps…' : paneOpening() ? 'Opening session…' : undefined
     const capturedUsage = snap !== null && !isEmpty(snap) ? snap.engine_usage ?? null : null
     const usage = tab !== 1 && tab !== 6 ? null
-      : selected || phase || !snap || isEmpty(snap) ? capturedUsage : await paneUsage($, tab, capturedUsage)
+      : selected || phase || !snap || isEmpty(snap) || (e.surface === 'terminal' && inspection.keys) ? capturedUsage : await paneUsage($, tab, capturedUsage)
     return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, {
       options, inspection, selected, phase, colorless: colorless && e.surface === 'terminal', usage,
     }))
-  }).catch(($, e, next) => safeRenderText(renderPaneFailure($, e, next.error, options)))
+  }).catch(($, e, next) => safeRenderText(renderPaneFailure($, e, next.error, options, currentLanguage)))
 
   // No prompt, other panes, or modified chords. ui.key has a 50 ms
   // deadline, so let the tab state update independently of key handling.
-  on('ui.key', { component: 'Pane', requestId: 'obs', key: /^(tab|escape|j|k)$/ }, ($, e, next) => {
-    const action = paneShortcut(e, inspection.mode)
+  on('ui.key', { component: 'Pane', requestId: 'obs', key: /^(tab|escape|j|k|[1-7])$/ }, ($, e, next) => {
+    const action = paneShortcut(e, inspection.mode, !!inspection.keys, inspection.compactTabs)
     if (!action) return next(e)
     if (action === 'pane:scrollUp' || action === 'pane:scrollDown') return next({ ...e, action })
-    if (action === 'cancel') cancelInspection($, inspection)
+    if (action === 'stay') return {}
+    if (action === 'hideKeys') showPaneKeys($, inspection, undefined)
+    else if (action === 'cancel') void cancelInspection($, inspection, inspection.language).catch(() => $.ui.toast('Could not return. Press 1–7 to switch tabs.'))
     else if (action === 'back') void backInspection($, inspection).catch(() => $.ui.toast('Could not return. Press b to try again.'))
     else void selectTab($, action, { options, inspection }).catch(() => $.ui.toast('Could not switch tabs. Press 1–7 to try again.'))
     return {}

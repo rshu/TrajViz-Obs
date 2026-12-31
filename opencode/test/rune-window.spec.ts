@@ -15,7 +15,7 @@ function signal() {
 }
 
 // Exercise the actual published entry with just the two modules exposed by the host.
-function windowHost() {
+function windowHost(width = 460) {
   const ui = {
     text: (text: string, props: object) => ({ kind: 'text', text, ...props }),
     ...Object.fromEntries([
@@ -26,7 +26,8 @@ function windowHost() {
   const module = { exports: {} as Function }
   const jobs: Promise<void>[] = []
   const task = { defer: queueMicrotask, spawn: (fn: () => Promise<void>) => jobs.push(fn()), signal: new AbortController().signal }
-  runInNewContext(source, { AbortController, setTimeout, clearTimeout, setInterval, clearInterval, task, module, require(id: string) {
+  // Rune lacks browser-only services, including Intl.Segmenter.
+  runInNewContext(source, { Intl: {}, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, task, module, require(id: string) {
     if (id === '@opencode/plugin') return { defineWindow: (fn: Function) => fn }
     if (id === '@opencode/ui') return ui
     throw Error('Unexpected module in Desktop bundle: ' + id)
@@ -88,7 +89,7 @@ function windowHost() {
     const nodes: any[] = []
     function visit(node: any) { if (!node) return; nodes.push(node); node.children?.forEach(visit) }
     visit(open ? dialogs[open].render() : panel.render({ Memo: (_: string, __: string, render: Function) => render() },
-      { sessionId: session.id, width: 460, height: 720 }))
+      { sessionId: session.id, width, height: 720 }))
     return nodes
   }
   const find = (title: string) => items().find(n => n.text === title || n.label === title)
@@ -285,6 +286,47 @@ test('ComposerPill opens and focuses panel without resetting active tab or discl
   expect(h.items().find(n => n.kind === 'tabs').value).toBe('2')
 })
 
+test('Rune localizes result pages, actions and confirmations without translating the payload', async () => {
+  const h = windowHost()
+  const table = '| Step | Title |\n|---|---|\n| 5 | Close |\n| 8 | Previous |'
+  h.results.push(
+    { text: table, data: { rows_total: 2, inline: { table }, page: { unit: 'rows', offset: 0, count: 2, total: 2 } } },
+    { text: 'Output', data: { reply: 'Reply' } },
+    { text: 'URL', url: 'http://127.0.0.1:7860/' },
+    { text: 'Plan', confirmation: { id: 'approval', title: 'Apply fix?', message: '5 calls · custom-model' } },
+  )
+  h.command.run('language zh-CN')
+  h.command.run('issues --limit 1')
+  await h.settle()
+  expect(h.find('第 1–1 行 · 共 2 行')).toBeDefined()
+  expect(h.items().find(n => n.kind === 'table').rows[0]['1']).toBe('Close')
+  h.press('下一页')
+  expect(h.find('第 2–2 行 · 共 2 行')).toBeDefined()
+  expect(h.items().find(n => n.kind === 'table').rows[0]['1']).toBe('Previous')
+  h.press('上一页')
+  expect(h.requests).toHaveLength(1)
+  h.press('复制结果')
+  expect(h.notices.at(-1)).toBe('已复制')
+  h.press('关闭')
+  h.command.run('analyze example')
+  await h.settle()
+  expect(h.find('复制回答')).toBeDefined()
+  h.press('关闭')
+  h.command.run('dashboard')
+  await h.settle()
+  expect(h.find('打开仪表盘')).toBeDefined()
+  expect(h.find('复制网址')).toBeDefined()
+  h.press('关闭')
+  h.command.run('label --max-steps 5')
+  await tick()
+  expect(h.find('取消').autofocus).toBe(true)
+  expect(h.find('运行')).toBeDefined()
+  expect(h.find('5 calls · custom-model')).toBeDefined()
+  h.press('取消')
+  await h.settle()
+  expect(h.requests).toHaveLength(4)
+})
+
 test('background read-only job survives route change and marks Last result unread', async () => {
   const h = windowHost()
   h.results.push({ text: 'Session brief markdown' })
@@ -388,6 +430,20 @@ test('Watch follows only the linked children on the active server without needin
   expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(2)
 })
 
+test('Rune keeps the last tab reachable in restored and narrow panels', async () => {
+  for (const width of [360, 460, 820]) {
+    const h = windowHost(width)
+    h.results.push({ text: '', snapshot: SNAPSHOT })
+    h.command.run()
+    await h.settle()
+    const tabs = h.items().find(n => n.kind === 'tabs')
+    expect(tabs.items).toHaveLength(7)
+    expect(tabs.items[6].label).toBe(width === 820 ? 'Timeline' : 'Log')
+    h.press(tabs.items[6].label)
+    expect(h.find('Errors only')).toBeDefined()
+  }
+})
+
 test('cross-tab keyboard actions keep a stable focus target outside the command field', async () => {
   const h = windowHost()
   h.results.push({ text: '', snapshot: SNAPSHOT })
@@ -400,4 +456,124 @@ test('cross-tab keyboard actions keep a stable focus target outside the command 
   key('e')
   expect(h.find('Show all')).toBeDefined()
   expect(h.editor.Text()).toBe('')
+})
+
+test('e, i and a follow the visible finding and timeline keeps its own e filter', async () => {
+  const h = windowHost()
+  const panel = () => h.items().find(n => n.key === 'obs-panel')
+  const key = (keyName: string) => panel().onKey({ keyName })
+  const snapshot = structuredClone(SNAPSHOT)
+  Object.assign(snapshot.issues[0]!, { category: 'recovered_error', issue_id: 7, steps: [6] })
+  Object.assign(snapshot.issues[1]!, { category: 'bash_read', issue_id: 23, auto_fix_id: 23, steps: [0, 4] })
+  h.results.push({ text: '', snapshot }, { text: 'Evidence' }, { text: 'Preview' }, { text: 'Evidence 6' })
+  h.command.run()
+  await h.settle()
+  key('e')
+  await h.settle()
+  expect(h.requests.at(-1)?.args).toBe('step 0')
+  h.press('Close')
+  key('a')
+  await h.settle()
+  expect(h.requests.at(-1)?.args).toBe('auto_fix --issue 23')
+  h.press('Close')
+  key('3')
+  const details = () => h.items().filter(n => n.kind === 'collapsible')
+  details()[1].onToggle({ open: false })
+  expect(panel().keys).not.toContain('e')
+  expect(panel().keys).not.toContain('a')
+  details()[0].onToggle({ open: true })
+  key('e')
+  await h.settle()
+  expect(h.requests.at(-1)?.args).toBe('step 6')
+  h.press('Close')
+  key('i')
+  await tick()
+  h.press('Cancel')
+  await h.settle()
+  expect(h.requests).toHaveLength(4)
+  key('7')
+  key('e')
+  expect(h.find('Show all')).toBeDefined()
+})
+
+test('saved sessions use manual refresh and activity keys open original steps on the selected target', async () => {
+  const h = windowHost()
+  const snapshot = structuredClone(SNAPSHOT)
+  snapshot.series.durations = { steps: [1, 490], seconds: [1, 40], outliers: [] }
+  snapshot.series.tokens = { steps: [12, 490], fresh: [99, 1], cache_read: [0, 0], cache_write: [0, 0], output: [0, 1] }
+  h.results.push({ text: '', snapshot, sessionID: 'ses_saved' }, { text: 'Time' }, { text: 'Tokens' })
+  h.command.run('pane --session ses_sa')
+  await h.settle()
+  expect(h.find('Manual refresh')).toMatchObject({ pressed: false, disabled: true })
+  for (const [keyName, step] of [['t', 490], ['u', 12]]) {
+    const panel = h.items().find(n => n.key === 'obs-panel')
+    expect(panel.keys).not.toContain('a')
+    panel.onKey({ keyName })
+    await h.settle()
+    expect(h.requests.at(-1)?.args).toBe('step --session "ses_saved" ' + step)
+    h.press('Close')
+  }
+})
+
+test('retrying Ask AI requires confirmation again even from an error dialog', async () => {
+  const h = windowHost()
+  h.results.push({ text: '', snapshot: SNAPSHOT }, { text: 'Offline', error: true })
+  h.command.run()
+  await h.settle()
+  h.press('Ask AI')
+  await tick()
+  h.press('Ask AI')
+  await h.settle()
+  expect(h.requests[1]?.args).toStartWith('analyze --once --')
+  h.press('Retry')
+  await tick()
+  expect(h.dialog()).toBe('review')
+  h.press('Cancel')
+  await h.settle()
+  expect(h.requests).toHaveLength(2)
+})
+
+test('cancelled commands preserve Last result, and history never restores arguments', async () => {
+  const h = windowHost()
+  h.results.push({ text: '', snapshot: SNAPSHOT }, { text: 'Cancelled calls were reviewed.' },
+    { text: 'Check', confirmation: { id: 'plan', title: 'Confirm', message: '5 calls' } })
+  h.command.run()
+  await h.settle()
+  h.submit('analyze private question')
+  await h.settle()
+  h.press('Close')
+  h.submit('label --max-steps 5')
+  await tick()
+  h.press('Cancel')
+  await h.settle()
+  h.editor.KeyPressed.Fire('ArrowUp')
+  expect(h.editor.Text()).toBe('')
+  h.press('Last result')
+  expect(h.items().find(n => n.kind === 'markdown')?.source).toBe('Cancelled calls were reviewed.')
+})
+
+test('Desktop language button and slash command redraw the current pane without a server request', async () => {
+  const h = windowHost()
+  h.results.push({ text: 'Ready', snapshot: SNAPSHOT })
+  h.command.run()
+  await h.settle()
+  h.press('中文')
+  expect(h.pill().label).toContain('上下文')
+  expect(h.find('仪表盘')).toBeDefined()
+  expect(h.items().find(n => n.title === '健康状况')).toBeDefined()
+  for (const name of ['工具', '问题', '模式', '智能体', '上下文', '时间线']) {
+    h.press(name)
+    expect(h.items().some(item => item.kind === 'tabs')).toBe(true)
+  }
+  expect(h.find('仅看错误')).toBeDefined()
+  h.command.run('language bad-option')
+  expect(h.find('仅看错误')).toBeDefined()
+  h.submit('language en')
+  expect(h.find('Errors only')).toBeDefined()
+  h.command.run('lang zh')
+  expect(h.find('仅看错误')).toBeDefined()
+  h.press('EN')
+  expect(h.find('Errors only')).toBeDefined()
+  await h.settle()
+  expect(h.requests.map(r => r.args)).toEqual(['overview'])
 })

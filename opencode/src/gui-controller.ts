@@ -243,6 +243,7 @@ export class GuiController {
     let target: GuiTarget = { id: origin.id }, key: string | undefined, generation: number | undefined
     let stopFork: (() => void) | undefined
     let dispatched = false
+    let cancelled = false
     let preflightOutcome: 'error' | 'rejected' = 'error'
     try {
       const location = await this.location(origin, client, signal), options = { location, signal }, parsed = parseArgs(args)
@@ -260,6 +261,7 @@ export class GuiController {
           progress: text => { if (!this.closed && origin.client() === client) { job.text = display(text); this.hooks.changed() } },
           confirm: question => this.hooks.confirm({ ...question, id: job.id }, signal),
         })
+        cancelled = result.state === 'cancelled'
         if (!this.closed) job.text = display(result.text)
         return
       }
@@ -357,6 +359,7 @@ export class GuiController {
             if (active) active.reviewing = false
             if (!accepted) this.cancelRemote(client, job.id, location)
           }
+          cancelled = !accepted
           result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options)
             : { text: kind === 'install' ? 'Cancelled. Dashboard extra was not installed.' : kind === 'cleanup' ? 'Cancelled. Detached copy was not removed.' : `${result.text}\nCancelled: no model call was made.` }
         }
@@ -396,7 +399,7 @@ export class GuiController {
       if (view.running === job.id) delete view.running
       const dismissed = this.dismissed.delete(job.id)
       if (!this.closed) {
-        if (!paneSnapshot && canReopen(args, job.data, job.error)) {
+        if (!paneSnapshot && !cancelled && !signal.aborted && canReopen(args, job.data, job.error)) {
           view.latest = job.id
           if (dismissed) {
             job.unread = true
@@ -450,8 +453,12 @@ export class GuiController {
   loading(origin: GuiOrigin) { return this.refreshes.get(this.key(origin, this.target(origin))) }
   refreshing(origin: GuiOrigin) { return !!this.loading(origin) }
   schedule(origin: GuiOrigin) {
-    if (this.closed || this.target(origin).selector || this.timers.has(origin.key)) return
-    this.timers.set(origin.key, setTimeout(() => { this.timers.delete(origin.key); void this.refresh(origin) }, 350))
+    if (this.closed || this.saved(origin) || this.timers.has(origin.key)) return
+    this.timers.set(origin.key, setTimeout(() => {
+      this.timers.delete(origin.key)
+      // A saved session can be opened during the live event debounce.
+      if (!this.saved(origin)) void this.refresh(origin)
+    }, 350))
   }
   progress(runID: string, text: string, client?: OpenCodeClient) {
     const job = this.jobs.get(runID)

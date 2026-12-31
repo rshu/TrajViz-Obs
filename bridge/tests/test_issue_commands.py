@@ -114,6 +114,72 @@ def approval(run_cli, command):
     return [*command, "--issue", str(preview["issue"]), "--apply", preview["token"]]
 
 
+@pytest.mark.parametrize("host", ["claude", "opencode", "pi"])
+def test_select_second_fix_with_same_step_and_verify_exact_instruction(run_cli, checkout, command, host, tmp_path):
+    # A single shell read triggers two safe fixes. Both IDs refer to step 1.
+    command[4] = host
+    source = Path(command[2])
+    rows = [json.loads(line) for line in source.read_text().splitlines()][3:7]
+    rows[1]["message"]["content"][0]["input"]["command"] = "cat project.py"
+    parent = tmp_path / "projects" / "source" / source.name
+    parent.parent.mkdir(parents=True)
+    previous = None
+    for row in rows:
+        row.update(uuid=str(uuid4()), parentUuid=previous, cwd=str(checkout))
+        previous = row["uuid"]
+    parent.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    command[2] = str(parent)
+    current = [*command[1:3], "--artifacts", str(tmp_path), "--kind", "current"]
+    _, export = run_cli(["issue_export", *current])
+    assert [(item["id"], item["step"], item["category"]) for item in export["index"]] == [
+        (1, 1, "bash_read"), (2, 1, "oversized_output")]
+    _, snap = run_cli(["snapshot", *current])
+    assert [item["auto_fix_id"] for item in snap["issues"]] == [1, 2]
+    _, page = run_cli(["view", *current, "issues", "--limit", "1", "--offset", "1"])
+    assert "#2 [auto-fix]" in page["inline"]["table"] and "#1" not in page["inline"]["table"]
+    code, menu = run_cli(command)
+    assert code == 0 and "token" not in menu and "preview" not in menu
+    assert "/obs auto_fix #1" in menu["text"] and "/obs auto_fix #2" in menu["text"]
+    assert "private trace" not in menu["text"] and "cat project" not in menu["text"]
+    assert "/obs auto_fix #2  工具输出过长 · 步骤 1" in menu["text_zh"]
+    assert "private trace" not in menu["text_zh"] and "cat project" not in menu["text_zh"]
+    _, first = run_cli([*command, "--issue", "1"])
+    selected = [*command, "--issue", "2"]
+    _, second = run_cli(selected)
+    assert second["issue"] == 2 and "#2 Oversized tool output" in second["preview"]
+    assert "For large results" in second["instruction"] and "file reader" in first["instruction"]
+    assert run_cli([*selected, "--apply", first["token"]])[0] == 1
+    assert run_cli([*command, "--apply", second["token"]])[0] == 1
+    assert not (tmp_path / ".trajviz-obs").exists()
+    argv = [*selected, "--apply", second["token"]]
+    code, applied = run_cli(argv)
+    assert code == 0, applied
+    if host != "claude":
+        assert applied["needs_fork"]
+        code, applied = run_cli([*argv, "--fork-token", applied["fork_token"], "--fork-id", "child"])
+    assert code == 0 and applied["applied"] and applied["issue"] == 2, applied
+    content = Path(applied["path"]).read_text()
+    assert second["instruction"] in content and first["instruction"] not in content
+    marker = Path(applied["worktree"]).parent / "auto-fix.json"
+    assert json.loads(marker.read_text())["category"] == "oversized_output"
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_multiple_fix_choices_never_substitute_a_different_issue(run_cli, checkout, command):
+    session = Path(command[2])
+    session.write_text(session.read_text().replace("pytest -q", "cat project.py"))
+    _, second = run_cli([*command, "--issue", "2"])
+    (checkout / "AGENTS.md").write_text(second["instruction"] + "\n")
+    _, duplicate = run_cli([*command, "--issue", "2"])
+    assert duplicate["issue"] == 2 and "already" in duplicate["text"] and "instruction" not in duplicate
+    assert "AGENTS.md 已包含问题 #2" in duplicate["text_zh"]
+    _, first = run_cli(command)
+    assert first["issue"] == 1 and first["dirty"] and "/obs auto_fix --issue 1" in first["text"]
+    assert "token" not in first and "file reader" in first["instruction"]
+    code, error = run_cli([*command, "--issue", "17"])
+    assert code == 1 and "Unknown issue #17" in error["error"]["message"]
+
+
 def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, command):
     original = Path(command[2]).read_bytes()
     tree_root = checkout.parent / ".trajviz-obs"
@@ -330,9 +396,14 @@ def test_changed_worktree_root_invalidates_approval(run_cli, checkout, command, 
 
 
 def test_no_edit_on_advisory_only_findings(run_cli, fixture_session, tmp_path):
-    code, result = run_cli(["auto_fix", "--host", "claude", "--current-id", "test", "--kind", "current",
-                            "--transcript", str(fixture_session)])
+    command = ["auto_fix", "--host", "claude", "--current-id", "test", "--kind", "current",
+               "--transcript", str(fixture_session)]
+    code, result = run_cli(command)
     assert code == 0 and "token" not in result and "manual" in result["text"]
+    code, result = run_cli([*command, "--issue", "1"])
+    assert code == 0 and result["issue"] == 1 and "#1 System tool error needs manual review" in result["text"]
+    assert "#1 系统工具错误需要人工检查" in result["text_zh"] and "保留权限设置" in result["text_zh"]
+    assert "token" not in result and "Correct a confirmed" in result["text"]
 
 
 def test_changed_copy_is_never_written_through(run_cli, checkout, command):
@@ -725,3 +796,28 @@ def test_multiple_copies_require_an_explicit_selection(run_cli, checkout, comman
     assert doc["text"].count("/obs auto_fix cleanup ") == 2 and "--confirm" not in doc["text"]
     assert run_cli([*command, "--cleanup", "current", "--confirm", argv[-1]])[0] == 1
     assert all(tree.exists() for tree in trees)
+
+
+def test_auto_fix_menu_deduplicates_steps_and_cites_first_step(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+
+    fake_report = {
+        "schema": "trajviz_obs.issues.v1",
+        "steps_total": 40,
+        "steps_shown": 40,
+        "truncated": False,
+        "issue_count": 2,
+        "issues": [
+            {"id": 4, "kind": "antipattern", "category": "bash_read", "related_steps": [6, 23, 97, 97],
+             "title": "Shell used to read files", "title_zh": "通过命令行读取文件", "has_predefined_instruction": True},
+            {"id": 5, "kind": "antipattern", "category": "oversized_output", "related_steps": [54, 66],
+             "title": "Oversized tool output", "title_zh": "工具输出过长", "has_predefined_instruction": True},
+        ],
+    }
+    monkeypatch.setattr(issue_commands, "issue_export", lambda _run: fake_report)
+    code, menu = run_cli(command)
+    assert code == 0
+    assert "/obs auto_fix #4  Shell used to read files · step 6 +2" in menu["text"]
+    assert "/obs auto_fix #5  Oversized tool output · step 54 +1" in menu["text"]
+    assert "/obs auto_fix #4  通过命令行读取文件 · 步骤 6 +2" in menu["text_zh"]
+    assert "/obs auto_fix #5  工具输出过长 · 步骤 54 +1" in menu["text_zh"]

@@ -12,6 +12,7 @@ type TaskReferences = Map<string, Record<string, unknown>[]>
 type ReadResult<T> = Promise<{ data?: T; response: Response }>
 type History = {
   project(): Promise<string | undefined>
+  worktree?(projectID: string): Promise<string | undefined>
   get(id: string): ReadResult<SessionInfo>
   page(id: string, limit: number, before?: string): ReadResult<Row[]>
 }
@@ -46,6 +47,9 @@ function tool(part: ToolPart, children: TaskReferences) {
     time: { ran: clock?.start, completed: clock && 'end' in clock ? clock.end : undefined } }
 }
 
+export const DESKTOP_RESULT = 'Display only this latest result verbatim. Do not repeat earlier results or use tools.\n\n'
+const OLD_DESKTOP_RESULT = 'Display only the following result verbatim, without using tools.\n\n'
+
 /** Map the legacy info/parts records onto the bridge's flat message schema.
  * Clocks are already milliseconds. The five token components are disjoint. */
 function messages(rows: Row[], children: TaskReferences) {
@@ -60,8 +64,11 @@ function messages(rows: Row[], children: TaskReferences) {
         if (p.type === 'subtask') return [p.prompt]
         return []
       }).join('\n')
-      // Automatic continuation prompts and compaction requests are host records.
-      const synthetic = marker || parts.length > 0 && parts.every(p => p.type === 'text' && (p.synthetic || p.ignored))
+      // Inspecting a session twice isn't a repeated task prompt. Require Obs's
+      // generated companion part, and keep the billed assistant turn intact.
+      const inspection = /^\/obs(?:\s|$)/.test(text) && parts.some(p => p.type === 'text' && p.synthetic &&
+        (p.text.startsWith(DESKTOP_RESULT) || p.text.startsWith(OLD_DESKTOP_RESULT)))
+      const synthetic = marker || inspection || parts.length > 0 && parts.every(p => p.type === 'text' && (p.synthetic || p.ignored))
       return { ...info, type: synthetic ? 'synthetic' : 'user', text, content: parts,
         model: { ...info.model, id: info.model?.modelID } }
     }
@@ -129,9 +136,20 @@ export async function readHistory(history: History, sessionID: string, directory
     const raw = record(session)
     if (parent && (session.parentID !== parent.id || session.workspaceID !== parent.workspaceID ||
       raw.fork || raw.forkedFrom || raw.forkedFromID)) return
-    if (session.projectID !== projectID || !session.directory || path.relative(root, await canonical(session.directory))) {
+    if (!session.directory || path.relative(root, await canonical(session.directory))) {
       if (parent) return
       throw new Error('OpenCode session belongs to another project or directory.')
+    }
+    if (session.projectID !== (parent?.projectID ?? projectID)) {
+      if (parent) return
+      // Desktop 1 can report "global" for a Git session created in the terminal.
+      // Require an independent, exact worktree match before reading any messages.
+      const worktree = projectID === 'global' && validID(session.projectID)
+        ? await history.worktree?.(session.projectID) : undefined
+      signal?.throwIfAborted()
+      if (!worktree || !path.isAbsolute(worktree) || path.relative(root, await realpath(worktree))) {
+        throw new Error('OpenCode session belongs to another project or directory.')
+      }
     }
     seen.add(id)
     // Pages arrive newest first, with each page internally in chronological order.

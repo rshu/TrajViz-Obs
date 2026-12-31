@@ -43,9 +43,33 @@ INLINE_STDOUT_BYTES = 200 * 1024
 #: Longest bar, and longest bar label.
 BAR_WIDTH, LABEL_CHARS = 30, 40
 
+def _data_quality_rows(data: Any) -> list[dict]:
+    """Flatten ``data_quality.fields`` into readable rows for terminals; JSON output keeps the raw dict."""
+    if not isinstance(data, dict):
+        return [{"value": data}]
+    rows: list[dict] = []
+    for key, value in data.items():
+        if key == "fields" and isinstance(value, dict):
+            for field, info in value.items():
+                if isinstance(info, dict):
+                    status = str(info.get("status") or "—")
+                    obs, tot = info.get("observed"), info.get("total")
+                    cov = f"{_num(obs)}/{_num(tot)}" if type(obs) is int and type(tot) is int else ""
+                    reasons = info.get("reasons")
+                    note = (", ".join(f"{k.replace('_', ' ')} ({v})" for k, v in reasons.items())
+                            if isinstance(reasons, dict) and reasons else "")
+                    rows.append({"key": field, "value": " · ".join(p for p in (status, cov, note) if p)})
+                else:
+                    rows.append({"key": field, "value": value})
+        else:
+            rows.append({"key": key, "value": value})
+    return rows
+
+
 #: How each dict-shaped view becomes the rows a table pages through (a list view is its own rows; any other
 #: dict, a summary among them, is one ``{key, value}`` row per key).
 _ROWS: dict[str, Callable[[Any], list]] = {
+    "data_quality": _data_quality_rows,
     "hotspots": lambda d: [{"list": name, **row} for name, rows in d.items() for row in rows],
     "plan": lambda d: d["metrics"]["items"],
     "context_usage": lambda d: [{"bucket": k, "tokens": v} for k, v in d["buckets"].items()],
@@ -192,15 +216,16 @@ def _bars(rows: list[dict], label_key: str, value_key: str, *, limit: int, offse
         v = row.get(value_key)
         return v if isinstance(v, int | float) and not isinstance(v, bool) else 0
 
-    page = rows[offset:offset + limit]
+    ordered = sorted(rows, key=value, reverse=True)
+    page = ordered[offset:offset + limit]
     if not page:
-        return f"rows 0 of {len(rows)}"
-    top = max(value(row) for row in rows) or 1
+        return f"rows 0 of {len(ordered)}"
+    top = max(value(row) for row in ordered) or 1
     labels = [_clip(str(row.get(label_key)), LABEL_CHARS) for row in page]
     width = max(len(label) for label in labels)
     lines = [f"{label:<{width}} {'█' * max(1 if value(row) > 0 else 0, round(value(row) / top * BAR_WIDTH))} "
              f"{_num(row.get(value_key))}" for label, row in zip(labels, page, strict=True)]
-    return "\n".join(lines) + f"\n\nrows {offset + 1}–{offset + len(page)} of {len(rows)}"
+    return "\n".join(lines) + f"\n\nrows {offset + 1}–{offset + len(page)} of {len(ordered)}"
 
 
 def _write_json(path: Path, payload: Any) -> int:

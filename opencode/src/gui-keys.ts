@@ -1,7 +1,7 @@
 /** Shortcuts belong to the focused Obs surface, never an editor or the host. */
 export function shortcut(event: KeyboardEvent): string | undefined {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
-      event.shiftKey && event.key !== 'Tab' ||
+      event.shiftKey && event.key !== 'Tab' && event.key !== '?' ||
       (event.target as HTMLElement | null)?.closest('input,textarea,select,[contenteditable]')) return
   return event.key
 }
@@ -9,6 +9,14 @@ export function shortcut(event: KeyboardEvent): string | undefined {
 export function claim(event: KeyboardEvent): void {
   event.preventDefault()
   event.stopPropagation()
+}
+
+/** Without focus inside a finding, an action is unambiguous only when one is open. */
+export function issueTarget(target: HTMLElement, scroll?: HTMLElement): HTMLDetailsElement | undefined {
+  const focused = target.closest<HTMLDetailsElement>('[data-obs-issue]')
+  if (focused) return focused.open ? focused : undefined
+  const expanded = scroll?.querySelectorAll<HTMLDetailsElement>('[data-obs-issue][open]')
+  return expanded?.length === 1 ? expanded[0] : undefined
 }
 
 /** Leave buttons and links in the native Tab order. ArrowDown from the

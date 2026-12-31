@@ -115,6 +115,55 @@ def test_late_session_import_keeps_idle_gaps_and_overlapping_child_work(source):
     assert project_view(run, run.view("summary")).data["wall_clock_s"] == 102
 
 
+def test_desktop_reopen_preserves_confirmed_idle_and_time_between_turns(tmp_path):
+    from datetime import datetime
+
+    raw = native(messages=[
+        assistant("first"),
+        {"id": "early", "type": "idle", "outcome": "succeeded", "time": {"created": BASE + 1600}},
+        {"id": "u", "type": "user", "text": "Continue", "time": {"created": BASE + 12000}},
+        assistant("last", created=12100, completed=15925),
+        {"id": "last-idle", "type": "idle", "outcome": "succeeded", "time": {"created": BASE + 15931}},
+    ])
+    raw["session"]["time"].update(busy=BASE + 11990, idle=BASE + 15931, updated=BASE + 1609174)
+    path = tmp_path / "desktop.json"
+    path.write_text(json.dumps(raw))
+    run = load_run(str(path))
+    assert run.raw[NATIVE_KEY] == raw
+    timing = run.raw["timing"]
+    assert datetime.fromisoformat(timing["finished_at"]).timestamp() * 1000 == BASE + 15931
+    assert timing["total_duration"] == run.metrics["wall_clock"] == project_analysis(run).metrics["wall_clock"] == 15.931
+    assert project_view(run, run.view("summary")).data["wall_clock_s"] == 15.931
+
+
+@pytest.mark.parametrize("case", ["new_user", "new_assistant", "new_busy", "mismatch", "missing", "future",
+                                   "stale", "child_active", "child_later"])
+def test_stale_or_unverified_idle_cannot_clip_later_activity(source, case):
+    path, raw = source
+    clock = raw["session"]["time"]
+    clock.update(busy=BASE + 50, idle=BASE + 2600, updated=BASE + 120000)
+    if case == "new_user":
+        raw["messages"].append({"id": "later", "type": "user", "text": "More", "time": {"created": BASE + 2600}})
+    elif case == "new_assistant":
+        raw["messages"].append(assistant("later", created=4000, completed=None))
+    elif case == "new_busy":
+        clock["busy"] = BASE + 4000
+    elif case == "mismatch":
+        clock["idle"] += 1
+    elif case == "missing":
+        raw["messages"].pop()
+    elif case == "future":
+        raw["messages"][-1]["time"]["created"] = clock["idle"] = BASE + 140000
+    elif case == "stale":
+        raw["messages"][-2]["time"]["completed"] = BASE + 5000
+    elif case == "child_active":
+        del raw["children"][0]["messages"][-1]["time"]["completed"]
+    elif case == "child_later":
+        raw["children"][0]["messages"][-1]["time"]["completed"] = BASE + 5000
+    path.write_text(json.dumps(raw))
+    assert load_run(str(path)).metrics["wall_clock"] == 120
+
+
 @pytest.mark.parametrize("completed,updated,expected", [
     (1500, 4000, 4),     # normal host finalization
     (None, 120_000, 120),  # unfinished turn

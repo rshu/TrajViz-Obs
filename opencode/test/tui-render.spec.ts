@@ -94,6 +94,12 @@ test('a mounted result owns navigation while its pane stays open and focused beh
     const storage=(key,{initial})=>{
       if(key==='ui-v1'){
         initial.snapshots.sid=structuredClone(SNAPSHOT)
+        // Two detectors may cite the same step with the same displayed title.
+        // Selecting the second must still bind its own approval and citations.
+        const [first,second]=initial.snapshots.sid.issues
+        second.title=first.title
+        second.kind=first.kind
+        second.steps[0]=first.steps[0]
         initial.snapshots.sid.issues[1].issue_id=7
         initial.snapshots.sid.issues[1].auto_fix_id=7
       }
@@ -139,23 +145,63 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       const flush=async()=>{await view.renderOnce();await view.flush()}
       await flush()
       const first=view.captureCharFrame()
-      if(!first.includes('Focused')||first.includes('tool_success')||!first.includes('Tool success: 96%'))throw new Error(first)
+      if(!first.includes('Focused')||first.includes('tool_success')||!/Tool success +[✓+] 96[.]4%/.test(first))throw new Error(first)
+      if(active('t').length!==1||active('u').length!==1)throw new Error('Missing overview peak shortcuts')
+      panel.focused=false
+      if(active('?').length||active('shift+/').length||active('u').length||active('t').length)throw new Error('Unfocused pane claimed the prompt')
+      panel.focused=true
+      const clickHint=async label=>{
+        const lines=view.captureCharFrame().split('\\n')
+        const row=lines.findIndex(line=>line.includes(label))
+        if(row<0)throw new Error('Missing '+label)
+        await view.mockMouse.click(lines[row].indexOf(label)+1,row)
+        await flush()
+      }
+      await clickHint('? Keys')
+      if(view.captureCharFrame().includes('Preview fix'))throw new Error('Manual findings cannot offer a preview')
+      await clickHint('Esc / ? Back')
+      if(view.captureCharFrame()!==first)throw new Error('Clicking Back lost the overview')
       active('7')[0].run();await flush()
       const timeline=view.captureCharFrame()
+      if(active('t').length!==1||active('u').length)throw new Error('Timeline shortcuts conflict with overview peaks')
       if(!timeline.includes('[e Errors only]')||timeline.indexOf('#311')>timeline.indexOf('#306'))throw new Error(timeline)
       active('e')[0].run();await flush()
       const errors=view.captureCharFrame()
       if(!errors.includes('[e Show all]')||!errors.includes('No recorded errors')||errors.includes('#311'))throw new Error(errors)
+      active('shift+/')[0].run();await flush()
+      const keys=view.captureCharFrame()
+      if(!/Keys [·-] Timeline/.test(keys)||!keys.includes('Show all steps')||keys.includes('Ask AI')||keys.includes('No recorded errors'))throw new Error(keys)
+      active('shift+?')[0].run();await flush()
+      if(view.captureCharFrame()!==errors)throw new Error('Returning from help reset the errors filter')
       active('1')[0].run();await flush()
       if(active('a').length)throw new Error('No preview action for a manual finding')
       active('j')[0].run();await flush()
-      if(!view.captureCharFrame().includes('▸1 Overview'))throw new Error('j on Overview must scroll instead of jumping to Issues')
+      if(!/[▸>]1 Main/.test(view.captureCharFrame()))throw new Error('j on Overview must scroll instead of jumping to Issues')
       active('3')[0].run();active('j')[0].run();active('right')[0].run();await flush()
       const second=view.captureCharFrame()
       if(!second.includes('#7 [auto-fix]')||!second.includes('[e Step 143]')||!second.includes('[a Preview fix]')||!second.includes('[i Ask AI]'))throw new Error(second)
+      const language=active(undefined).find(c=>c.id==='trajviz-obs.command')
+      await language.run('language zh-CN');await flush()
+      const chinese=view.captureCharFrame()
+      if(!chinese.includes('问题')||!chinese.includes('[e 步骤 143]')||!chinese.includes('[a 预览修复]'))throw new Error(chinese)
+      active('?')[0].run();await flush()
+      if(!/按键 [·-] 问题/.test(view.captureCharFrame()))throw new Error(view.captureCharFrame())
+      active('?')[0].run();await flush()
+      await language.run('lang en');await flush()
+      if(view.captureCharFrame()!==second||calls.length||syncs||captures)throw new Error('Language switch lost the selected issue or contacted the server')
+      notices.length=0
+      if(active('/').length)throw new Error('Bare slash belongs to OpenCode')
+      active('?')[0].run();await flush()
+      active('?')[0].run(undefined,{repeated:true,eventType:'repeat'});await flush()
+      const shortcuts=view.captureCharFrame()
+      if(!/Keys [·-] Issues/.test(shortcuts)||!shortcuts.includes('Inspect step 143')||!shortcuts.includes('Preview fix')||
+        !shortcuts.includes('Esc / ? Back')||shortcuts.includes('Back to live session'))throw new Error(shortcuts)
+      for(const key of ['1','tab','a','i','d','e','w','f','r','x'])if(active(key).length)throw new Error('Shortcut leaked: '+key)
+      active('j')[0].run();active('escape')[0].run();await flush()
+      if(view.captureCharFrame()!==second||closed||calls.length)throw new Error('Guide changed the selected issue, citation or pane')
       for(const key of ['n','escape','native']){
         active('i')[0].run()
-        if(!renderDialog||calls.length||active('i').length)throw new Error('AI must wait for confirmation')
+        if(!renderDialog||calls.length||active('i').length||active('?').length)throw new Error('AI must wait for confirmation')
         if(key==='native')context.ui.dialog.clear()
         else active(key)[0].run()
         await flush()
@@ -170,7 +216,20 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       sessionID='sid'
       active('e')[0].run();await Bun.sleep(5)
       if(calls.at(-1)!=='step 143')throw new Error('Wrong step '+JSON.stringify(calls))
-      context.ui.dialog.clear()
+      const stepResult=await testRender(renderDialog,options)
+      try {
+        await stepResult.renderOnce();await stepResult.flush()
+        if(!stepResult.captureCharFrame().includes('[b Back]'))throw new Error(stepResult.captureCharFrame())
+        await language.run('language zh-CN')
+        await stepResult.renderOnce();await stepResult.flush()
+        const translatedStep=stepResult.captureCharFrame()
+        if(!translatedStep.includes('[b 返回]')||translatedStep.includes('上一页')||active('b').length!==1)throw new Error(translatedStep)
+        await language.run('language en')
+        notices.length=0
+        const count=calls.length
+        active('b')[0].run();await flush()
+        if(renderDialog||calls.length!==count||!view.captureCharFrame().includes('[e Step 143]'))throw new Error('Back lost the selected step')
+      } finally { await stepResult.dispose() }
       for(const key of ['n','return','y']){
         active('a')[0].run();await Bun.sleep(5)
         if(calls.at(-1)!=='auto_fix --issue 7')throw new Error('Wrong fix '+JSON.stringify(calls))
@@ -192,6 +251,13 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       }
       active('1')[0].run();await flush()
       if(!view.captureCharFrame().includes('Issue 1/3'))throw new Error('Overview must lead with the top issue')
+      for (const [key,expected] of [['t','step 233'],['u','step 209']]) {
+        active(key)[0].run()
+        await Bun.sleep(20)
+        if (calls.at(-1)!==expected) throw new Error('Wrong peak target: '+calls.at(-1))
+        context.ui.dialog.clear()
+        await flush()
+      }
       await layers.flatMap(l=>l.commands).find(c=>c.id==='trajviz-obs.command').run('timeline --session /fixture.json')
       const modal=await testRender(renderDialog,options)
       try{
@@ -214,6 +280,13 @@ test('a mounted result owns navigation while its pane stays open and focused beh
           const frame=pager.captureCharFrame()
           if(!frame.includes('row-'+row)||frame.includes('row-'+(2-row))||!frame.includes('Rows '+(row+1)+'–'+(row+2)+' of 6'))throw new Error(frame)
         }
+        await language.run('language zh-CN')
+        await pager.renderOnce();await pager.flush()
+        const translated=pager.captureCharFrame()
+        for(const label of ['第 3–4 行 · 共 6 行','[b 上一页]','[n 下一页]','[c 复制]','[x 关闭]','滚动 · Esc 关闭'])
+          if(!translated.includes(label))throw new Error(translated)
+        if(translated.includes('[b 返回]')||active('b').length!==1)throw new Error('Ambiguous Back action')
+        await language.run('language en')
         if(calls.length!==before[0]+1||syncs!==before[1]+1||captures!==before[2]+1)throw new Error('Repeated capture, sync, or run')
         await active('n')[0].run()
         if(calls.at(-1)!=='timeline --limit 2 --offset 4'||syncs!==before[1]+1||captures!==before[2]+1)throw new Error('Wrong cache boundary')
@@ -281,7 +354,8 @@ test('slow dashboard results show elapsed progress, then copy only the URL to th
       ui:{router:{current:()=>({type:'session',sessionID:'sid'})},panel:{current:noop,close:noop},slot:()=>noop,
         model:{current:noop},toast:{show:toast=>notices.push(toast.message)},dialog:{set:noop,show:fn=>{render=fn},clear:noop}},
     })
-    const running=layers.flatMap(l=>l.commands).find(c=>c.id==='trajviz-obs.command').run('dashboard')
+    const obs=layers.flatMap(l=>l.commands).find(c=>c.id==='trajviz-obs.command')
+    const running=obs.run('dashboard')
     const runID=await ready.promise
     const view=await testRender(render,{width:58,height:24,screenMode:'alternate-screen',consoleMode:'disabled'})
     const frame=async()=>{await view.renderOnce();await view.flush();return view.captureCharFrame()}
@@ -293,10 +367,19 @@ test('slow dashboard results show elapsed progress, then copy only the URL to th
       progress({data:{runID,text:'Starting dashboard…'}})
       const waiting=await frame()
       if(!waiting.includes('⏳')||!waiting.includes('[c Cancel]')||!waiting.includes('Starting dashboard')||!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] · \d+(?:\.\d+)?s/.test(waiting))throw new Error(waiting)
+      await obs.run('lang zh-CN')
+      const pendingZh=await frame()
+      if(!pendingZh.includes('[c 取消]')||!pendingZh.includes('[x 关闭]'))throw new Error(pendingZh)
+      await obs.run('lang en')
       pending.resolve({text:'Session dashboard: '+url+'\nForward this port.',url})
       await running
       const result=await frame()
       if(!result.includes('[c Copy URL]')||!result.includes('[o Open URL]')||result.includes('Cancel')||/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(result))throw new Error(result)
+      await obs.run('lang zh-CN')
+      const resultZh=await frame()
+      if(!resultZh.includes('[c 复制网址]')||!resultZh.includes('[o 打开网址]')||resultZh.includes('[c 取消]'))throw new Error(resultZh)
+      await obs.run('lang en')
+      notices.length=0
       copy=layers.filter(l=>!l.enabled||l.enabled()).flatMap(l=>l.commands).find(c=>c.bind==='c'&&c.enabled()).run
       copy();copy()
       if(!notices[0]?.includes('Copy request sent')||!notices[1]?.includes('Clipboard unavailable'))throw new Error(JSON.stringify(notices))
@@ -385,7 +468,7 @@ test('cold pane setup shows real phases, cancels with c and recovers with refres
   })
 })
 
-test('native wrapped pane navigation keeps every control above the session body', () => {
+test('native pane pins tabs above the session and one action row below the scrollbox', () => {
   // Use the production Solid transform in a fresh process, so logic-only tests
   // cannot cache a JSX module before the renderer's compiler is installed.
   const code = `
@@ -397,7 +480,7 @@ test('native wrapped pane navigation keeps every control above the session body'
     const dimensions = [120,80,60,32].flatMap(width=>[18,28].map(height=>[width,height]))
     dimensions.push([70,42])
     for (const [width,height] of dimensions) for (let tab=0;tab<7;tab++) {
-      let renderPane, titleKey
+      let renderPane, titleKey, guideKey
       const noop = () => {}
       const panel = { name: 'trajviz-obs', sessionID: 'render-test', width, focused: true,
         focus: noop, close: noop, toggleFullscreen: noop }
@@ -416,7 +499,11 @@ test('native wrapped pane navigation keeps every control above the session body'
         options: { watch: false, statusline: false }, storage: { store: storage, memory: storage },
         client: { rpc: () => ({ events: { on: () => noop } }) },
         data: { listen: () => noop }, theme: { text: { base: 'white', muted: 'gray' } },
-        keymap: { layer: make => { titleKey = make().commands.find(c=>c.bind==='s') ?? titleKey } },
+        keymap: { layer: make => {
+          const {commands}=make()
+          titleKey = commands.find(c=>c.bind==='s') ?? titleKey
+          guideKey = commands.find(c=>c.bind==='?') ?? guideKey
+        } },
         ui: { panel: { close: noop }, slot: input => {
           if (input.append === 'session.panel') renderPane = input.render
           return noop
@@ -443,7 +530,13 @@ test('native wrapped pane navigation keeps every control above the session body'
         }
         scroll.scrollTo(scroll.scrollHeight)
         await view.renderOnce();await view.flush()
-        frames.push({ width, height, tab, frame:first, end:view.captureCharFrame(), bodyHeight:scroll.height, rows: rows.map(row => ({
+        const before=scroll.scrollTop
+        guideKey.run();await view.renderOnce();await view.flush()
+        const help=view.captureCharFrame()
+        if(!/Keys [·-] /.test(help)||!help.includes('Esc / ? Back')||help.includes('Esc prompt'))throw new Error(help)
+        guideKey.run();await view.renderOnce();await view.flush()
+        if(scroll.scrollTop!==before)throw new Error('Guide reset scroll '+[width,height,tab,before,scroll.scrollTop])
+        frames.push({ width, height, tab, frame:first, end:view.captureCharFrame(), bodyTop:scroll.y, bodyHeight:scroll.height, rows: rows.map(row => ({
           id: row.id, top: row.y, bottom: row.y + row.height,
           children: row.getChildren().map(child => ({ top: child.y, bottom: child.y + child.height })),
         })) })
@@ -455,7 +548,7 @@ test('native wrapped pane navigation keeps every control above the session body'
   const output = execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
     cwd, encoding: 'utf8', timeout: 30_000,
   })
-  const frames = JSON.parse(output) as { width: number; height:number; tab:number; frame: string; end:string; bodyHeight:number; rows: {
+  const frames = JSON.parse(output) as { width: number; height:number; tab:number; frame: string; end:string; bodyTop:number; bodyHeight:number; rows: {
     id: string; top: number; bottom: number; children: { top: number; bottom: number }[];
   }[] }[]
   expect(frames).toHaveLength(63)
@@ -465,8 +558,11 @@ test('native wrapped pane navigation keeps every control above the session body'
       expect(child.top).toBeGreaterThanOrEqual(row.top)
       expect(child.bottom).toBeLessThanOrEqual(row.bottom)
     }
-    expect(frame.rows[0]!.bottom).toBeLessThanOrEqual(frame.rows[1]!.top)
+    expect(frame.rows[0]!.bottom).toBeLessThanOrEqual(frame.bodyTop)
+    expect(frame.bodyTop + frame.bodyHeight).toBeLessThanOrEqual(frame.rows[1]!.top)
     expect(frame.frame).toContain('[x Close]')
+    if (frame.width === 60) expect(frame.frame).toContain('[d Web] [r Sync] [w Watch] [f Full] [x Close]')
+    if (frame.width >= 80) expect(frame.frame).toMatch(/\[d Dashboard\] \[r Refresh\] \[w Watch: Off\] \[f Expand\] \[x Close\]/)
     expect(frame.frame).toContain('Current session')
     expect(frame.frame.split('Current session')).toHaveLength(2)
     for (const row of frame.rows) expect(row.bottom - row.top).toBe(1)
@@ -475,24 +571,27 @@ test('native wrapped pane navigation keeps every control above the session body'
       expect(frame.frame).toContain('Issue 1/3')
       expect(frame.frame).toContain('[e Step 140]')
       expect(frame.frame).toContain('[i Ask AI]')
-      expect(frame.frame.indexOf('Issue 1/3')).toBeLessThan(frame.frame.indexOf('Health'))
+      expect(frame.frame).toMatch(/\[e Step 140\] +\[i Ask AI\] +\[3 Details\]/)
+      expect(frame.frame).toContain('Session')
+      expect(frame.frame.indexOf('Issue 1/3')).toBeLessThan(frame.frame.indexOf('Session'))
     }
     if (frame.tab === 0 && frame.width === 70) {
-      expect(frame.frame).toContain('▸1 Overview')
-      expect(frame.frame).toContain('Tokens / step · shared scale')
-      expect(frame.frame).toContain('Step time')
-      expect(frame.frame).toMatch(/^\s*Context +[^\n]+ 74%/m)
-      const lines = frame.frame.split('\n')
-      expect(lines.find(line => line.includes('Tool success:'))!.indexOf('! Context:'))
-        .toBe(lines.find(line => line.includes('Loops:'))!.indexOf('✓ Pace:'))
-      expect(lines.find(line => line.includes('Loops:'))).toContain('✓ Pace:')
+      expect(frame.frame).toMatch(/[▸>]1 Main .*7 Log/)
+      expect(frame.frame).not.toMatch(/Trends|Cache write|Latest phase/)
+      expect(frame.frame).toMatch(/Activity [─-]+ earlier [>→] later/)
+      expect(frame.frame.match(/t Step time/g)).toHaveLength(1)
+      expect(frame.frame.match(/u Tokens\/step/g)).toHaveLength(1)
+      expect(frame.frame).toMatch(/t Step time .*step 233/)
+      const health = frame.frame.split('Session')[1]!
+      expect(health.match(/Context/g)).toHaveLength(1)
+      expect(health).toMatch(/Tool success +[✓+] 96[.]4%/)
+      expect(health).toMatch(/[×x] 7 failed/)
+      expect(health).not.toMatch(/Tools +[×x] 196/)
+      expect(health).not.toMatch(/Cache read|Loops|Pace/)
     }
     expect(frame.bodyHeight).toBeGreaterThan(0)
-    expect(frame.frame).toContain('Esc prompt · Tab')
-    if (frame.width >= 60) {
-      expect(frame.frame).toContain('Tab/Shift+Tab')
-      expect(frame.frame).toContain(frame.tab === 2 ? '↑↓ · j/k issues' : '↑↓ j/k scroll')
-    }
+    expect(frame.frame).toContain('? Keys · Esc prompt')
+    if (frame.width >= 60) expect(frame.frame).toContain(frame.tab === 2 ? 'j/k issues' : 'Tab switch')
     expect(frame.frame).not.toContain('Unable to draw')
     expect(frame.end).not.toContain('Unable to draw')
   }
@@ -554,4 +653,81 @@ test('Action labels update reactively on Watch toggle and TERM=dumb stays strict
   expect(out.after).toContain('w Watch: On')
   expect(out.before).not.toMatch(/[╭╮╰╯│─━┃┆]/)
   expect(out.after).not.toMatch(/[╭╮╰╯│─━┃┆]/)
+}, 20_000)
+
+test('docked panels show one context gauge, a recovery and three trends, with full detail on expand', () => {
+  const code = `
+    import { testRender } from '@opentui/solid'
+    import { createSignal } from 'solid-js'
+    import { TerminalHealth } from './src/tui-health.tsx'
+    import { TerminalIssues, issueNavigation } from './src/tui-issues.tsx'
+    import { TerminalCharts, terminalPalette } from './src/tui-charts.tsx'
+    import { SNAPSHOT } from '../hooks/testdata/snapshot.ts'
+    const snap=structuredClone(SNAPSHOT)
+    snap.issues=[{...snap.issues[0], issue_id:1, kind:'error', category:'recovered_error', title:'Test exit 1'}]
+    snap.health=[{metric:'Cache efficiency',status:'good',label:'77.8%'},...snap.health.slice(0,2)]
+    snap.series.tokens.fresh=snap.series.tokens.fresh.map(()=>null)
+    const [full, expand]=createSignal(false)
+    const nav=issueNavigation({snapshot:()=>snap,tab:()=>0,selectTab:()=>{},run:()=>{}})
+    const palette=terminalPalette({text:{base:'white',muted:'gray'}})
+    const color=()=>palette.base
+    // --eval has no Solid JSX transform for dynamic props. Supply the getter
+    // that the production compiler generates for panel.presentation.
+    const trends = () => TerminalCharts({ snapshot:snap, width:56, palette, mode:'overview',
+      compact:true, get summary() { return !full() } })
+    const view=await testRender(()=> <box flexDirection="column">
+      <TerminalIssues nav={nav} color={color} overview width={56} />
+      <TerminalHealth snapshot={snap} color={color} width={56} />
+      {trends()}
+    </box>,{width:56,height:32,screenMode:'alternate-screen',consoleMode:'disabled'})
+    try {
+      const frame=async()=>{await view.renderOnce();await view.flush();return view.captureCharFrame()}
+      const small=await frame()
+      expand(true)
+      const large=await frame()
+      console.log(JSON.stringify({small,large}))
+    } finally { await view.dispose() }
+  `
+  const {small, large} = JSON.parse(execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
+    cwd: new URL('..', import.meta.url), encoding:'utf8', timeout:15_000,
+    env:{...process.env,TERM:'xterm-256color',NO_COLOR:'1'},
+  }))
+  expect(small).toContain('✓ Recovery seen')
+  expect(small).toContain('× 7 failed')
+  expect(small.match(/77\.8%/g)).toHaveLength(1)
+  expect(small.match(/71[.]2%/g)).toHaveLength(1)
+  expect(small).toMatch(/Tokens\/step +—/)
+  expect(small).toContain('incomplete')
+  expect(small).not.toContain('Cache write')
+  expect(large).toContain('Tokens / step · shared scale')
+  expect(large).toContain('Cache write')
+})
+
+test('the Session section keeps measured success when health rows are absent, and marks unknown outcomes', () => {
+  const code = `
+    import { testRender } from '@opentui/solid'
+    import { TerminalHealth } from './src/tui-health.tsx'
+    import { SNAPSHOT } from '../hooks/testdata/snapshot.ts'
+    const frames = []
+    for (const unknown of [0, 1]) {
+      const snapshot = {...SNAPSHOT, health:[], tools:{...SNAPSHOT.tools, unknown}}
+      const view = await testRender(() => <TerminalHealth snapshot={snapshot} color={()=> 'white'} summary width={56} />,
+        {width:56, height:10, screenMode:'alternate-screen', consoleMode:'disabled'})
+      try {
+        await view.renderOnce(); await view.flush()
+        frames.push(view.captureCharFrame())
+      } finally { await view.dispose() }
+    }
+    console.log(JSON.stringify(frames))
+  `
+  const [complete, partial] = JSON.parse(execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
+    cwd: new URL('..', import.meta.url), encoding: 'utf8', timeout: 15_000,
+  }))
+  expect(complete).toMatch(/Tool success +96[.]4%/)
+  expect(partial).toMatch(/Tool success +—/)
+  expect(partial).not.toContain('96.4%')
+  for (const frame of [complete, partial]) {
+    expect(frame).toContain('× 7 failed')
+    expect(frame).not.toContain('Cache')
+  }
 }, 20_000)

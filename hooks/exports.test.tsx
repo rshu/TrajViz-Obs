@@ -439,6 +439,28 @@ const AUTO_FIX = {
   issue: 3, token: '0123456789abcdef01234567',
 }
 
+test('the auto_fix issue menu follows the current language without changing IDs or approvals', async ($, on) => {
+  const menu = { text: 'Choose a fix\n/obs auto_fix #3', text_zh: '选择修复\n/obs auto_fix #3' }
+  host(on, { bridge: { auto_fix: [json(menu), json(menu), json({ ...AUTO_FIX, text_zh: '不可用' })] } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  expect((await obs($, 'auto_fix')).text).toBe(menu.text)
+  await obs($, 'language zh-CN')
+  expect((await obs($, 'auto_fix')).text).toBe(menu.text_zh)
+  expect((await obs($, 'auto_fix #3')).text).toBe(AUTO_FIX.text)
+})
+
+test('issue numbers copied from the pane or supplied as flags never fall back to the first issue', async ($, on) => {
+  const { ran } = host(on, { bridge: { auto_fix: json(AUTO_FIX) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  for (const id of ['3', '#3', '--issue 3', '--issue #3', '--issue=#3', '--issue=3']) {
+    await obs($, 'auto_fix ' + id)
+    expect(bridgeCalls(ran).at(-1)?.slice(-2)).toEqual(['--issue', '3'])
+  }
+  for (const bad of ['0', '#0', '#', '#-1', '##3', '--issue ##3', '#3 1', '3 --issue 1', '--issue 1 3',
+    '#3 --retry', '#3 --finish', '#3 --apply x', '01', '#10000000']) await obs($, 'auto_fix ' + bad)
+  expect(bridgeCalls(ran)).toHaveLength(6)
+})
+
 test('retry shows the original prompt only inside a temporary review, copying on explicit request', async ($, on) => {
   const text = 'Check the failing test.\nKeep prior changes.'
   let id = 'abc'

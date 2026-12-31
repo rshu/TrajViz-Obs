@@ -153,6 +153,8 @@ def test_localize_report_injects_sticky_bilingual_toc_for_multi_section_reports(
     assert ".tv-report .agent-kpi-val {white-space:nowrap;overflow-wrap:normal;" in multi
     assert "polishDarkCharts" in multi
     assert "legend.maxheight" in multi
+    assert 'id="tv-report-theme-toggle"' in multi
+    assert "applyReportTheme" in multi
 
 
 def test_localized_warnings_does_not_double_escape_html_entities():

@@ -335,6 +335,8 @@ _REPORT_SELECTOR = """
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}
 #tv-language-selector [aria-pressed=true] {color:var(--ov-accent,#1d4ed8);background:var(--ov-link-hover-bg,#eef2ff);font-weight:700;}
+#tv-report-theme-toggle {border:1px solid var(--ov-border,#cbd5e1) !important;font-size:12px;font-weight:600;margin-right:4px;}
+@media print {#tv-language-selector {display:none !important;}}
 .obs-report-toc {position:sticky;top:0;z-index:20;display:flex;flex-wrap:nowrap;gap:6px;align-items:center;
   overflow-x:auto;max-width:100%;box-sizing:border-box;padding:8px 10px;margin:0 0 14px;
   background:var(--ov-bg,#ffffff);border-bottom:1px solid var(--ov-border,#dce3ef);scrollbar-width:thin;}
@@ -349,7 +351,8 @@ html.tv-theme-dark .tv-report .insight-step-index {
   border-radius:5px; padding:2px 7px !important; }
 @media print {.obs-report-toc {display:none !important;}}
 </style>
-<div id="tv-language-selector" role="group" aria-label="Language / 语言">
+<div id="tv-language-selector" role="group" aria-label="Display &amp; Language / 显示与语言">
+  <button type="button" id="tv-report-theme-toggle" aria-pressed="false">☾ 深色</button>
   <button type="button" lang="en" aria-label="English">EN</button> |
   <button type="button" lang="zh-CN" aria-label="简体中文">中</button>
 </div>
@@ -380,10 +383,24 @@ _REPORT_LANGUAGE = r"""
     suffix.replaceWith(document.createTextNode(' '), text);
   }
   const key = 'trajviz-obs-report-language';
-  const buttons = document.querySelectorAll('#tv-language-selector button');
+  const buttons = document.querySelectorAll('#tv-language-selector button[lang]');
+  const themeBtn = document.getElementById('tv-report-theme-toggle');
+  const labelThemeBtn = () => {
+    if (!themeBtn) return;
+    const isDark = document.documentElement.classList.contains('tv-theme-dark');
+    const isEn = document.documentElement.lang === 'en';
+    themeBtn.textContent = isDark ? (isEn ? '☀ Light' : '☀ 浅色') : (isEn ? '☾ Dark' : '☾ 深色');
+    const aria = isDark
+      ? (isEn ? 'Switch to light theme' : '切换为浅色主题')
+      : (isEn ? 'Switch to dark theme' : '切换为深色主题');
+    themeBtn.setAttribute('aria-label', aria);
+    themeBtn.title = aria;
+    themeBtn.setAttribute('aria-pressed', String(isDark));
+  };
   function select(locale) {
     window.tvSetLanguage(locale);
     for (const button of buttons) button.setAttribute('aria-pressed', String(button.lang === locale));
+    labelThemeBtn();
   }
   // file: storage can be unavailable. Both controls still work in memory.
   let language = 'zh-CN';
@@ -393,19 +410,40 @@ _REPORT_LANGUAGE = r"""
     select(button.lang);
     try { localStorage.setItem(key, button.lang); } catch {}
   });
-  const polishDarkCharts = () => {
-    if (!document.documentElement.classList.contains('tv-theme-dark') || !window.Plotly?.relayout) return;
+  const relayoutReportCharts = (isDark, force = true) => {
+    if (!window.Plotly?.relayout) return;
+    const mode = isDark ? 'dark' : 'light';
+    const bg = isDark ? '#1e293b' : '#ffffff';
+    const plotBg = isDark ? '#0f172a' : '#f8fafc';
+    const fg = isDark ? '#e2e8f0' : '#0f172a';
+    const grid = isDark ? '#334155' : '#e2e8f0';
     for (const gd of document.querySelectorAll('.js-plotly-plot')) {
       if (!gd._fullLayout) continue;
-      const update = {};
-      let changed = false;
+      if (!force && gd.dataset?.obsReportTheme === mode) continue;
+      const update = {
+        paper_bgcolor: bg, plot_bgcolor: plotBg, 'font.color': fg,
+        'legend.font.color': fg, 'hoverlabel.bgcolor': bg, 'hoverlabel.font.color': fg,
+      };
+      for (const k of Object.keys(gd._fullLayout)) {
+        if (/^[xy]axis\d*$/.test(k)) {
+          update[k + '.gridcolor'] = grid;
+          update[k + '.zerolinecolor'] = grid;
+          update[k + '.linecolor'] = grid;
+          update[k + '.tickfont.color'] = fg;
+          update[k + '.title.font.color'] = fg;
+        } else if (/^coloraxis\d*$/.test(k)) {
+          update[k + '.colorbar.tickfont.color'] = fg;
+          update[k + '.colorbar.title.font.color'] = fg;
+        }
+      }
       const anns = gd._fullLayout.annotations;
       if (Array.isArray(anns)) {
         anns.forEach((ann, idx) => {
           const c = String(ann?.font?.color || '').toLowerCase();
-          if (['#64748b', '#475569', '#334155', '#0f172a', '#1e293b', '#000', '#000000', 'black'].includes(c)) {
+          if (isDark && ['#64748b', '#475569', '#334155', '#0f172a', '#1e293b', '#000', '#000000', 'black'].includes(c)) {
             update['annotations[' + idx + '].font.color'] = c === '#64748b' ? '#cbd5e1' : '#e2e8f0';
-            changed = true;
+          } else if (!isDark && ['#cbd5e1', '#e2e8f0', '#f8fafc', '#fff', '#ffffff', 'white'].includes(c)) {
+            update['annotations[' + idx + '].font.color'] = c === '#cbd5e1' ? '#64748b' : '#0f172a';
           }
         });
       }
@@ -413,11 +451,32 @@ _REPORT_LANGUAGE = r"""
       if (legendTraces > 6 && gd._fullLayout.legend?.orientation === 'h' && (gd._fullLayout.legend?.y ?? 0) > 0.95) {
         update['legend.maxheight'] = 96;
         update['margin.t'] = Math.max(130, gd._fullLayout.margin?.t || 0);
-        changed = true;
       }
-      if (changed) { try { window.Plotly.relayout(gd, update); } catch {} }
+      try {
+        window.Plotly.relayout(gd, update);
+        if (gd.dataset) gd.dataset.obsReportTheme = mode;
+      } catch {}
     }
   };
+  const applyReportTheme = isDark => {
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('tv-theme-dark', isDark);
+    document.documentElement.classList.toggle('tv-theme-light', !isDark);
+    document.body?.classList.toggle('dark', isDark);
+    labelThemeBtn();
+    relayoutReportCharts(isDark, true);
+  };
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      applyReportTheme(!document.documentElement.classList.contains('tv-theme-dark'));
+    });
+  }
+  const polishDarkCharts = () => {
+    if (!document.documentElement.classList.contains('tv-theme-dark') || !window.Plotly?.relayout) return;
+    relayoutReportCharts(true, false);
+  };
+  labelThemeBtn();
   polishDarkCharts();
   setTimeout(polishDarkCharts, 400);
 })();

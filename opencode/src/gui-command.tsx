@@ -1,3 +1,5 @@
+import { type Language } from './shared/language.js'
+import { caption } from './ui-language.js'
 import { For, Show, createSignal, createUniqueId } from 'solid-js'
 import { SUBCOMMANDS } from './shared/args.js'
 import { TABS } from './tui-model.js'
@@ -6,11 +8,13 @@ const commands = [...SUBCOMMANDS, 'tools', 'brief', 'last', 'cancel', 'enable_te
 
 /** Only plain tab names navigate locally. Options and explicit selectors
  * still request full command results from the connected server. */
-export function paneTab(args: string) {
-  return TABS.findIndex(tab => tab.toLowerCase() === args)
+export function paneTab(args: string, lang?: Language) {
+  return TABS.findIndex(tab => tab.toLowerCase() === args || (lang === 'zh-CN' && caption(lang, tab) === args))
 }
 
 export function CommandBar(props: {
+  lang?: Language
+  toggleLanguage?(): void
   saved: boolean
   run(args: string, accepted: () => void): void
   help(): void
@@ -71,7 +75,7 @@ export function CommandBar(props: {
     <div class="obs-field">
       <input ref={field} class="obs-input" role="combobox" autocomplete="off" spellcheck={false}
         aria-label={props.saved ? 'Obs command for saved session' : 'Obs command'}
-        placeholder={props.saved ? 'Command for saved session' : 'Command or tab name'}
+        placeholder={caption(props.lang, props.saved ? 'Command for saved session' : 'Command or tab name')}
         title="Tab completes · ↑ ↓ suggestions or recent commands"
         aria-autocomplete="list" aria-controls={matches().length ? id : undefined} aria-expanded={matches().length > 0}
         aria-activedescendant={matches()[selected()] ? id + '-' + selected() : undefined}
@@ -84,7 +88,9 @@ export function CommandBar(props: {
         </ul>
       </Show>
     </div>
-    <button class="obs-button" type="submit" disabled={!input().trim()}>Run</button>
-    <button class="obs-button" type="button" onClick={props.help}>Help</button>
+    <button class="obs-button" type="submit" disabled={!input().trim()}>{caption(props.lang, 'Run')}</button>
+    <button class="obs-button" type="button" onClick={props.help}>{caption(props.lang, 'Help')}</button>
+    <Show when={props.toggleLanguage}><button class="obs-button" type="button" onClick={props.toggleLanguage}
+      title={caption(props.lang, 'Language')}>{props.lang === 'zh-CN' ? 'EN' : '中文'}</button></Show>
   </form>
 }

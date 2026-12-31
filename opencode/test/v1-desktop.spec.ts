@@ -12,6 +12,7 @@ import desktop from '../src/v1/desktop.js'
 const keys = ['OPENCODE_CLIENT', 'TRAJVIZ_OBS_TELEMETRY', 'TRAJVIZ_OBS_TELEMETRY_STATE_DIR', 'XDG_CACHE_HOME'] as const
 let restore: [string, string | undefined][], dir: string, hooks: Hooks, pages: (string | null)[], toasts: string[]
 const sessionID = 'ses_current'
+let currentProject: string, projects: { id: string; worktree: string }[]
 beforeEach(async () => {
   restore = keys.map(key => [key, process.env[key]])
   dir = await mkdtemp(path.join(tmpdir(), 'obs-1-desktop-'))
@@ -20,6 +21,8 @@ beforeEach(async () => {
   process.env.TRAJVIZ_OBS_TELEMETRY_STATE_DIR = dir
   process.env.XDG_CACHE_HOME = dir
   pages = []
+  currentProject = 'project'
+  projects = []
   toasts = []
   const client = createOpencodeClient({ baseUrl: 'http://fixture.invalid', directory: dir, fetch: (async (req: Request) => {
     const { pathname, searchParams } = new URL(req.url)
@@ -30,7 +33,8 @@ beforeEach(async () => {
     expect(req.method).toBe('GET')
     expect(searchParams.get('directory')).toBe(dir)
     if (pathname === '/global/health') return Response.json({ healthy: true, version: '1.19.6' })
-    if (pathname === '/project/current') return Response.json({ id: 'project' })
+    if (pathname === '/project/current') return Response.json({ id: currentProject })
+    if (pathname === '/project') return Response.json(projects)
     if (pathname === '/session/' + sessionID) return Response.json({
       id: sessionID, projectID: 'project', directory: dir, version: '1.15.13', model: { providerID: 'mock', id: 'test' },
     })
@@ -165,7 +169,8 @@ test('Desktop consumes both SDK pages in order and shows triage without raw diag
   expect(parts[1]?.synthetic).toBe(true)
   expect(parts[1]?.text).toContain('Steps 12')
   expect(parts[1]?.text).toContain('Tokens — · Cost $1.42')
-  expect(parts[1]?.text).toContain('Issues 7')
+  expect(parts[1]?.text).toContain('**Issues 7**\n- ! #7')
+  expect(parts[1]?.text).toContain('\n\n**Next**')
   expect(parts[1]?.text).toContain('2 failed')
   expect(parts[1]?.text).toContain('Cache efficiency 50.4% · ! Warning')
   expect(parts[1]?.text).toContain('Tool success 60% · × Needs attention')
@@ -182,6 +187,28 @@ test('Desktop consumes both SDK pages in order and shows triage without raw diag
   expect(parts[1]?.text).toContain('/obs dashboard')
   expect(JSON.stringify(parts)).not.toContain('private')
   expect(JSON.stringify(parts)).not.toContain(dir)
+})
+
+test('Desktop on the global project can resume a terminal session in its registered worktree', async () => {
+  currentProject = 'global'
+  projects = [{ id: 'project', worktree: dir }]
+  await hooks.config!({})
+  spyOn(Runtime.prototype, 'run').mockResolvedValue({ empty: true })
+  await command('')
+  expect(pages).toEqual([null, 'cursor+/='])
+})
+
+test('Desktop rejects an unverified project before retrieving any messages', async () => {
+  await hooks.config!({})
+  currentProject = 'global'
+  projects = [{ id: 'project', worktree: path.dirname(dir) }, { id: 'other', worktree: dir }]
+  await command('')
+  projects = []
+  await command('')
+  currentProject = 'different'
+  projects = [{ id: 'project', worktree: dir }]
+  await command('')
+  expect(pages).toEqual([])
 })
 
 test('Desktop patterns exposes only counts and validated step numbers through chat', async () => {
@@ -392,4 +419,57 @@ test('Desktop /obs help overview is self-contained without dangling back-referen
   const parts = await command('help overview')
   expect(parts[1]?.text).toContain('/obs overview for session health, metrics and top issues')
   expect(parts[1]?.text).not.toContain('same summary')
+})
+
+test('Desktop 1 scopes the language to one session and redacts invalid arguments', async () => {
+  await hooks.config!({})
+  expect((await command('lang zh'))[1]?.text).toContain('简体中文')
+  expect((await command('help dashboard'))[1]?.text).toContain('打开本地仪表盘')
+  const wrong = await command('dashbord --session private')
+  expect(wrong[1]?.text).toContain('你是想用 /obs dashboard 吗？')
+  expect(JSON.stringify(wrong)).not.toMatch(/private|dashbord/)
+  const parts: TextPart[] = [{ type: 'text', id: 'part', sessionID: 'other', messageID: 'msg', text: 'TrajViz Obs help' }]
+  await hooks['command.execute.before']!({ command: 'obs', sessionID: 'other', arguments: 'help' }, { parts })
+  expect(parts[1]?.text).toContain('Start here')
+  expect(JSON.stringify(await command('language en private'))).not.toContain('private')
+  expect((await command('language'))[1]?.text).toContain('简体中文')
+  expect((await command('language en'))[1]?.text).toContain('English')
+  expect((await command('help'))[1]?.text).toContain('Start here')
+  expect(pages).toHaveLength(0)
+})
+
+test('Desktop 1 localizes exported IDs and keeps raw findings out of chat', async () => {
+  await hooks.config!({})
+  await command('lang zh')
+  spyOn(Runtime.prototype, 'run').mockResolvedValue({
+    path: dir + '/private/issues.json', text: 'private',
+    index: [{ id: 9, category: 'bash_read', auto_fix: true, step: 0 }, { id: 12, category: 'private' }],
+  })
+  const reply = await command('issue_export')
+  expect(reply[1]?.text).toContain('已保存 issues.json')
+  expect(reply[1]?.text).toContain('#9 通过命令行读取文件 · 步骤 0 · [可在 OpenCode 2 中自动修复]')
+  expect(reply[1]?.text).toContain('#12 流程问题')
+  expect(JSON.stringify(reply)).not.toContain('private')
+})
+
+test('Desktop 1 prioritizes unresolved findings without forwarding suggestions or changing IDs', async () => {
+  await hooks.config!({})
+  const recovered = { kind: 'error', category: 'recovered_error', title: 'private error', steps: [1] }
+  const current = { kind: 'risk', title: 'Oversized tool outputs (2×)', issue_id: 22, steps: [7], suggestion: 'private command' }
+  const snapshot = {
+    counts: { issues: 4 }, tools: {}, tokens: {}, context: {}, timing: {},
+    issues: [recovered, recovered, recovered, current],
+  }
+  spyOn(Runtime.prototype, 'run').mockResolvedValue(snapshot)
+  const en = (await command(''))[1]!.text!
+  expect(en).toContain('**Issues 4**\n- ! #22 Oversized tool outputs · step 7')
+  expect(en).toContain('✓ Recovery seen 1. Tool error · step 1')
+  expect(en).toContain('**Next** · Limit the next tool result')
+  expect(en).not.toContain('private')
+  await command('lang zh')
+  const zh = (await command(''))[1]!.text!
+  expect(zh).toContain('! #22 工具输出过大 · 步骤 7')
+  expect(zh).toContain('✓ 已恢复')
+  expect(zh).toContain('**下一步** · 将下一次工具输出限制在相关行。')
+  expect(zh).not.toContain('private')
 })

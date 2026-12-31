@@ -58,6 +58,8 @@ export function failureTone(failed: number | null | undefined, unknown = 0, call
 export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
   if (!row.label || ['', 'n/a', 'unknown', 'unavailable', '—', '?'].includes(row.label.trim().toLowerCase())) return 'neutral'
   const metric = name(row.metric)
+  // Earlier snapshots provided the rate only in the health label.
+  if (metric === 'toolsuccess' && (snapshot.tools.unknown || snapshot.tools.success_rate === null)) return 'neutral'
   if (metric === 'toolsuccess' || metric === 'errors') {
     const outcome = failureTone(snapshot.tools.failed, snapshot.tools.unknown, snapshot.tools.calls)
     if (outcome === 'neutral' || snapshot.tools.failed === null) return 'neutral'

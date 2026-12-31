@@ -8,7 +8,7 @@ import type { Snapshot } from '../src/types.js'
 
 type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string; color?: string }
 type Widget = {
-  kind: string; key?: string; children?: Widget[]; text?: string; cols?: number; color?: string
+  kind: string; key?: string; children?: Widget[]; text?: string; cols?: number; color?: string; variant?: string
   title?: string; label?: string; badge?: string; open?: boolean; wrap?: boolean; selectable?: boolean
   onToggle?(event: { open: boolean }): void
   onPress?(): void
@@ -19,7 +19,7 @@ type Widget = {
   shapes?: Shape[]
 }
 type Options = {
-  width: number; errorsOnly: boolean; toggleErrors(): void; live: boolean; busy: boolean; run(command: string): void
+  lang?: 'en' | 'zh-CN'; width: number; errorsOnly: boolean; toggleErrors(): void; live: boolean; busy: boolean; run(command: string): void
   details?: PaneDetails; setDetails(change: PaneDetails): void
   hover?: ChartHover; setHover?(hover?: ChartHover): void
 }
@@ -84,7 +84,11 @@ test('Health counts are readable without hover and opening reveals evidence, inc
   expect(summary.text).not.toContain(SNAPSHOT.health[0]!.detail)
   summary.disclosures[0]!.onToggle!({ open: true })
   const full = pane(0, SNAPSHOT, options)
-  expect(full.text).toContain('Tool success 96% · ✓ Good')
+  expect(full.text).toContain('Tool success 96.4% · ✓ Good')
+  expect(full.text).toContain('Context 71.2%')
+  const stale = pane(0, { ...SNAPSHOT, tools: { ...SNAPSHOT.tools, unknown: 1 } }, options)
+  expect(stale.text).toContain('Tool success · — Unavailable')
+  expect(stale.text).not.toContain('96.4% success')
   expect(full.text).toContain(SNAPSHOT.health[0]!.detail)
   const partial = pane(0, PARTIAL_SNAPSHOT, options)
   expect(partial.text).toContain('Tool success · — Unavailable')
@@ -303,4 +307,53 @@ test('timeline preserves real step IDs and separates the error filter from previ
   for (const n of errors.nodes) if (n.kind === 'col' && n.onPress) n.onPress()
   expect(errors.commands).toContain('step ' + first.step)
   expect(errors.commands).not.toContain('step 9999')
+})
+
+test('Rune opens the first unresolved finding, links its own source step and preserves action IDs', () => {
+  const snap = structuredClone(SNAPSHOT)
+  Object.assign(snap.issues[0]!, { kind: 'error', category: 'recovered_error', issue_id: 7 })
+  Object.assign(snap.issues[1]!, {
+    kind: 'antipattern', category: 'bash_read', title: 'Shell read', title_zh: '命令行读取',
+    issue_id: 18, auto_fix_id: 18, steps: [0, 1], suggestion_zh: '请按行读取。',
+  })
+  const main = pane(0, snap)
+  expect(main.text).toContain('! #18 [auto-fix] Shell read')
+  expect(main.text).not.toContain('#7 ')
+  expect(main.nodes.find(n => n.text === 'Step 0')?.variant).toBe('primary')
+  main.press('Step 0')
+  main.press('Preview fix')
+  main.press('Ask AI')
+  expect(main.commands).toEqual(['step 0', 'auto_fix --issue 18', expect.stringContaining('Explain issue #18 at step 0')])
+  const issues = pane(2, snap, { lang: 'zh-CN', live: false })
+  expect(issues.disclosures.map(item => item.open)).toEqual([false, true, false])
+  expect(issues.nodes.find(n => n.text?.startsWith('✓ 已恢复 #7'))?.color).toBe('status-success')
+  expect(issues.text).toContain('! #18 命令行读取')
+  expect(issues.text).toContain('请按行读取。')
+  expect(issues.text).not.toContain('预览修复')
+  issues.press('步骤 0')
+  expect(issues.commands).toEqual(['step 0'])
+})
+
+test('Rune keeps session totals neutral, labels failed calls and distinguishes activity', () => {
+  const view = pane(0)
+  const order = ['Session', '196', '× 7 failed · 96.4% success', 'Activity', 'Tokens per step']
+  let last = -1
+  for (const text of order) {
+    const node = view.nodes.findIndex(n => n.text === text)
+    expect(node).toBeGreaterThan(last)
+    last = node
+  }
+  expect(view.nodes.find(n => n.text === '196')?.color).toBe('text-strong')
+  expect(view.nodes.find(n => n.text?.includes('7 failed'))?.color).toBe('status-danger-strong')
+})
+
+test('Rune localizes chart hover values without changing their source step', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.context.window = 100
+  snap.swimlane = { total_steps: 1, lanes: [] }
+  snap.series.context = { turns: [0], occupancy: [15], compactions: [0] }
+  const chart = pane(5, snap, { lang: 'zh-CN', hover: { kind: 'context', index: 0 } })
+  expect(chart.text).toContain('步骤 0 · 上下文 15% · 1 次压缩')
+  chart.canvas[0]!.onPointerUp!({ nx: 0 })
+  expect(chart.commands).toEqual(['step 0'])
 })

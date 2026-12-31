@@ -11,7 +11,12 @@ test('interactive approval requires a clean, structured preview for this issue a
   const input = { sessionID: 'ses_local', runID: 'request', args: 'auto_fix --issue 2' }
   const data = { issue: 2, preview: 'One change', token: 'abcdef'.repeat(4) }
   const result = { sessionID: input.sessionID, text: 'Do not parse this text', data }
-  expect(fixReview(input, result)?.apply.args).toBe('auto_fix --issue 2 --apply ' + data.token)
+  for (const id of ['#2', '2', '--issue #2', '--issue 2', '--issue=2', '--issue=#2']) {
+    expect(fixReview({ ...input, args: 'auto_fix ' + id }, result)?.apply.args).toBe('auto_fix --issue 2 --apply ' + data.token)
+  }
+  for (const bad of ['#1', '--issue 1 --issue 2', '#1 --issue 2', '#1 #2', '-- #1', '#0']) {
+    expect(fixReview({ ...input, args: 'auto_fix ' + bad }, result)).toBeUndefined()
+  }
   for (const invalid of [{ dirty: true }, { issue: 3 }, { token: '0'.repeat(23) }, { token: data.token + ' --issue 1' }, { preview: '' }]) {
     expect(fixReview(input, { ...result, data: { ...data, ...invalid } })).toBeUndefined()
   }

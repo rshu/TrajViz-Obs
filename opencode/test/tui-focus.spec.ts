@@ -13,12 +13,13 @@ test('pane navigation respects issue selection, host focus and forced fullscreen
 
     const noop = () => {}, layers = []
     const [focused, focus] = createSignal(false)
+    const [expanded, expand] = createSignal(false)
     let state, edit, render, forced = false, closed = 0
     const panel = {
-      name: 'trajviz-obs', sessionID: 'sid', width: 62, presentation: 'panel',
+      name: 'trajviz-obs', sessionID: 'sid', width: 62, get presentation() { return expanded() ? 'fullscreen' : 'panel' },
       get focused() { return focused() }, focus: () => focus(true), close: () => closed++,
       toggleFullscreen() {
-        this.presentation = forced || this.presentation === 'panel' ? 'fullscreen' : 'panel'
+        expand(forced || !expanded())
       },
     }
     const store = (key, { initial }) => {
@@ -63,13 +64,17 @@ test('pane navigation respects issue selection, host focus and forced fullscreen
     }
     try {
       await flush()
-      assert.match(view.captureCharFrame(), /Esc prompt.*Tab\/Shift\+Tab/)
+      assert.match(view.captureCharFrame(), /\? Keys.*Esc prompt.*Tab switch/)
+      await press('?')
+      assert.match(view.captureCharFrame(), /Shift\+Tab +Previous tab/)
+      await press('escape')
+      assert.equal(focused(), true)
       assert.equal(layers.find(l => l.commands.some(c => c.bind === 'tab')).mode, 'base')
       await press('shift+tab')
       assert.equal(state.tab, 6)
       const body = view.renderer.root.findDescendantById('obs-pane-body')
       await press('j')
-      assert.equal(body.scrollTop, 1)
+      assert.equal(body.scrollTop, 1, 'scrolling tab '+state.tab+' with '+body.scrollHeight+' lines')
       await press('k')
       assert.equal(body.scrollTop, 0)
       await press('tab')
@@ -85,12 +90,20 @@ test('pane navigation respects issue selection, host focus and forced fullscreen
       assert.match(view.captureCharFrame(), /\[e Step 142\]/)
       await press('right')
       assert.match(view.captureCharFrame(), /\[e Step 0\]/)
+      await press(']')
+      assert.match(view.captureCharFrame(), /\[e Step 142\]/)
+      await press('[')
+      assert.match(view.captureCharFrame(), /\[e Step 0\]/)
       await press('1')
+      assert.doesNotMatch(view.captureCharFrame(), /Trends|Cache write/)
+      await press('f')
       await press('j')
       assert.equal(state.tab, 0)
-      assert.equal(body.scrollTop, 1)
+      assert.match(view.captureCharFrame(), /Trends|Cache read/)
+      assert.equal(body.scrollTop, 1, 'scrolling tab '+state.tab+' with '+body.scrollHeight+' lines')
       await press('k')
       assert.equal(body.scrollTop, 0)
+      await press('f')
       await press('3')
       await press('j')
       assert.equal(state.tab, 2)
@@ -110,13 +123,45 @@ test('pane navigation respects issue selection, host focus and forced fullscreen
       assert.equal(focused(), true)
       assert.equal(state.tab, 0)
       assert.equal(active('0').length, 0)
-      edit(draft => { draft.snapshots.saved = structuredClone(SNAPSHOT); draft.selected.sid = 'saved'; draft.tab = 6 })
+      edit(draft => {
+        draft.snapshots.saved = structuredClone(SNAPSHOT)
+        draft.snapshots.saved.issues[1].auto_fix_id = 8
+        draft.files.saved = { origin:'sid', selector:'/saved.json' }
+        draft.selected.sid = 'saved'
+        draft.tab = 6
+      })
       await flush()
       assert.match(view.captureCharFrame(), /0 Back to live session/)
+      assert.match(view.captureCharFrame(), /Manual refresh/)
+      assert.equal(active('w').length, 0)
+      await press('3')
+      await press('j')
+      assert.equal(active('a').length, 0)
+      await press(']')
+      assert.match(view.captureCharFrame(), /\[e Step 143\]/)
+      await press('7')
+      await press('e')
+      assert.match(view.captureCharFrame(), /\[e Show all\]/)
+      await press('end')
       await press('0')
       assert.equal(state.selected.sid, undefined)
       assert.equal(state.tab, 0)
+      assert.equal(body.scrollTop, 0)
+      assert.equal(active('w').length, 1)
       assert.equal(active('0').length, 0)
+      await press('7')
+      assert.match(view.captureCharFrame(), /\[e Errors only\]/)
+      await press('3')
+      assert.match(view.captureCharFrame(), /\[e Step 140\]/)
+      await press('1')
+      edit(draft => {
+        draft.snapshots.sid.issues[0].category = 'recovered_error'
+        draft.snapshots.sid.issues[1].steps = [21]
+      })
+      await flush()
+      assert.match(view.captureCharFrame(), /\[e Step 21\]/)
+      await press('3')
+      assert.match(view.captureCharFrame(), /\[e Step 21\]/)
       forced = true
       await press('f')
       await press('escape')

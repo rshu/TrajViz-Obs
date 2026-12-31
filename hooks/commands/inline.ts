@@ -114,6 +114,7 @@ export async function inline($: EngineInterface, ctx: CommandContext): Promise<C
     const doc = await runBridge<ViewDoc>($, call, { timeoutMs: VIEW_TIMEOUT_MS })
     if ('empty' in doc) return { text: markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) }
     if ('views' in doc) return { text: catalogText(doc.views) + (spec || flags.json !== undefined ? '' : '\n' + nextCue('view')) }
+    ctx.onViewPage?.(doc)
     if (patterns && doc.inline.series) return { text: patternsText(doc.inline.series), isTextDisplayOnly: true }
     if (spec) return { text: viewText(doc), isTextDisplayOnly: true }
     const cue = flags.json === undefined && doc.rows_total > 0 && (sub === 'timeline' || sub === 'issues') ? '\n' + nextCue(sub) : ''

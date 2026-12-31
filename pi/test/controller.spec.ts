@@ -31,6 +31,7 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
   setenv('TRAJVIZ_OBS_TELEMETRY_STATE_DIR', path.join(directory, 'telemetry'))
   setenv('TRAJVIZ_OBS_TELEMETRY', '0')
   setenv('PI_CODING_AGENT_DIR', path.join(directory, 'agent'))
+  setenv('TERM', 'xterm-256color')
   const manager = SessionManager.inMemory(directory, { id: 'controller-test' })
   const widgets: unknown[] = [], statuses: (string | undefined)[] = [], notifications: string[] = [], overlays: Overlay[] = [], tracked: { feature: string; outcome: string }[] = []
   const context = { cwd: directory, mode, hasUI: mode === 'tui' || mode === 'rpc', sessionManager: manager, getContextUsage: () => undefined,
@@ -64,7 +65,20 @@ describe('Pi controller state and cancellation', () => {
     await h.controller.command('', h.context)
     expect(h.overlays).toHaveLength(1)
     const screen = h.overlays[0]!
-    expect(frame(screen.component!)).toContain('Top issues')
+    const original = frame(screen.component!)
+    expect(original).toContain('! 1. Edit loop on hooks/lib/state.ts')
+    expect(original).toContain('e Step 140')
+    expect(original).toContain('? Keys')
+    expect(original).not.toContain('l Last result')
+    screen.component!.handleInput!('?')
+    const keys = frame(screen.component!)
+    expect(keys).toContain('? / Esc Back')
+    expect(keys).not.toContain('Esc prompt · x Close')
+    expect(keys).not.toContain('Reopen last result')
+    screen.component!.handleInput!('x')
+    expect(screen.closed).toBe(false)
+    screen.component!.handleInput!('\x1b')
+    expect(frame(screen.component!)).toBe(original)
     screen.component!.handleInput!('x')
     expect(screen.closed).toBe(true)
     expect(h.widgets.filter(Boolean)).toHaveLength(0)
@@ -103,7 +117,9 @@ describe('Pi controller state and cancellation', () => {
       expect(copy).not.toHaveBeenCalled()
       await h.controller.command('', h.context)
       const pane = h.overlays.at(-1)!.component!
-      expect(frame(pane, 56)).toContain('l Last result')
+      pane.handleInput!('?')
+      expect(frame(pane, 56)).toContain('Reopen last result')
+      pane.handleInput!('?')
       pane.handleInput!('l')
       const reopened = h.overlays.at(-1)!.component!
       expect(frame(reopened)).toBe(frame(target))
@@ -241,6 +257,31 @@ describe('Pi controller state and cancellation', () => {
     expect(h.statuses.at(-1)).toBeUndefined()
   })
 
+  test('c cancels first load inside the pane, allowing a retry without closing the overlay', async () => {
+    setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+    const h = await fixture()
+    const started = deferred<void>()
+    h.backend.snapshot = async (_ctx, signal) => {
+      started.resolve()
+      return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }))
+    }
+    const running = h.controller.command('', h.context)
+    await started.promise
+    const overlay = h.overlays[0]!
+    overlay.options.onHandle({ isHidden: () => false })
+    const pane = overlay.component!
+    expect(frame(pane, 56)).toContain('c Cancel')
+    pane.handleInput!('c')
+    await running
+    expect(frame(pane)).toContain('Obs command cancelled.')
+    expect(frame(pane)).not.toContain('c Cancel')
+    expect(overlay.closed).toBe(false)
+    h.backend.snapshot = async () => structuredClone(SNAPSHOT)
+    pane.handleInput!('r')
+    await tick()
+    expect(frame(pane)).toContain('e Step 140')
+  })
+
   test('overlapping commands reject, cancellation propagates, and a later command recovers', async () => {
     const h = await fixture()
     const started = deferred<void>()
@@ -363,6 +404,86 @@ describe('Pi controller state and cancellation', () => {
       h.controller.schedule(h.context)
       expect(scheduled).toHaveLength(1)
     } finally { timer.mockRestore() }
+  })
+
+  test.each(['x', 'pane close'])('%s releases the saved pin, restores live status and discards stale saved work', async close => {
+    const h = await fixture()
+    const reads: (string | undefined)[] = []
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      reads.push(selector)
+      const snap = structuredClone(SNAPSHOT)
+      snap.context.current_pct = selector ? 98 : 14
+      snap.title = selector ?? 'live'
+      return snap
+    }
+    await h.controller.execute('pane')
+    const live = h.statuses.at(-1)
+    expect(live).toContain('ctx 14%')
+    await h.controller.execute('pane --session saved')
+    h.controller.openPane()
+    const overlay = h.overlays.at(-1)!
+    expect(h.statuses.at(-1)).toBeUndefined()
+    expect(frame(overlay.component!)).toContain('Saved session')
+    let pending!: AbortSignal
+    const reply = deferred<Snapshot>()
+    h.backend.snapshot = async (_ctx, signal, selector) => { reads.push(selector); pending = signal!; return reply.promise }
+    const refresh = h.controller.refresh(true)
+    if (close === 'x') overlay.component!.handleInput!('x')
+    else await h.controller.execute('pane close')
+    await tick()
+    expect(pending.aborted).toBe(true)
+    reply.resolve({ ...SNAPSHOT, title: 'stale saved' })
+    expect(await refresh).toBe('cancelled')
+    expect(h.controller.state.watchPaused).toBe(false)
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'live')
+    expect(h.statuses.at(-1)).toBe(live)
+    expect(reads).toEqual([undefined, 'saved', 'saved'])
+  })
+
+  test('Esc preserves a saved pane and its cursor, then x catches up once on the live session', async () => {
+    const h = await fixture()
+    const reads: (string | undefined)[] = []
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      reads.push(selector)
+      return { ...SNAPSHOT, title: selector ?? 'live' }
+    }
+    await h.controller.execute('pane --session imported')
+    h.controller.openPane()
+    const overlay = h.overlays[0]!
+    let hidden = false
+    overlay.options.onHandle({ setHidden: (value: boolean) => { hidden = value }, isHidden: () => hidden })
+    for (const key of ['3', 'j', ']', '\x1b']) overlay.component!.handleInput!(key)
+    h.controller.schedule(h.context)
+    h.controller.schedule(h.context)
+    await h.controller.command('pane', h.context)
+    expect(frame(overlay.component!)).toContain('e Step 143')
+    expect(h.statuses.at(-1)).toBeUndefined()
+    expect(reads).toEqual(['imported'])
+    overlay.component!.handleInput!('x')
+    await tick()
+    expect(h.controller.state.snapshot).toBeUndefined()
+    for (let i = 0; i < 150 && reads.length < 2; i++) await Bun.sleep(5)
+    expect(reads).toEqual(['imported', undefined])
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'live')
+    expect(h.statuses.at(-1)).toContain('ctx 71%')
+  })
+
+  test('a saved widget identifies its source and close respects disabled status and watch', async () => {
+    const h = await fixture()
+    await h.controller.execute('pane')
+    await h.controller.execute('statusline off')
+    await h.controller.execute('watch off')
+    await h.controller.execute('overview --session saved')
+    const widget = h.widgets.at(-1) as (tui: unknown, theme: Theme) => Component
+    const summary = frame(widget({}, theme))
+    expect(summary).toContain('Saved · /obs pane close')
+    expect(summary).not.toContain('/obs dashboard')
+    expect(h.controller.state.watchPaused).toBe(true)
+    await h.controller.execute('pane close')
+    expect(h.widgets.at(-1)).toBeUndefined()
+    expect(h.controller.state.watchPaused).toBe(false)
+    expect(h.controller.state.watch).toBe(false)
+    expect(h.statuses.at(-1)).toBeUndefined()
   })
 
   test('watch schedules only after activation and off cancels queued refresh work', async () => {
@@ -698,6 +819,9 @@ describe('Pi output surfaces and overlays', () => {
     await launched
     expect(served[0]).toContain(imported)
     expect(served[0]).toContain('selected-run')
+    expect(h.notifications.at(-1)).toContain('http://127.0.0.1:7891/')
+    expect(frame(pane)).toContain('c Copy URL')
+    pane.handleInput!('f')
     expect(frame(pane)).toContain('Dashboard: http://127.0.0.1:7891/')
     expect(h.controller.state.dashboardUrl).toBe('http://127.0.0.1:7891/')
     const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
@@ -706,6 +830,64 @@ describe('Pi output surfaces and overlays', () => {
       await tick()
       expect(copy.mock.calls).toEqual([['http://127.0.0.1:7891/']])
     } finally { copy.mockRestore() }
+  })
+
+  test('pane evidence supports b Back without losing the selected issue, citation or Page Up', async () => {
+    const h = await fixture()
+    const text = Array.from({ length: 90 }, (_, i) => 'Evidence line ' + i).join('\n')
+    h.backend.source = async () => ({ sessionID: 'saved', transcript: 'saved', artifacts: h.directory, argv: [] })
+    h.backend.runtime.run = async <T>(args: readonly string[]) => {
+      expect(args).toEqual(['step', '--step', '143'])
+      return { text } as T
+    }
+    await h.controller.execute('pane --session saved')
+    h.controller.openPane()
+    const parent = h.overlays[0]!.component!
+    for (const key of ['3', 'j', ']']) parent.handleInput!(key)
+    const before = frame(parent)
+    expect(before).toContain('e Step 143')
+    parent.handleInput!('e')
+    for (let i = 0; i < 100 && h.overlays.length < 3; i++) await Bun.sleep(5)
+    const overlay = h.overlays.at(-1)!
+    const child = overlay.component!
+    child.handleInput!('b')
+    expect(overlay.closed).toBe(false)
+    expect(frame(child)).toContain('b Back')
+    child.handleInput!('\x1b[6~')
+    expect(frame(child)).not.toContain('Evidence line 0')
+    child.handleInput!('\x1b[5~')
+    expect(frame(child)).toContain('Evidence line 0')
+    child.handleInput!('b')
+    expect(overlay.closed).toBe(true)
+    expect(h.overlays[0]!.closed).toBe(false)
+    const restored = frame(parent)
+    expect(restored).toContain('l Last result')
+    expect(restored.split('? Keys')[0]).toBe(before.split('? Keys')[0])
+  })
+
+  test('a dashboard starts from one capture and preserves launch warnings over the compact pane', async () => {
+    const h = await fixture()
+    let captures = 0
+    h.backend.source = async () => {
+      captures++
+      return { sessionID: 'current', transcript: path.join(h.directory, 'session.json'), artifacts: h.directory, argv: [] }
+    }
+    h.backend.serve = async () => ({ url: 'http://127.0.0.1:7891/', labels_preloaded: false })
+    await h.controller.execute('pane')
+    h.controller.openPane()
+    const overlay = h.overlays[0]!
+    overlay.options.onHandle({ isHidden: () => false })
+    overlay.component!.handleInput!('d')
+    for (let i = 0; i < 200 && h.overlays.length < 2; i++) await Bun.sleep(5)
+    expect(captures).toBe(1)
+    const warning = h.overlays[1]!.component!
+    expect(frame(warning)).toContain('Cached labels could not load')
+    expect(frame(warning)).toContain('c Copy URL')
+    expect(frame(warning)).toContain('b Back')
+    warning.handleInput!('b')
+    expect(h.overlays[1]!.closed).toBe(true)
+    expect(overlay.closed).toBe(false)
+    expect(frame(overlay.component!)).toContain('c Copy URL')
   })
 
   test('pane dashboard links follow their selected session and disappear when that dashboard stops', async () => {
@@ -792,6 +974,55 @@ describe('Pi output surfaces and overlays', () => {
     } finally { copy.mockRestore() }
   })
 
+  test('Chinese result controls distinguish page navigation from returning to the pane', async () => {
+    const h = await fixture()
+    await h.controller.execute('language zh-CN')
+    const showing = h.controller.present({
+      text: 'Unchanged evidence', page: { args: 'timeline --offset 1 --limit 1' },
+      data: { rows_total: 3, page: { unit: 'rows', offset: 1, count: 1, total: 3 } },
+    }, h.context, 'pane-detail')
+    const page = h.overlays.at(-1)!.component!
+    const rows = frame(page, 56)
+    expect(rows).toContain('第 2–2 行 · 共 3 行')
+    expect(rows).toContain('Unchanged evidence')
+    expect(rows).toContain('b 上一页 · n 下一页 · c 复制结果 · Esc 关闭')
+    expect(rows).not.toContain('b 返回')
+    page.handleInput!('\x1b')
+    await showing
+
+    const url = 'http://127.0.0.1:7860/'
+    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
+    try {
+      const dashboard = h.controller.present({ text: 'Dashboard link', url }, h.context, 'pane-detail')
+      const screen = h.overlays.at(-1)!.component!
+      expect(frame(screen, 56)).toContain('b 返回 · c 复制网址 · Esc 关闭')
+      expect(frame(screen)).not.toContain('b 上一页')
+      screen.handleInput!('c')
+      await tick()
+      expect(copy.mock.calls).toEqual([[url]])
+      expect(frame(screen)).toContain('已复制 · Esc 关闭')
+      screen.handleInput!('b')
+      await dashboard
+    } finally { copy.mockRestore() }
+  })
+
+  test('Chinese read-only preview keeps the exact instruction and offers copy only', async () => {
+    const h = await fixture()
+    await h.controller.execute('language zh-CN')
+    const line = '- Prefer bounded reads.'
+    const showing = h.controller.present({
+      text: '+ ' + line, fixReview: { dirty: true, owner: h.manager.getSessionId(), line },
+    }, h.context, 'pane-detail')
+    const screen = h.overlays.at(-1)!.component!
+    const rendered = frame(screen, 56)
+    expect(rendered).toContain('只读预览 · ↑↓ 滚动')
+    expect(rendered).toContain(line)
+    expect(rendered).toContain('c 复制指令 · Esc 关闭')
+    expect(rendered).not.toContain('b 返回')
+    screen.handleInput!('\x1b')
+    await showing
+  })
+
   test('comparison tables keep columns when they fit and reflow on resize', async () => {
     const h = await fixture()
     const text = 'Comparison\n\n| Metric | reference | compared |\n|---|---|---|\n| steps | 2 | 5 |\n| tokens | — | 800 |'
@@ -850,7 +1081,7 @@ test('installed Pi loader recognizes the native default extension and command li
   expect(extension.handlers.has('session_switch')).toBe(false)
   const native = extension.commands.get('obs')!
   expect((await native.getArgumentCompletions!('dash'))?.map(row => row.value)).toEqual(['dashboard'])
-  expect((await native.getArgumentCompletions!('help l'))?.map(row => row.value)).toEqual(['help labels', 'help label', 'help last'])
+  expect((await native.getArgumentCompletions!('help l'))?.map(row => row.value)).toEqual(['help labels', 'help label', 'help language', 'help last'])
   expect((await native.getArgumentCompletions!('help a'))?.map(row => row.value)).toContain('help auto_fix')
   for (const command of ['issue_export', 'auto_fix', 'help', 'help label', 'label', 'pane']) expect(await native.getArgumentCompletions!(command)).toBeNull()
   const before = JSON.stringify(h.manager.getEntries())
@@ -897,4 +1128,87 @@ test('manual r refresh shows visible loading state and confirms completion', asy
   h.backend.snapshot = async () => structuredClone(SNAPSHOT)
   await h.controller.refresh()
   expect(h.controller.state.notice).toBeUndefined()
+})
+
+test('Pi language applies immediately to an open pane and help, then switches back', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  await h.controller.command('', h.context)
+  const pane = h.overlays[0]!.component!
+  expect(frame(pane)).toContain('e Step 140')
+  await h.controller.execute('language zh-CN')
+  expect(frame(pane)).toContain('e 步骤 140')
+  expect(frame(pane)).toContain('i 询问 AI')
+  expect((await h.controller.execute('help')).text).toContain('快速开始')
+  pane.handleInput!('?')
+  expect(frame(pane)).toContain('面板快捷键')
+  await h.controller.execute('lang en')
+  expect(frame(pane)).toContain('Pane shortcuts')
+})
+
+test('Pi paged view overlay uses a clean localized title instead of leaking raw CLI flags and paths', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  const paged = {
+    text: '| Step | Activity |\n|---|---|\n| 0 | User |',
+    table: true,
+    data: { page: { offset: 0, count: 1, total: 100, unit: 'rows' } },
+    page: { args: 'view workflow --session "/Users/secret/path/run.jsonl" --limit 25 --offset 0' },
+  }
+  const pendingEn = h.controller.present(paged, h.context, true)
+  const overlayEn = h.overlays.at(-1)!
+  const topEn = frame(overlayEn.component!, 90).split('\n')[0]!
+  expect(topEn).toContain('TrajViz Obs · Full timeline')
+  expect(topEn).not.toContain('/Users/secret')
+  expect(topEn).not.toContain('--session')
+  overlayEn.component!.handleInput!('\x1b')
+  await pendingEn
+  await h.controller.execute('language zh-CN')
+  const pendingZh = h.controller.present(paged, h.context, true)
+  const overlayZh = h.overlays.at(-1)!
+  const topZh = frame(overlayZh.component!, 90).split('\n')[0]!
+  expect(topZh).toContain('TrajViz Obs · 完整时间线')
+  expect(topZh).not.toContain('--session')
+  overlayZh.component!.handleInput!('\x1b')
+  await pendingZh
+})
+
+test('Pi step detail overlay uses a localized Step title and supports [/] step cycling across cited steps', async () => {
+  setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+  const h = await fixture()
+  const executed: string[] = []
+  h.backend.runtime.run = async <T>(argv: readonly string[]) => {
+    const idx = argv.indexOf('--step')
+    const step = idx >= 0 ? argv[idx + 1]! : '0'
+    executed.push(step)
+    return { text: `Step ${step} · assistant\nDetails for step ${step}` } as T
+  }
+  const pending = h.controller.present({ text: 'Step 66 · assistant\nInitial', step: 66 }, h.context, 'pane-detail', [54, 66, 76])
+  const firstOverlay = h.overlays.at(-1)!
+  const firstFrame = frame(firstOverlay.component!, 90)
+  expect(firstFrame.split('\n')[0]).toContain('TrajViz Obs · Step 66')
+  expect(firstFrame).toContain('[ Step 54')
+  expect(firstFrame).toContain('] Step 76')
+  firstOverlay.component!.handleInput!(']')
+  for (let i = 0; i < 100 && h.overlays.length < 3; i++) await Bun.sleep(5)
+  const secondOverlay = h.overlays.at(-1)!
+  const secondFrame = frame(secondOverlay.component!, 90)
+  expect(secondFrame.split('\n')[0]).toContain('TrajViz Obs · Step 76')
+  expect(secondFrame).toContain('[ Step 66')
+  secondOverlay.component!.handleInput!('\x1b')
+  await pending
+  expect(executed).toEqual(['76'])
+
+  // Single-step issue falls back to adjacent step navigation rather than hiding [/].
+  h.controller.state.snapshot = SNAPSHOT as unknown as Snapshot
+  const singlePending = h.controller.present({ text: 'Step 4 · assistant\nSingle citation', step: 4 }, h.context, 'pane-detail', [4])
+  const singleOverlay = h.overlays.at(-1)!
+  const singleFrame = frame(singleOverlay.component!, 90)
+  expect(singleFrame).toContain('[ Step 3')
+  expect(singleFrame).toContain('] Step 5')
+  singleOverlay.component!.handleInput!(']')
+  for (let i = 0; i < 100 && !executed.includes('5'); i++) await Bun.sleep(5)
+  h.overlays.at(-1)!.component!.handleInput!('\x1b')
+  await singlePending
+  expect(executed).toContain('5')
 })

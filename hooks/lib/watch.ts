@@ -1,3 +1,4 @@
+import type { Language } from '../../shared/language'
 // Live refresh: after each main-loop turn, one more snapshot for the open
 // pane (`watch`) or the status line (`statusline`), never concurrently,
 // debounced on timestamps in `$.state` and one trailing `$.clock.after`
@@ -57,20 +58,20 @@ export function shouldRefresh(now: number, refresh: RefreshState, stat: { size: 
 
 // The Claude Code status API accepts plain text. Keep the alert and numeric
 // indicators visible even on hosts with no foreground-color controls.
-export function statusLine(snap: Snapshot, usage: SessionUsage | null, width = 80, color = true): string {
+export function statusLine(snap: Snapshot, usage: SessionUsage | null, width = 80, color = true, language?: Language): string {
   const engine_usage = usage ? {
     ...snap.engine_usage, context: usage.context,
     ...(usage.cost ? { cost: { usd: usage.cost.usd, source: 'estimate' as const } } : {}),
   } : snap.engine_usage
   const current = { ...snap, engine_usage }
-  const status = liveStatus(current, width)
+  const status = liveStatus(current, width, language)
   if (!color || status.tone === 'normal' || width < 24) return status.text
   const marker = status.tone === 'error' ? '🔴 ' : '🟠 '
   // Replace the leading monochrome alert glyph (× or !) with the color dot so alerts do not double-icon.
-  const inner = liveStatus(current, width - 1).text
+  const inner = liveStatus(current, width - 1, language).text
   const body = inner.replace(/^[×!] /, '')
   if (body !== inner) return marker + body
-  return marker + liveStatus(current, width - marker.length).text
+  return marker + liveStatus(current, width - marker.length, language).text
 }
 
 // A configured status line must never start a cold install in an untouched session.
@@ -119,7 +120,7 @@ export async function drawStatusLine($: EngineInterface, snap: Snapshot | EmptyS
     const usage = await sessionUsage($)
     const flags = await readFlags($)
     if (!(statuslineOverride ?? flags.statusline)) return
-    text = statusLine(snap, usage, statusWidth, statusColor)
+    text = statusLine(snap, usage, statusWidth, statusColor, flags.language)
   }
   if (generation !== publicationGeneration() || draw !== statusDrawSequence) return
   $.ui.status(text)

@@ -47,6 +47,48 @@ def native_run(tmp_path):
     return write
 
 
+@pytest.mark.parametrize("command,status,checked", [
+    ("cd /repo && python3 check.py", "completed", True),
+    ("cd -- 'my repo' && python3.12 -B -u 'scripts/check output.py' --verbose", "completed", True),
+    ("cd /repo && python3 check.py", "error", False),
+    ("cd /repo && python3 check.py", "running", False),
+    ("cd /repo && python3 check.py || true", "completed", False),
+    ("cd /repo || python3 check.py", "completed", False),
+    ("cd /repo && echo 'python3 check.py'", "completed", False),
+    ("cd /repo && 'python3 check.py'", "completed", False),
+    ("cd /repo # && python3 check.py", "completed", False),
+    ("cd /repo && python3 # check.py", "completed", False),
+    ("cd '/repo && python3 check.py'", "completed", False),
+    ("cd /repo && python3 check.py | cat", "completed", False),
+    ("cd /repo && python3 -m pip install app", "completed", False),
+    ("cd /repo && python3 -mpip list", "completed", False),
+    ("cd /repo && python3 --version", "completed", False),
+    ("cd /repo && python3 -V fake.py", "completed", False),
+    ("cd /repo && python3 -h fake.py", "completed", False),
+    ("cd /repo && python3 < /dev/null", "completed", False),
+    ('cd /repo && python3 -c"raise SystemExit"', "completed", False),
+    ("cd /repo && python3 -c 'print(1)'", "completed", False),
+])
+def test_directory_prefixed_smoke_check_is_consistent_across_pane_browser_and_exports(native_run, command, status, checked):
+    from trajviz_obs.issue_guidance import issue_export
+
+    def tool(mid, name, args, state="completed"):
+        return message(mid, usage(), content=[{"type": "tool", "name": name, "id": mid,
+            "state": {"status": state, "input": args, "content": [{"type": "text", "text": "test output"}]}}])
+
+    path, run = native_run([tool("before", "bash", {"command": "cd /repo && python3 check.py"}),
+                            tool("edit", "edit", {"filePath": "shipping.py"}),
+                            tool("after", "bash", {"command": command}, status)])
+    original = copy.deepcopy(run.steps)
+    assert run._analysis.unvalidated_writes
+    view = project_view(run, run.view("issues")).data
+    pane = build_snapshot(run, transcript_path=str(path), facts=scan_transcript(str(path)), agents_meta={}, artifacts=None)
+    assert any(item["source_id"] == "antipattern:unvalidated_writes" for item in view) is not checked
+    for rows in (issue_export(run)["issues"], pane["issues"]):
+        assert any(item["category"] == "unvalidated_writes" for item in rows) is not checked
+    assert run.steps == original
+
+
 def test_brief_retains_later_native_test_output_without_deriving_a_recovery_verdict(native_run):
     def shell(mid, status, output):
         return message(mid, usage(), content=[{"type": "tool", "id": mid, "name": "shell",

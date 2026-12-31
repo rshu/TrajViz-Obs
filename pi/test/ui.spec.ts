@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { compositeTuiLine, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
-import { fixPreviewLines, FramedComponent, ObsPane, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
+import { fixPreviewLines, FramedComponent, ObsPane, paneMargin, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
 import type { Snapshot } from '../src/types.js'
 
 const shades: Partial<Record<ThemeColor, string>> = { accent: '34', muted: '90', warning: '33', error: '31', success: '32', borderMuted: '90', text: '39' }
@@ -21,6 +21,12 @@ const harness = (initial: Partial<PaneState> = {}, rows = 60) => {
   return { pane, state, calls, actions }
 }
 
+const expanded = (initial: Partial<PaneState> = {}, rows = 60) => {
+  const h = harness(initial, rows)
+  h.pane.handleInput('f')
+  return h
+}
+
 describe('Pi diagnostics presentation', () => {
   const { TERM, NO_COLOR } = process.env
   beforeAll(() => { process.env.TERM = 'xterm-256color'; delete process.env.NO_COLOR })
@@ -33,7 +39,7 @@ describe('Pi diagnostics presentation', () => {
     snap.health = ['good', 'warn', 'bad', 'unknown'].map(status => ({ status, label: '5', metric: status, detail: '' }))
     process.env.NO_COLOR = '1'
     try {
-      const result = harness({ snapshot: snap }).pane.render(90).join('\n')
+      const result = expanded({ snapshot: snap }).pane.render(90).join('\n')
       expect(result).not.toContain('\x1b')
       for (const line of ['✓ Good: 5', '! Warn: 5', '× Bad: 5', '— Unknown: —']) expect(result).toContain(line)
     } finally { delete process.env.NO_COLOR }
@@ -101,6 +107,59 @@ describe('Pi diagnostics presentation', () => {
     expect(sparkline([12], 1, null)).toContain('unavailable')
   })
 
+  test('watch refresh follows the selected detector if issue IDs change', () => {
+    const snap = snapshot()
+    const a = { ...snap.issues[0]!, kind: 'antipattern', category: 'bash_read', issue_id: 1, auto_fix_id: 1 }
+    const b = { ...a, title: 'Large read (1×)', title_zh: '工具输出过长', category: 'oversized_output', issue_id: 2, auto_fix_id: 2 }
+    snap.issues = [a, b]
+    const { pane, actions, state } = harness({ snapshot: snap, tab: 2 })
+    const requests: unknown[] = []
+    actions.inspect = (action, issue) => { requests.push([action, issue.auto_fix_id]) }
+    pane.handleInput('j')
+    expect(plain(pane.render(56))).toContain('#2 [auto-fix]')
+    state.language = 'zh-CN'
+    expect(plain(pane.render(56))).toContain('工具输出过长 (1×)')
+    pane.handleInput('a')
+    snap.issues = [{ ...b, title: 'Large read (2×)', issue_id: 3, auto_fix_id: 3 }, a]
+    expect(plain(pane.render(56))).toContain('工具输出过长 (2×)')
+    pane.handleInput('a')
+    expect(requests).toEqual([['fix', 2], ['fix', 3]])
+  })
+
+  test('initial focus and actions prefer the first unrecovered issue without renumbering explicit selections', () => {
+    const snap = snapshot()
+    const recovered = { ...snap.issues[0]!, category: 'recovered_error', title: 'Recovered action', steps: [2] }
+    const active = { ...snap.issues[1]!, title: 'Pending action', steps: [0, 15] }
+    snap.issues = [recovered, active]
+    const { pane, actions } = harness({ snapshot: snap })
+    const requests: unknown[] = []
+    actions.inspect = (action, issue, step) => { requests.push([action, snap.issues.indexOf(issue), step]) }
+    const text = () => plain(pane.render(80))
+    expect(plain(renderOverview(snap, 80, theme))).toContain('Pending action')
+    expect(text()).toContain('2. Pending action')
+    expect(text()).toContain('[e Step 0]')
+    pane.handleInput('e')
+    pane.handleInput('f')
+    expect(text()).toContain('2. Pending action')
+    pane.handleInput('i')
+    pane.handleInput('3')
+    expect(text()).toContain('j/k Browse · 2/2')
+    pane.handleInput(']')
+    pane.handleInput('e')
+    pane.handleInput('k')
+    expect(text()).toContain('j/k Browse · 1/2')
+    pane.handleInput('?')
+    expect(text()).toContain('Inspect step 2')
+    pane.handleInput('?')
+    pane.handleInput('i')
+    expect(requests).toEqual([['evidence', 1, 0], ['ask', 1, 0], ['evidence', 1, 15], ['ask', 0, 2]])
+    expect(snap.issues).toEqual([recovered, active])
+    pane.handleInput('1')
+    expect(text()).toContain('2. Pending action')
+    snap.issues[1]!.category = 'recovered_error'
+    expect(text()).toContain('1. Recovered action')
+  })
+
   test('the fix review wraps the proposed line and highlights warnings after sanitizing content', () => {
     const lines = fixPreviewLines('Step 0 · Read\n⚠ Attachment present\n+ - \x1b[31mPrefer bounded reads and narrow queries.\x1b[0m', 32, theme)
     expect(lines.some(line => line.includes('\x1b[33m⚠'))).toBe(true)
@@ -114,7 +173,7 @@ describe('Pi diagnostics presentation', () => {
     const title = 'Auto-fix · improved · Oversized tool output'
     const summary = title + '\nFlagged steps 1 → 0 · Tools 8 → 4 · Errors 1 → 0\nLargest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s\n/obs auto_fix --finish'
     const snap = { ...snapshot(), auto_fix_comparison: { summary } }
-    const { pane } = harness({ snapshot: snap })
+    const { pane } = expanded({ snapshot: snap })
     expect(plain(renderOverview(snap, 90, theme))).toContain(title)
     expect(plain(pane.render(90))).toContain(summary)
   })
@@ -172,15 +231,19 @@ describe('Pi diagnostics presentation', () => {
     ]
     const { pane, state, actions } = harness({ snapshot: snap, tab: 3 })
     const calls: number[] = []
-    actions.step = n => calls.push(n)
+    const refsSeen: (number[] | undefined)[] = []
+    actions.step = (n, refs) => { calls.push(n); refsSeen.push(refs) }
     const result = plain(pane.render(56))
     expect(result).toContain('1. Repeated searches')
     expect(result).toContain('→ Narrow the search.')
-    expect(result).toContain('Steps 0, 7, 18 · g Go to step')
+    expect(result).toContain('Steps 0, 7, 18')
+    expect(result).toContain('e Step 0  [/] Browse')
     expect(result.match(/g Go to step/g)).toHaveLength(1)
     expect(result).not.toContain('Tool sequences')
-    for (const key of ['g', '0', '\r']) pane.handleInput(key)
-    expect(calls).toEqual([0])
+    for (const key of ['e', ']', 'e', '\x1b[C', 'e', ']', 'g', '0', '\r']) pane.handleInput(key)
+    expect(calls).toEqual([0, 7, 18, 0])
+    expect(refsSeen).toEqual([[0, 7, 18], [0, 7, 18], [0, 7, 18], undefined])
+    expect(plain(pane.render(56))).toContain('e Step 0')
     expect(state.tab).toBe(3)
   })
 
@@ -199,7 +262,7 @@ describe('Pi diagnostics presentation', () => {
   test('seven tabs expose the complete diagnostics navigation', () => {
     const expected = ['Top issues', 'Files', 'Suggestion:', 'Tool sequences', 'Activity by step', 'Window source:', 'Recent steps']
     for (const [tab, heading] of expected.entries()) {
-      const result = plain(harness({ tab }, 200).pane.render(100))
+      const result = plain(expanded({ tab }, 200).pane.render(100))
       expect(result).toContain(heading)
       expect(result).toContain(TABS[tab]!)
       expect(result).toContain('r Refresh')
@@ -212,7 +275,7 @@ describe('Pi diagnostics presentation', () => {
     const result = plain(lines)
     expect(result).toContain('/obs pane')
     expect(result).toContain('/obs dashboard')
-    expect(result).toContain('Steps 311')
+    expect(result).toMatch(/Steps +311/)
     expect(result).toContain('Edit loop')
     expect(result).not.toContain('Trends')
     expect(result).not.toContain('claude plugin validate failed')
@@ -234,18 +297,18 @@ describe('Pi diagnostics presentation', () => {
     snap.context = { ...snap.context, current_occupancy: null, current_pct: null, window: null, compaction_count: 0 }
     snap.series.tokens = { steps: [1, 2], fresh: [null, 0], cache_read: [null, 0], cache_write: [null, 0], output: [null, 0] }
     snap.series.durations.seconds = [null, 0]
-    const overview = plain(harness({ snapshot: snap }, 200).pane.render(100))
+    const overview = plain(expanded({ snapshot: snap }, 200).pane.render(100))
     expect(overview).toContain('Tokens —')
     expect(overview).toContain('Elapsed —')
     expect(overview).toContain('Token total incomplete')
     expect(overview).toContain('3 unknown tool outcomes')
     expect(overview).toMatch(/—[▁_]/)
-    const context = plain(harness({ snapshot: snap, tab: 5 }, 200).pane.render(100))
+    const context = plain(expanded({ snapshot: snap, tab: 5 }, 200).pane.render(100))
     expect(context).toContain('input: —')
     expect(context).toContain('output: 0')
     expect(context).toContain('0 compactions')
     expect(context).toContain('— of — tokens')
-    const tools = plain(harness({ snapshot: snap, tab: 1 }, 200).pane.render(100))
+    const tools = plain(expanded({ snapshot: snap, tab: 1 }, 200).pane.render(100))
     expect(tools).toContain('— observed failures · 3 unknown outcomes')
     expect(tools).not.toContain('0 failed')
   })
@@ -255,7 +318,7 @@ describe('Pi diagnostics presentation', () => {
     Object.assign(snap.tools, { success_rate: null, failed: 1, unknown: 1 })
     snap.health = ['tool_success', 'errors'].map(metric => ({ metric, label: '?', status: 'unknown', detail: '' }))
     Object.assign(snap.context, { current_pct: null, current_occupancy: null, peak_pct: 17, peak_occupancy: 170_000, window: 1_000_000 })
-    const { pane, state } = harness({ snapshot: snap }, 100)
+    const { pane, state } = expanded({ snapshot: snap }, 100)
     const overview = plain(pane.render(52))
     expect(overview.match(/Tool success/g)).toHaveLength(1)
     expect(overview).toContain('× 1 observed failure')
@@ -279,17 +342,17 @@ describe('Pi diagnostics presentation', () => {
     const failed = plain(harness({ error: 'Could not read session' }).pane.render(80))
     expect(failed).toContain('Unable to refresh: Could not read session')
     expect(failed).toContain('Showing the last snapshot')
-    expect(failed).toContain('Steps 311')
+    expect(failed).toMatch(/Steps +311/)
     expect(plain(renderOverview(undefined, 80, theme))).toContain('Waiting for session activity')
   })
 
   test('dashboard URL stays visible inside the pane and untrusted control sequences are removed', () => {
-    const result = plain(harness({ dashboardUrl: 'http://127.0.0.1:7891/' }).pane.render(80))
+    const result = plain(expanded({ dashboardUrl: 'http://127.0.0.1:7891/' }).pane.render(80))
     expect(result).toContain('Dashboard: http://127.0.0.1:7891/')
-    expect(plain(harness({ watchPaused: true }).pane.render(100))).toContain('0 Live · Saved session')
-    const unsafe = harness({ dashboardUrl: 'http://127.0.0.1:7891/\x1b]52;c;c2VjcmV0\x07' }).pane.render(80).join('\n')
+    expect(plain(expanded({ watchPaused: true }).pane.render(100))).toContain('0 Live · Saved session')
+    const unsafe = expanded({ dashboardUrl: 'http://127.0.0.1:7891/\x1b]52;c;c2VjcmV0\x07' }).pane.render(80).join('\n')
     expect(unsafe).not.toContain('52;c;')
-    for (const width of [1, 2, 12, 32, 80]) for (const line of harness({ dashboardUrl: 'http://127.0.0.1:7891/' }, 16).pane.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+    for (const width of [1, 2, 12, 32, 80]) for (const line of expanded({ dashboardUrl: 'http://127.0.0.1:7891/' }, 16).pane.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
   })
 
   test('terminal sequences and controls from source fields never reach output', () => {
@@ -309,6 +372,269 @@ describe('Pi diagnostics presentation', () => {
     expect(plain(renderOverview(snap, 80, theme))).toContain('INJECTED')
   })
 
+  test('health and single-citation details avoid repeating the value on the same card', () => {
+    const snap = snapshot()
+    snap.health = [
+      { metric: 'throughput', status: 'warn', label: '37.2 gen tok/s',
+        detail: '37.2 gen tok/s — moderate throughput. Based on 4/5 assistant steps with measured output and generation time.' },
+      { metric: 'errors', status: 'warn', label: '1', detail: '1 failed tool call' },
+    ]
+    const { pane, state } = expanded({ snapshot: snap }, 100)
+    const summary = plain(pane.render(100))
+    expect(summary).toContain('Throughput: 37.2 gen tok/s — moderate throughput · 4/5 steps measured')
+    expect(summary).toContain('Errors: 1 failed tool call')
+    state.tab = 2
+    snap.issues[0] = { ...snap.issues[0]!, steps: [2] }
+    const single = plain(pane.render(100))
+    expect(single).toContain('[e Step 2]')
+    expect(single).not.toContain('Steps: 2')
+    snap.issues[0].steps = [2, 7]
+    expect(plain(pane.render(100))).toContain('Steps: [2], 7')
+  })
+
+  test('tool bars measure the displayed share of all calls even when every tool ties', () => {
+    const snap = snapshot()
+    snap.tools.calls = 5
+    snap.tools.by_tool = snap.tools.by_tool.map(tool => ({ ...tool, calls: 1, errors: 0 }))
+    const tab = plain(harness({ snapshot: snap, tab: 1 }, 100).pane.render(100))
+    expect(tab.match(/━{5}─{19} 20%/g)).toHaveLength(5)
+    expect(tab.match(/5 calls/g)).toHaveLength(1)
+  })
+
+  test('the volume track stays neutral to outcome and only the failed count uses the error color', () => {
+    const { pane } = harness({ tab: 1 })
+    const line = pane.render(56).find(row => row.includes('Bash'))!
+    expect(stripTerminalSequences(line)).toMatch(/Bash +━+─+ 44\.9% +88 × 5 failed/)
+    expect(line).toContain('\x1b[34m━')
+    expect(line).toContain('\x1b[31m × 5 failed')
+    expect(line).not.toContain('\x1b[31m━')
+  })
+
+  test('session readings, shortcuts and muted theme fallback agree across tabs', () => {
+    const { actions, state } = harness()
+    const inert = { ...theme, inverse: (value: string) => value } as Theme
+    const pane = new ObsPane(() => state, actions, inert, { rows: () => 22 })
+    actions.inspect = () => {}
+    actions.step = () => {}
+    const snap = snapshot()
+    state.snapshot = snap
+    snap.issues[0] = { ...snap.issues[0]!, issue_id: 7, auto_fix_id: 7 }
+    const render = () => plain(pane.render(56))
+    expect(render()).toContain('[1 Main]')
+    expect(render()).toContain('! #7 Edit loop')
+    expect(render()).toContain('[e Step 140]  [i Ask AI]  [a Preview fix]')
+    expect(render()).toMatch(/Context .* ! 71\.2% +Tool success +✓ 96\.4%/)
+    snap.tools.unknown = 2
+    expect(render()).toMatch(/Tool success +—/)
+    expect(render()).toContain('2 unknown tool outcomes')
+    for (const index of TABS.keys()) {
+      pane.handleInput(String(index + 1))
+      const frame = render()
+      expect(frame).toContain('[d Web] [r Sync] [w Pause] [f Full] [x Close]')
+      expect(frame.indexOf('[d Web]')).toBeGreaterThan(frame.indexOf('7 Log'))
+    }
+    pane.handleInput('1')
+    state.watch = false
+    expect(render()).toContain('[w Watch]')
+    state.watchPaused = true
+    actions.live = () => {}
+    state.language = 'zh-CN'
+    expect(render()).toContain('[0 实时]')
+    expect(render()).not.toContain('a 预览修复')
+    expect(render()).toContain('t 步骤耗时')
+    expect(render()).toContain('u 每步令牌')
+    expect(render()).toContain('从早到晚')
+  })
+
+  test('agent lanes match zero-based timeline steps and fill the entire final step of each segment', () => {
+    const snap = snapshot()
+    snap.swimlane = { total_steps: 7, lanes: [
+      { id: 'main', label: 'main', segments: [{ start: 0, end: 0 }, { start: 2, end: 6 }] },
+      { id: 'user', label: 'user', segments: [{ start: 1, end: 1 }] },
+    ] }
+    const { pane } = harness({ snapshot: snap, tab: 4 }, 100)
+    const wide = plain(pane.render(100))
+    expect(wide).toMatch(/main +━{10}·{10}━{50}/)
+    expect(wide).toMatch(/user +·{10}━{10}·{50}/)
+    expect(wide).toMatch(/Step 0 +Step 6/)
+    expect(plain(pane.render(56))).toMatch(/Step 0 +Step 6/)
+    snap.swimlane = { total_steps: 1, lanes: [{ id: 'main', label: 'main', segments: [{ start: 0, end: 0 }] }] }
+    const one = plain(pane.render(100))
+    expect(one).toMatch(/Activity by step .* 1 step /)
+    expect(one).toMatch(/main +━{70}/)
+    expect(one.match(/Step 0/g)).toHaveLength(1)
+  })
+
+  test('56×24 leads with one finding and action, expanding to health and trends on demand', () => {
+    const snap = snapshot()
+    snap.issues = [{ ...snap.issues[0]!, issue_id: 1, kind: 'error', category: 'recovered_error',
+      title: 'Bash: Traceback (most recent call last): (1×)', steps: [0], suggestion: 'Keep the successful approach.' }]
+    snap.health = [
+      { metric: 'cache_efficiency', status: 'good', label: '73.0%', detail: '' },
+      { metric: 'tool_success', status: 'warn', label: '80.0%', detail: '' },
+      { metric: 'throughput', status: 'warn', label: '37.2 gen tok/s', detail: '' },
+      { metric: 'errors', status: 'warn', label: '1', detail: '' },
+    ]
+    snap.engine_usage = { cost: { usd: .004, source: 'estimate' } }
+    snap.trajviz.warnings = []
+    const { pane, actions } = harness({ snapshot: snap, dashboardUrl: 'http://127.0.0.1:7875/' }, 24 - 2 * paneMargin(24) - 2)
+    actions.last = () => {}
+    actions.inspect = () => {}
+    actions.copyUrl = () => {}
+    actions.blur = () => {}
+    const frame = new FramedComponent(pane, theme, () => 24, 'Esc prompt · x Close', () => true, () => 'TrajViz Obs · Overview')
+    const rows = frame.render(56)
+    for (const line of rows) expect(visibleWidth(line)).toBe(56)
+    const text = plain(rows)
+    expect(text).toContain('[1 Main] 2 Tools 3 Issues 4 Pat 5 Agt 6 Ctx 7 Log')
+    expect(text).toContain('✓ Recovery seen')
+    expect(text).toContain('last): (1×)')
+    expect(text).not.toContain('Keep the successful approach')
+    expect(text).not.toContain('× #1')
+    expect(text).toContain('[e Step 0]')
+    expect(text).toContain('[3 Details]')
+    expect(text).toMatch(/Cache +✓ 73%/)
+    expect(text).toContain('Activity')
+    expect(text).toContain('max 3m04s · step 233')
+    expect(text).toContain('max 139k · step 209')
+    expect(text).toMatch(/Cost +~<\$0.01/)
+    expect(text).toMatch(/Session .*× 7 failed/)
+    expect(text).toMatch(/Context .+71\.2% +Tool success +! 96\.4%/)
+    expect(text).toMatch(/Steps +311 +Tools +196/)
+    expect(text).toMatch(/Tokens +4\.8M +Elapsed +52m02s/)
+    expect(text).not.toMatch(/http:|Trends|Health|r Refresh|l Last result/)
+    expect(text).toContain('[i Ask AI]')
+    expect(text).toContain('[d Web] [r Sync] [w Pause] [f Full] [c Copy URL]')
+    expect(text).toContain('? Keys')
+    pane.handleInput('f')
+    const full = plain(frame.render(56))
+    expect(full).toContain('! Tool success: 96.4%')
+    expect(full).toContain('! Errors: 1')
+    expect(full).toMatch(/Tokens\/step .*max /)
+    expect(full).toMatch(/Step time .*max /)
+    expect(full).toMatch(/Context .*max /)
+    expect(full).toContain('l Last result')
+    pane.handleInput('f')
+    expect(plain(frame.render(56))).toBe(text)
+    pane.handleInput('3')
+    const details = plain(frame.render(56))
+    expect(details).toContain('✓ Recovery seen')
+    expect(details).toContain('[e Step 0]')
+    expect(details).toContain('Keep the successful approach')
+    process.env.TERM = 'dumb'
+    try {
+      expect(plain(frame.render(56))).toContain('+ Recovery seen')
+      expect(plain(renderOverview(snap, 90, theme))).toContain('+ Recovery seen')
+    } finally { process.env.TERM = 'xterm-256color' }
+  })
+
+  test('overview links open the measured peaks, survive language changes and never replay a stale target', () => {
+    const snap = snapshot()
+    snap.series.durations = { steps: [0, 3, 17], seconds: [8, 1, null], outliers: [] }
+    snap.series.tokens = { steps: [0, 3, 17], fresh: [99, 4, 2], cache_read: [0, 1, 500], cache_write: [0, 0, 0], output: [null, 0, 1] }
+    const { pane, actions, state } = harness({ snapshot: snap }, 20)
+    const seen: number[] = []
+    actions.step = step => seen.push(step)
+    const render = () => plain(pane.render(52))
+    expect(render()).toMatch(/t Step time .*step 0/)
+    expect(render()).toMatch(/u Tokens\/step .*step 17/)
+    pane.handleInput('t')
+    pane.handleInput('u')
+    state.language = 'zh-CN'
+    expect(render()).toContain('7 时序')
+    expect(render()).toMatch(/u 每步令牌 .*第17步/)
+    pane.handleInput('?')
+    expect(render()).toContain('查看步骤耗时峰值')
+    pane.handleInput('u')
+    pane.handleInput('?')
+    state.busy = true
+    expect(render()).not.toContain('u 每步令牌')
+    pane.handleInput('u')
+    state.busy = false
+    snap.series.durations.seconds = [null, null, null]
+    expect(render()).not.toContain('t 步骤耗时')
+    pane.handleInput('t')
+    snap.series.tokens.fresh[1] = 1200
+    expect(render()).toMatch(/u 每步令牌 .*第3步/)
+    pane.handleInput('u')
+    pane.handleInput('2')
+    pane.handleInput('u')
+    expect(seen).toEqual([0, 17, 3])
+  })
+
+  test('long findings keep the next action within reach and an uncited finding links to Issues', () => {
+    const snap = snapshot()
+    snap.issues[0]!.title = 'An extremely long issue with 中文 '.repeat(35) + 'final words'
+    snap.issues[0]!.suggestion = 'Read this long suggestion carefully '.repeat(25)
+    snap.issues[0]!.steps = []
+    const { pane, state, actions } = harness({ snapshot: snap }, 20)
+    actions.inspect = () => {}
+    const result = plain(pane.render(52))
+    expect(result).toContain('[3 All issues]')
+    expect(result).toContain('…')
+    expect(result).not.toContain('final words')
+    expect(result).toMatch(/Context .* ! 71\.2%/)
+    pane.handleInput('3')
+    expect(state.tab).toBe(2)
+    expect(plain(harness({ snapshot: snap, tab: 2 }, 200).pane.render(90))).toContain('final words')
+  })
+
+  test('inverse highlights one tab and the inspection action with a visible bracket fallback in monochrome', () => {
+    const styled = { ...theme, inverse: (label: string) => '\x1b[7m' + label + '\x1b[27m' } as Theme
+    const { state, actions } = harness()
+    const pane = new ObsPane(() => state, actions, styled, { rows: () => 20 })
+    actions.inspect = () => {}
+    expect(pane.render(52)[0]).toContain('\x1b[7m 1 Main \x1b[27m')
+    expect(pane.render(52).join('\n')).toContain('\x1b[7m e Step 140 \x1b[27m')
+    pane.handleInput('2')
+    const tabs = pane.render(52)[0]!
+    expect(tabs).toContain('\x1b[7m 2 Tools \x1b[27m')
+    expect(tabs.match(/\x1b\[7m/g)).toHaveLength(1)
+    process.env.NO_COLOR = '1'
+    try {
+      expect(pane.render(52)[0]).toContain('[2 Tools]')
+      expect(pane.render(52)[0]).not.toContain('\x1b')
+      pane.handleInput('1')
+      expect(pane.render(52).join('\n')).toContain('[e Step 140]')
+      expect(pane.render(52).join('\n')).not.toContain('\x1b')
+    } finally { delete process.env.NO_COLOR }
+  })
+
+  test('the selected citation stays visible in a small viewport and Issues exposes the full title', () => {
+    const snap = snapshot()
+    const item = snap.issues[0]!
+    item.steps = Array.from({ length: 16 }, (_, i) => 1_000_000 + i)
+    item.title = 'Repeated edit '.repeat(12) + 'on shipping.py'
+    const { pane } = harness({ snapshot: snap, tab: 2 }, 45)
+    for (let i = 0; i < 15; i++) pane.handleInput(']')
+    const text = plain(pane.render(40))
+    expect(text).toContain('[1000015]')
+    expect(text.replace(/\s+/g, ' ')).toContain(item.title)
+    expect(text).toContain('i Ask AI')
+  })
+
+  test('the health gauge replaces only a matching current reading and never hides it in the widget', () => {
+    const { pane, state } = expanded()
+    const result = plain(pane.render(90))
+    expect(result).toContain('! Context: 71.2%')
+    expect(result).not.toContain('Context 71.2%')
+    expect(plain(renderOverview(state.snapshot, 90, theme))).toContain('Context 71.2%')
+  })
+
+  test('tiny nonzero context and token shares never round to zero', () => {
+    const snap = snapshot()
+    snap.context.current_pct = .02
+    snap.tokens.total = 1_000_000
+    snap.tokens.output = 10
+    snap.tokens.cache_write = 0
+    const { pane } = harness({ snapshot: snap })
+    expect(plain(pane.render(80))).toMatch(/Context .* ! <0.1%/)
+    pane.handleInput('6')
+    const text = plain(pane.render(80))
+    expect(text).toMatch(/output: 10 +━─+ +<0.1%/)
+    expect(text).toMatch(/cache write: 0 +─+ +0%/)
+  })
+
   test('theme colors distinguish headings, measured health and problems', () => {
     const snap = snapshot()
     snap.health = [
@@ -316,18 +642,32 @@ describe('Pi diagnostics presentation', () => {
       { metric: 'attention', status: 'warning', label: 'check', detail: 'observed' },
       { metric: 'failure', status: 'error', label: 'failed', detail: 'observed' },
     ]
-    const result = harness({ snapshot: snap }, 150).pane.render(100).join('\n')
-    expect(result).toContain('\x1b[32m✓ Working:')
-    expect(result).toContain('\x1b[33m! Attention:')
-    expect(result).toContain('\x1b[31m× Failure:')
-    expect(result).toContain('\x1b[34m── Top issues ')
+    const result = expanded({ snapshot: snap }, 150).pane.render(100).join('\n')
+    for (const [icon, label, code] of [['✓', 'Working', 32], ['!', 'Attention', 33], ['×', 'Failure', 31]]) {
+      expect(result).toContain(`\x1b[${code}m${icon}\x1b[0m\x1b[39m ${label}: `)
+    }
+    expect(result).toContain('\x1b[39mTop issues ')
+  })
+
+  test('emphasis is reserved for headings, selection, status and values', () => {
+    const sample = snapshot()
+    const styled = { ...theme, bold: (text: string) => `\x1b[1m${text}\x1b[22m` } as Theme
+    const { state, actions } = harness({ snapshot: sample })
+    const result = new ObsPane(() => state, actions, styled, { rows: () => 32 }).render(90).join('\n')
+    expect(result).toContain('\x1b[1m[1 Overview]')
+    expect(result).toContain('\x1b[1mSession ')
+    expect(result).toContain('\x1b[1m311\x1b[22m')
+    expect(result).toContain('\x1b[1m!\x1b[22m')
+    expect(result).toContain('\x1b[39m\x1b[1m1. Edit loop')
+    expect(result).not.toContain('\x1b[1mNext:')
+    expect(result).not.toContain('\x1b[1m2 Tools')
   })
 
   test('native model-pricing estimates are marked while provider costs retain exact zeroes', () => {
     const snap = snapshot()
     snap.engine_usage = { cost: { usd: 0, source: 'estimate' } }
     expect(plain(renderOverview(snap, 100, theme))).toContain('Cost ~$0.00')
-    expect(plain(harness({ snapshot: snap }, 100).pane.render(100))).toContain('Cost ~$0.00')
+    expect(plain(expanded({ snapshot: snap }, 100).pane.render(100))).toContain('Cost ~$0.00')
     snap.engine_usage.cost!.source = 'provider'
     const reported = plain(renderOverview(snap, 100, theme))
     expect(reported).toContain('Cost $0.00')
@@ -354,6 +694,105 @@ describe('Pi diagnostics presentation', () => {
 })
 
 describe('Pi diagnostics interactions', () => {
+  const { TERM, NO_COLOR } = process.env
+  beforeAll(() => { process.env.TERM = 'xterm-256color'; delete process.env.NO_COLOR })
+  afterAll(() => {
+    if (TERM === undefined) delete process.env.TERM; else process.env.TERM = TERM
+    if (NO_COLOR === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = NO_COLOR
+  })
+  test('the keys guide owns input and scroll without losing the underlying issue, citation or position', () => {
+    const h = harness({ tab: 2, dashboardUrl: 'http://127.0.0.1:7875/' }, 12)
+    const used: string[] = []
+    Object.assign(h.actions, {
+      blur: () => used.push('blur'), last: () => used.push('last'), copyUrl: () => used.push('copy'),
+      step: () => used.push('step'), inspect: (_: string, __: unknown, step: number) => used.push('inspect ' + step),
+    })
+    const screen = new FramedComponent(h.pane, theme, () => 14, () => h.pane.footer)
+    const render = () => plain(screen.render(60))
+    expect(render()).toContain('? Keys')
+    for (const key of ['j', ']', '\x1b[B']) h.pane.handleInput(key)
+    const before = render()
+    expect(before).toContain('Step 143')
+    h.pane.handleInput('?')
+    const guide = render()
+    expect(guide).toContain('Pane shortcuts')
+    expect(guide).toContain('Inspect step 143')
+    expect(guide).toContain('? / Esc Back')
+    expect(guide).not.toContain('Esc prompt · x Close')
+    for (const key of ['1', '7', 'x', 'q', 'w', 'c', 'd', 'e', 'i', 'a', 'l', 'f', 'z', ']', 'g', 'r', '\t', '\r']) h.pane.handleInput(key)
+    expect(render()).toBe(guide)
+    h.pane.handleInput('\x1b[F')
+    expect(render()).toContain('Close pane')
+    expect(render()).not.toBe(guide)
+    h.pane.handleInput('\x1b')
+    expect(render()).toBe(before)
+    h.pane.handleInput('e')
+    expect(used).toEqual(['inspect 143'])
+    expect(h.calls.every(action => action === 'changed')).toBe(true)
+    expect(h.state.tab).toBe(2)
+  })
+
+  test('the guide reports only available actions and question mark never replaces step input', () => {
+    const snap = snapshot()
+    Object.assign(snap.issues[0]!, { issue_id: 1, auto_fix_id: 1, steps: [0] })
+    const { pane, state, actions } = harness({ snapshot: snap })
+    const steps: number[] = []
+    Object.assign(actions, {
+      inspect() {}, live() {}, view() {}, step: (step: number) => steps.push(step),
+    })
+    const render = () => plain(pane.render(56))
+    pane.handleInput('\x1b[47:63;2u') // Kitty reports shift + slash.
+    expect(render()).toContain('Preview fix')
+    expect(render()).toContain('Inspect step 0')
+    expect(render()).not.toContain('Copy dashboard URL')
+    expect(render()).not.toContain('Return to live session')
+    state.watchPaused = true
+    expect(render()).not.toContain('Preview fix')
+    expect(render()).toContain('Return to live session')
+    state.busy = true
+    expect(render()).not.toMatch(/Inspect step|Ask AI|Return to live session|Open dashboard|Refresh session/)
+    state.busy = false
+    pane.handleInput('?')
+    pane.handleInput('7')
+    pane.handleInput('g')
+    pane.handleInput('1')
+    pane.handleInput('?')
+    expect(render()).toContain('Step 1_')
+    expect(render()).not.toContain('? Keys')
+    pane.handleInput('4')
+    pane.handleInput('\r')
+    expect(steps).toEqual([14])
+    pane.handleInput('e')
+    const filtered = render()
+    pane.handleInput('?')
+    expect(render()).toContain('Show all steps')
+    expect(render()).toContain('Go to step')
+    expect(render()).not.toContain('Inspect step')
+    pane.handleInput('e')
+    pane.handleInput('?')
+    expect(render()).toBe(filtered)
+  })
+
+  test('the guide stays bounded across resizes and ignores keyboard repeats and releases', () => {
+    for (const height of [1, 2, 3, 12, 24]) {
+      const { pane } = harness({ tab: 3 }, height)
+      pane.handleInput('z')
+      expect(plain(pane.render(52))).toContain('? Keys')
+      pane.handleInput('?')
+      for (const width of [56, 8, 1, 24, 90]) {
+        const lines = pane.render(width)
+        expect(lines.length).toBeLessThanOrEqual(height)
+        for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+        pane.handleInput('\x1b[6~')
+      }
+      pane.handleInput('\x1b[63;1:2u')
+      pane.handleInput('\x1b[63;1:3u')
+      expect(pane.footer).toContain('Back')
+      pane.handleInput('?')
+      expect(plain(pane.render(52))).toContain('? Keys')
+    }
+  })
+
   test('number, arrow and Tab keys select tabs and wrap in both directions', () => {
     const { pane, state } = harness()
     for (let i = 1; i <= 7; i++) { pane.handleInput(String(i)); expect(state.tab).toBe(i - 1) }
@@ -372,15 +811,65 @@ describe('Pi diagnostics interactions', () => {
     pane.handleInput('w')
     pane.handleInput('\x1b[114;1:3u')
     pane.handleInput('\x1b')
-    expect(calls).toEqual(['refresh', 'dashboard', 'watch', 'close'])
+    expect(calls).toEqual(['refresh', 'watch', 'close'])
     expect(state.watch).toBe(false)
     expect(plain(pane.render(80))).toContain('Watch: Off')
+  })
+
+  test('tab changes preserve the exact finding, cited step and error filter until switching sessions', () => {
+    const snap = snapshot()
+    snap.issues[1]!.steps = [4, 7, 15]
+    const { pane, state, actions } = harness({ snapshot: snap, tab: 2, watchPaused: true })
+    const opened: number[] = []
+    actions.inspect = (_, _issue, step) => opened.push(step!)
+    for (const key of ['j', '\x1b[C', '7', 'e', '1', '3', 'e']) pane.handleInput(key)
+    expect(opened).toEqual([7])
+    snap.issues[1]!.steps = [4, 6, 7, 15]
+    expect(plain(pane.render(80))).toContain('[e Step 7]')
+    pane.handleInput('e')
+    pane.handleInput('7')
+    expect(plain(pane.render(80))).toContain('e Show all')
+    state.watchPaused = false
+    expect(plain(pane.render(80))).toContain('e Errors only')
+    pane.handleInput('3')
+    pane.handleInput('e')
+    expect(opened).toEqual([7, 7, snap.issues[0]!.steps[0]!])
+  })
+
+  test('contextual keys route to the advertised view and a saved session cannot toggle live watch', () => {
+    const snap = snapshot()
+    snap.tools.unknown = 1
+    const { pane, state, actions, calls } = harness({ snapshot: snap, watchPaused: true })
+    const views: string[] = []
+    actions.view = view => views.push(view)
+    for (const [tab, key, label, view] of [
+      ['1', 'q', 'Inspect data quality', 'data_quality'],
+      ['2', 'v', 'Full tool ranking', 'tool_usage'],
+      ['4', 'q', 'Inspect data quality', 'data_quality'],
+      ['5', 'v', 'Inspect agent activity', 'agent_swimlane'],
+      ['7', 't', 'Full timeline', 'workflow'],
+    ] as const) {
+      pane.handleInput(tab)
+      pane.handleInput('?')
+      const guide = plain(pane.render(56))
+      expect(guide).toContain(label)
+      expect(guide).not.toContain('Turn off live watch')
+      pane.handleInput('?')
+      pane.handleInput(key)
+      expect(views.at(-1)).toBe(view)
+    }
+    for (const key of ['1', 'w', 'q']) pane.handleInput(key)
+    expect(state.watch).toBe(true)
+    expect(calls).not.toContain('close')
+    state.busy = true
+    pane.handleInput('q')
+    expect(views).toHaveLength(6)
   })
 
   test('f expands independently from z focus mode without losing the selected tab and x closes it', () => {
     const { pane, state, calls } = harness({ tab: 2 }, 18)
     const before = plain(pane.render(72))
-    expect(before).toContain('▸ 3 Issues')
+    expect(before).toContain('[3 Issues')
     pane.handleInput('f')
     expect(pane.expanded).toBe(true)
     expect(plain(pane.render(72))).toContain('f Restore')
@@ -405,7 +894,7 @@ describe('Pi diagnostics interactions', () => {
     snap.health = [{ metric: 'cache_efficiency', label: '?', detail: 'not measured', status: 'unknown' }]
     for (const [seconds, expected] of [[245, '4m05s'], [3840, '1h04m'], [1224000, '14d04h']] as const) {
       snap.timing.wall_clock_s = seconds
-      const result = plain(harness({ snapshot: snap }, 200).pane.render(100))
+      const result = plain(expanded({ snapshot: snap }, 200).pane.render(100))
       expect(result).toContain(`Elapsed ${expected}`)
       expect(result).toContain('Updated 00:04:05')
       expect(result).toContain('Cache efficiency: —')
@@ -421,7 +910,7 @@ describe('Pi diagnostics interactions', () => {
     const overview = plain(renderOverview(snap, 100, theme))
     expect(overview).toContain('1 prompt · 1 compaction ·')
     expect(plain(renderOverview(snap, 26, theme))).toContain('1 step · 1 tool')
-    expect(plain(harness({ snapshot: snap, tab: 1 }, 100).pane.render(80))).toMatch(/Read · 1 call\n/)
+    expect(plain(harness({ snapshot: snap, tab: 1 }, 100).pane.render(80))).toMatch(/1 call · Tool success.*\nRead .*100% +1\n/)
   })
 
   test('scrolling reaches all issue evidence and clamps after resize or refresh', () => {
@@ -449,7 +938,7 @@ describe('Pi diagnostics interactions', () => {
     expect(plain(pane.render(70))).toContain('No snapshot yet')
     state.snapshot = snapshot()
     pane.handleInput('1')
-    expect(plain(pane.render(70))).toContain('Steps 311')
+    expect(plain(pane.render(70))).toMatch(/Steps +311/)
   })
 
   test('local tab navigation works when controller does not persist the selected tab', () => {
@@ -474,7 +963,7 @@ describe('Pi diagnostics interactions', () => {
     state.refreshing = false
     pane.handleInput('r')
     expect(calls).toEqual(['refresh'])
-    const overview = plain(harness({ tab: 0 }, 24).pane.render(80))
+    const overview = plain(expanded({ tab: 0 }, 24).pane.render(80))
     expect(overview).toContain('i Ask AI')
     expect(overview).not.toContain('i AI fixes')
   })
@@ -518,17 +1007,19 @@ describe('Pi diagnostics interactions', () => {
     h.pane.handleInput('6')
     h.pane.handleInput('\r')
     expect(steps).toEqual([6])
-    // Wave C: Agents omits 0 failed on clean agents, Overview distinguishes issue count from Tab 3, 40-col header retains x Close.
+    // Clean agents omit 0 failed. Overview shows the chosen step and more findings.
     const agentsPlain = plain(h.pane.render(72))
     expect(agentsPlain).not.toMatch(/\b0 failed\b/)
     h.pane.handleInput('1')
     const ov72 = plain(h.pane.render(72))
-    expect(ov72).toContain('2 issues · 3 All')
+    expect(ov72).toContain('[3 Issues (2)]')
+    expect(ov72).toContain('[e Step 4]')
     const ov40 = plain(h.pane.render(40))
-    expect(ov40).toContain('x Close')
+    expect(ov40).toContain('[d Web] [r Sync] [w Pause] [f Full]')
+    expect(ov40).toContain('? Keys')
   })
 
-  test('Ratatui callout boxes align on every row, FramedComponent embeds title, and overflowing bodies render a scrollbar', () => {
+  test('the outer frame owns the border and overflowing bodies render a scrollbar', () => {
     const prevTerm = process.env.TERM
     process.env.TERM = 'xterm-256color'
     try {
@@ -536,12 +1027,12 @@ describe('Pi diagnostics interactions', () => {
       for (const tab of [0, 2]) {
         const h = harness({ tab, snapshot: snap }, 28)
         const lines = h.pane.render(80).map(line => stripTerminalSequences(line))
-        const boxLines = lines.filter(line => /^[╭│╰]/.test(line))
-        expect(boxLines.length).toBeGreaterThanOrEqual(3)
-        for (const line of boxLines) expect(visibleWidth(line)).toBe(80)
+        expect(lines.some(line => /^[╭│╰]/.test(line))).toBe(false)
+        expect(lines.some(line => line.includes('Edit loop on hooks/lib/state.ts'))).toBe(true)
+        for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(80)
       }
       // Overflowing viewport renders the vertical scrollbar track/thumb on the right edge without exceeding columns.
-      const short = harness({ tab: 0, snapshot: snap }, 14)
+      const short = harness({ tab: 0, snapshot: snap }, 8)
       const shortLines = short.pane.render(76).map(line => stripTerminalSequences(line))
       expect(shortLines.some(line => /[┃┆]$/.test(line))).toBe(true)
       for (const line of shortLines) expect(visibleWidth(line)).toBeLessThanOrEqual(76)
@@ -599,4 +1090,81 @@ describe('Pi diagnostics interactions', () => {
       if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
     }
   })
+})
+
+test('Chinese headings and shortcuts fit every view at narrow and wide terminal sizes', () => {
+  const snap = snapshot()
+  snap.issues = [{ ...snap.issues[0]!, title_zh: '重复读取文件', category: 'redundant_reread', suggestion_zh: '先检查文件是否改变。', issue_id: 4, auto_fix_id: 4 }]
+  const { pane, state } = harness({ snapshot: snap, language: 'zh-CN' }, 24)
+  const source = JSON.stringify(snap)
+  const text = plain(pane.render(56))
+  expect(text).toContain('重复读取文件')
+  expect(text).toContain('先检查文件是否改变。')
+  for (const width of [24, 40, 56, 72, 96]) {
+    for (let tab = 1; tab <= 7; tab++) {
+      pane.handleInput(String(tab))
+      for (const guide of [false, true]) {
+        if (guide) pane.handleInput('?')
+        const frame = pane.render(width)
+        expect(frame.length).toBeLessThanOrEqual(24)
+        for (const line of frame) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
+        expect(plain(frame)).toMatch(/[一-龥]/u)
+        if (guide) pane.handleInput('?')
+      }
+    }
+  }
+  state.language = 'en'
+  pane.handleInput('1')
+  expect(plain(pane.render(56))).toContain(snap.issues[0]!.title.slice(0, 8))
+  expect(JSON.stringify(snap)).toBe(source)
+})
+
+test('Chinese phase badges stay verbatim, Kitty bracket CSI u cycles citations, and clipped frame titles keep padding', () => {
+  const prevTerm = process.env.TERM
+  process.env.TERM = 'xterm-256color'
+  try {
+    const snap = snapshot()
+    snap.phases = [{ name: 'Read tools & files', start: 0, end: 10 }]
+    snap.issues[0] = { ...snap.issues[0]!, steps: [2, 8, 15] }
+    const { pane } = expanded({ snapshot: snap, language: 'zh-CN' }, 20)
+    const rendered = plain(pane.render(90))
+    expect(rendered).toContain('阶段 Read tools & files')
+    expect(rendered).not.toContain('次读取')
+    // Kitty CSI u sequences for '[' (91) and ']' (93) cycle cited steps on Issues tab.
+    pane.handleInput('3')
+    expect(plain(pane.render(80))).toContain('[e 步骤 2]')
+    pane.handleInput('\x1b[93u')
+    expect(plain(pane.render(80))).toContain('[e 步骤 8]')
+    pane.handleInput('\x1b[91u')
+    expect(plain(pane.render(80))).toContain('[e 步骤 2]')
+    // Clipped FramedComponent title retains a trailing space before the border rule.
+    const framed = new FramedComponent(pane, theme, () => 12, 'Esc close', undefined, () => 'TrajViz Obs · Very Long Session Title For Narrow Width')
+    const top = stripTerminalSequences(framed.render(32)[0]!)
+    expect(visibleWidth(top)).toBe(32)
+    expect(top).toMatch(/… ──╮$/)
+  } finally {
+    if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm
+  }
+})
+
+test('duplicate issue steps cycle cleanly without getting stuck and Earlier findings avoids stray blank lines', () => {
+  const snap = snapshot()
+  snap.issues[0] = { ...snap.issues[0]!, steps: [6, 23, 97, 97, 115] }
+  const { pane } = expanded({ snapshot: snap }, 24)
+  pane.handleInput('3')
+  expect(plain(pane.render(80))).toContain('[6], 23, 97, 115')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 23')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 97')
+  pane.handleInput(']')
+  expect(plain(pane.render(80))).toContain('e Step 115')
+  // Errors-only timeline keeps no stray empty line between Earlier findings and the following Turn rule.
+  snap.timeline_history = { steps: [{ ...snap.timeline[0]!, step: 5, turn: 2, errors: 1 }], omitted_errors: 0 }
+  pane.handleInput('7')
+  pane.handleInput('e')
+  const lines = pane.render(80).map(l => stripTerminalSequences(l).trim())
+  const earlierIdx = lines.findIndex(l => l.includes('Earlier findings'))
+  expect(earlierIdx).toBeGreaterThan(-1)
+  expect(lines[earlierIdx + 1]).toContain('Turn 2')
 })

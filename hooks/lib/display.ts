@@ -8,6 +8,47 @@ export function patternsText(series: string): string {
 
 type Finding = { issue_id?: number | null; auto_fix_id?: number | null; title: string }
 
+type CursorIssue = {
+  category?: string; kind: string; title: string; detail: string; evidence: string; steps: readonly number[]
+}
+
+// Rollups rewrite their counts and step ranges as Watch collects more evidence.
+// Keep the query or path for independent calls that began on the same step.
+function issueIdentity(issue: CursorIssue) {
+  const { kind, evidence } = issue
+  const firstStep = issue.steps.find(step => Number.isSafeInteger(step) && step >= 0)
+  // Recovery changes the advice, not the failure that the user is inspecting.
+  const category = issue.category === 'recovered_error' ? 'tool_errors' : issue.category
+  let title = category === 'cascade' ? '' : issue.title.replace(/ \(\d+×\)$/, '')
+  if (category === 'system_error') title = title.replace(/^(?:Frequent system errors|System error): /, '')
+  let detail = issue.detail
+  switch (category) {
+    case 'fruitless': case 'oversized_output': case 'stalled_plan': case 'unvalidated_writes':
+    case 'compaction_grew': case 'compaction_premature': case 'edit_thrash': case 'cascade':
+      detail = ''
+      break
+    case 'blind_retry':
+      detail = detail.replace(/^\d+ of \d+ identical attempts failed — /, '')
+      break
+    case 'redundant_reread':
+      detail = detail.replace(/ re-read \d+×(?: with no write or compaction in between \(steps [\d, ]+\)|.*…)$/, '')
+      break
+  }
+  return JSON.stringify([kind, category, title, firstStep, evidence, detail])
+}
+
+/** Follow the original detector and evidence through rank and language changes.
+ * Restrict these keys to pane memory. The displayed ID comes from the latest snapshot. */
+export function issueCursorKeys(issues: readonly CursorIssue[]): string[] {
+  const occurrences = new Map<string, number>()
+  return issues.map(issue => {
+    const identity = issueIdentity(issue)
+    const occurrence = occurrences.get(identity) ?? 0
+    occurrences.set(identity, occurrence + 1)
+    return occurrence + ':' + identity
+  })
+}
+
 /** Only a matching, typed approval target can offer an action. Never use an array index. */
 export function autoFixId(issue: Finding): number | undefined {
   const id = issue.auto_fix_id
@@ -69,6 +110,12 @@ export function nextCue(topic: keyof typeof nextSteps): string {
   return 'Next: ' + nextSteps[topic]
 }
 
+/** A measured total requires every component; an absent component is never zero. */
+export function sumMeasured(values: readonly (number | null | undefined)[]): number | null {
+  if (!values.length || values.some(value => typeof value !== 'number' || !Number.isFinite(value))) return null
+  return (values as readonly number[]).reduce((sum, value) => sum + value, 0)
+}
+
 /** A duration: `3.1s`, `46s`, `4m05s`, `1h02m`; `—` for null or not finite. */
 export function fmtSecs(s: number | null | undefined): string {
   if (typeof s !== 'number' || !Number.isFinite(s) || s < 0) return UNKNOWN
@@ -93,12 +140,28 @@ export function quantity(n: number | null, unit: string, plural = unit + 's'): s
   return `${fmtInt(n)} ${n === 1 ? unit : plural}`
 }
 
+/** Non-negative integer step indices, deduplicated in original order. */
+export function uniqueSteps(steps: readonly (number | null | undefined)[]): number[] {
+  const seen = new Set<number>()
+  const out: number[] = []
+  for (const step of steps) {
+    if (typeof step === 'number' && Number.isSafeInteger(step) && step >= 0 && !seen.has(step)) {
+      seen.add(step)
+      out.push(step)
+    }
+  }
+  return out
+}
+
 /** A short step list for issue and pattern rows. */
-export function stepsText(steps: (number | null)[]): string {
-  if (steps.length === 0) return ''
-  const shown = steps.slice(0, 6).map(fmtInt).join(', ')
-  const more = steps.length - 6
-  return `${steps.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
+export function stepsText(steps: readonly (number | null)[], language?: 'en' | 'zh-CN'): string {
+  const list = steps.every(step => typeof step === 'number' && Number.isSafeInteger(step) && step >= 0)
+    ? uniqueSteps(steps) : steps
+  if (list.length === 0) return ''
+  const shown = list.slice(0, 6).map(fmtInt).join(', ')
+  const more = list.length - 6
+  if (language === 'zh-CN') return `步骤 ${shown}${more > 0 ? ` +${more}` : ''}`
+  return `${list.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
 }
 
 /** A count in at most four characters: `999`, `1.2k`, `12k`, `3.4M`, `2.5G`; `—` when not finite. */

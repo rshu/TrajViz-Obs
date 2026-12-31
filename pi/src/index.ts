@@ -1,9 +1,10 @@
+import { languageCommand, localizedPageLabel, tr, type Language } from '../../shared/language.js'
 import path from 'node:path'
 import { VERSION, copyToClipboard, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type OverlayHandle } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
-import { resultNavigation, type PageRequest } from '../../shared/result-page.js'
-import { autoFixId, CANCELLED, issueNumber } from '../../hooks/lib/display.js'
+import { resultNavigation, resultTitle, type PageRequest } from '../../shared/result-page.js'
+import { autoFixId, CANCELLED, issueNumber, uniqueSteps } from '../../hooks/lib/display.js'
 import { Backend } from './backend.js'
 import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
@@ -26,32 +27,36 @@ class ResultPane implements Component {
   private armed = false
   private armedVisible = false
   private atEnd = false
-  private copyStatus?: string
+  private copyStatus?: 'copying' | 'copied' | 'failed'
   constructor(
     readonly content: () => string,
     readonly close: () => void,
     readonly rows: () => number,
     readonly changed: () => void = () => {},
     readonly title = 'TrajViz Obs · ↑↓ scroll',
-    readonly controls: { theme?: Theme; table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void>; progress?: boolean } = {},
+    readonly controls: { language?: Language; theme?: Theme; table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; step?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void>; progress?: boolean; back?: boolean } = {},
   ) {}
   invalidate(): void {}
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
-    const { approve, guardEnter, copy, page } = this.controls
+    const { approve, guardEnter, copy, page, step } = this.controls
     const explicit = this.visible && !isKeyRepeat(data)
     if (matchesKey(data, Key.escape) || matchesKey(data, 'q') || (!approve && matchesKey(data, 'x')) || (approve && matchesKey(data, 'n'))) this.close()
-    else if (approve && explicit && (matchesKey(data, Key.enter) || matchesKey(data, 'y'))) {
+    else if (this.controls.back && matchesKey(data, 'b')) {
+      if (explicit) this.close()
+    } else if (approve && explicit && (matchesKey(data, Key.enter) || matchesKey(data, 'y'))) {
       // A queued Enter cannot approve a new review. Require a fresh key
       // after the final page and the second-Enter prompt have been painted.
       if (!guardEnter || matchesKey(data, 'y') || (this.atEnd && this.armedVisible)) approve()
       else if (!this.atEnd) this.offset += Math.max(1, this.rows() - 3)
       else this.armed = true
+    } else if (step && explicit && (data === '[' || matchesKey(data, Key.leftbracket) || data === ']' || matchesKey(data, Key.rightbracket))) {
+      step(data === '[' || matchesKey(data, Key.leftbracket) ? 'previous' : 'next')
     } else if (page && explicit && (matchesKey(data, 'b') || matchesKey(data, 'n'))) {
       page(matchesKey(data, 'b') ? 'previous' : 'next')
-    } else if (copy && explicit && matchesKey(data, 'c') && this.copyStatus !== 'Copying…') {
-      this.copyStatus = 'Copying…'
-      void copy().then(() => { this.copyStatus = 'Copied · Esc close' }, () => { this.copyStatus = 'Cannot copy. Select the text manually.' }).finally(this.changed)
+    } else if (copy && explicit && matchesKey(data, 'c') && this.copyStatus !== 'copying') {
+      this.copyStatus = 'copying'
+      void copy().then(() => { this.copyStatus = 'copied' }, () => { this.copyStatus = 'failed' }).finally(this.changed)
     } else if (matchesKey(data, Key.up) || matchesKey(data, 'k')) this.offset = Math.max(0, this.offset - 1)
     else if (matchesKey(data, Key.down) || matchesKey(data, 'j')) this.offset++
     else if (matchesKey(data, Key.pageDown) || (!approve && matchesKey(data, 'n'))) this.offset += Math.max(1, this.rows() - 3)
@@ -88,10 +93,15 @@ class ResultPane implements Component {
     this.atEnd = this.offset + available >= lines.length
     if (!this.atEnd) this.armed = false
     this.armedVisible = this.armed && this.visible
-    const heading = safeText(this.armedVisible ? 'Enter again to confirm · Esc/n cancel' : this.copyStatus ?? this.title).replace(/\n/g, ' ')
+    const zh = this.controls.language === 'zh-CN'
+    const status = this.copyStatus && (zh
+      ? { copying: '正在复制…', copied: '已复制 · Esc 关闭', failed: '复制失败，请手动选择并复制文本。' }
+      : { copying: 'Copying…', copied: 'Copied · Esc close', failed: 'Cannot copy. Select the text manually.' })[this.copyStatus]
+    const confirm = zh ? '再次按 Enter 确认 · Esc/n 取消' : 'Enter again to confirm · Esc/n cancel'
+    const heading = safeText(this.armedVisible ? confirm : status ?? this.title).replace(/\n/g, ' ')
     const headingTone: Parameters<Theme['fg']>[0] = this.armedVisible ? 'warning'
-      : this.copyStatus?.startsWith('Copied') ? 'success'
-      : this.copyStatus?.startsWith('Cannot') ? 'warning'
+      : this.copyStatus === 'copied' ? 'success'
+      : this.copyStatus === 'failed' ? 'warning'
       : this.controls.approve ? 'warning' : 'accent'
     const counter = needsBar ? `↑/↓ ${this.offset + 1}–${Math.min(lines.length, this.offset + available)}/${lines.length}` : ''
     let titleLine: string
@@ -130,6 +140,9 @@ export class Controller {
   private refreshAbort?: AbortController
   private refreshTimer?: ReturnType<typeof setTimeout>
   private selection?: { selector: string; captureSessionID?: string }
+  // A saved pane temporarily borrows state.snapshot. Keep the last live
+  // reading by reference and coalesce activity during the pin into one refresh.
+  private live?: { snapshot?: PaneState['snapshot']; changed: boolean }
   private readonly dashboardUrls = new Map<string, { url: string; sessionID: string }>()
   private paneRender?: () => void
   private progressRender?: () => void
@@ -177,17 +190,17 @@ export class Controller {
     if (this.closed || this.ctx.mode !== 'tui') return
     if (this.widget) {
       this.ctx.ui.setWidget('trajviz-obs', (_tui, theme) => ({
-        render: width => renderOverview(this.state.snapshot, width, theme), invalidate() {},
+        render: width => renderOverview(this.state.snapshot, width, theme, this.state.language, !!this.selection), invalidate() {},
       }))
     }
     const snap = this.state.snapshot
     let status: string | undefined
-    if (this.status && snap && !snap.empty) {
-      const prefix = this.selection ? 'Saved' : '', suffix = this.state.busy ? 'working' : ''
+    if (this.status && !this.selection && snap && !snap.empty) {
+      const suffix = this.state.busy ? tr(this.state.language, 'working') : ''
       const width = Math.min(80, process.stdout.columns || 80)
-      const overhead = (prefix ? prefix.length + 3 : 0) + (suffix ? suffix.length + 3 : 0)
-      const { text, tone } = liveStatus(snap, Math.max(0, width - overhead))
-      const label = [prefix, safeText(text), suffix].filter(Boolean).join(' · ')
+      const overhead = suffix ? visibleWidth(suffix) + 3 : 0
+      const { text, tone } = liveStatus(snap, Math.max(0, width - overhead), this.state.language)
+      const label = [safeText(text), suffix].filter(Boolean).join(' · ')
       status = tone === 'normal' || process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb'
         ? label : this.ctx.ui.theme?.fg(tone, label) ?? label
     }
@@ -198,7 +211,9 @@ export class Controller {
   schedule(ctx: ExtensionContext): void {
     this.ctx = ctx
     this.showUpdateNotice(ctx)
-    if (this.closed || !this.state.watch || this.selection || (!this.state.snapshot && !this.backend.servers.size)) return
+    if (this.closed || !this.state.watch || (!this.live && !this.backend.servers.size)) return
+    if (this.live) this.live.changed = true
+    if (this.selection) return
     clearTimeout(this.refreshTimer)
     this.refreshTimer = setTimeout(() => { this.refreshTimer = undefined; void this.refresh() }, 200)
     this.refreshTimer.unref()
@@ -214,8 +229,9 @@ export class Controller {
       }, () => this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID))
       if (this.closed || controller.signal.aborted) return 'cancelled'
       if (this.state.notice?.tone === 'error') this.state.notice = undefined
-      this.state.snapshot = snapshot; this.state.error = undefined; this.state.commandError = undefined; this.state.refreshing = false; this.draw()
-      if (manual) this.notify(this.ctx, '✓ Session refreshed.')
+      this.showSnapshot(snapshot)
+      this.state.refreshing = false; this.draw()
+      if (manual) this.notify(this.ctx, (process.env.TERM === 'dumb' ? '+ ' : '✓ ') + tr(this.state.language, 'Session refreshed.'))
       return 'success'
     } catch (error) {
       if (this.closed || controller.signal.aborted) return 'cancelled'
@@ -235,6 +251,25 @@ export class Controller {
     clearTimeout(this.refreshTimer); this.refreshTimer = undefined
     this.refreshAbort?.abort()
   }
+  private showSnapshot(snapshot: NonNullable<PaneState['snapshot']>): void {
+    if (!this.selection) this.live = { snapshot, changed: false }
+    else this.live ??= { changed: false }
+    this.state.snapshot = snapshot
+    this.state.error = undefined
+    this.state.commandError = undefined
+  }
+  private releaseSelection(): void {
+    if (!this.selection || this.widget || this.closed) return
+    this.cancelRefresh()
+    this.selection = undefined
+    this.state.watchPaused = false
+    this.state.snapshot = this.live?.snapshot
+    this.state.dashboardUrl = this.dashboardUrls.get(JSON.stringify(null))?.url
+    this.state.error = undefined
+    this.state.commandError = undefined
+    if (this.live?.changed) this.schedule(this.ctx)
+    this.draw()
+  }
   private setWatch(value?: boolean): boolean {
     if (value === undefined) return this.state.watch
     this.state.watch = value
@@ -251,6 +286,12 @@ export class Controller {
   async execute(input: string, ctx: ExtensionContext = this.ctx, direct = false): Promise<CommandResult> {
     this.ctx = ctx
     if (this.closed) return { text: 'Obs is unloading. Restart Pi or /reload.', outcome: 'cancelled' }
+    const locale = languageCommand(input, this.state.language ?? 'en')
+    if (locale) {
+      this.state.language = locale.language
+      this.draw()
+      return { text: locale.text }
+    }
     const parsed = parseArgs(input)
     const started = performance.now(), feature = usageFeature(input)
     const rejected = (text: string): CommandResult => {
@@ -269,6 +310,8 @@ export class Controller {
     const session = ctx.sessionManager.getSessionId()
     this.cancelRefresh()
     const active = new AbortController(); this.active = active
+    this.state.loading = parsed.sub === 'dashboard' && !parsed.positional.length ? 'dashboard'
+      : parsed.sub === 'overview' || parsed.sub === 'pane' ? 'session' : undefined
     this.state.busy = true; this.state.setup = undefined; this.state.error = undefined; this.state.commandError = undefined; this.draw()
     const progress = (text: string) => {
       this.progressText = text
@@ -281,9 +324,10 @@ export class Controller {
         this.state.setup = text
         progress(text)
       }, () => this.backend.revisions.run(() => runCommand(this.backend, ctx, input, active.signal, {
+        language: this.state.language,
         watch: value => this.setWatch(value),
         statusline: value => { if (value === undefined) return this.status; this.status = value; this.draw(); return this.status },
-        closePane: () => { this.dismissPane(); this.hideWidget() }, progress,
+        closePane: () => { this.dismissPane(); this.hideWidget(); this.releaseSelection() }, progress,
         last: () => this.lastResult(ctx),
         confirm: ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function'
           ? (title, message, signal) => this.confirm(ctx, { title, message }, signal, true) : undefined,
@@ -311,8 +355,8 @@ export class Controller {
         // Watch events can start another live refresh while a saved capture loads.
         // Retire work from the previous selection before publishing the new one.
         if (selected || this.selection) this.cancelRefresh()
-        this.state.error = undefined
-        this.selection = selected; this.state.watchPaused = Boolean(selected); this.state.snapshot = result.snapshot
+        this.selection = selected; this.state.watchPaused = Boolean(selected)
+        this.showSnapshot(result.snapshot)
         if (result.pane) { this.hideWidget(); this.state.tab = 0 }
         else this.widget = true
       } else if (!['last', 'update', 'cancel', 'telemetry_destination', 'auto_fix'].includes(parsed.sub)
@@ -332,7 +376,7 @@ export class Controller {
       return { text, outcome }
     } finally {
       if (this.active === active) this.active = undefined
-      this.state.busy = false; this.state.setup = undefined; this.closeProgress?.(); this.closeProgress = undefined
+      this.state.busy = false; this.state.loading = undefined; this.state.setup = undefined; this.closeProgress?.(); this.closeProgress = undefined
       this.progressToken = undefined; this.progressRender = undefined; this.draw()
     }
   }
@@ -345,14 +389,18 @@ export class Controller {
       const finish = (answer: boolean) => { signal.removeEventListener('abort', cancel); done(answer) }
       const cancel = () => finish(false)
       const apply = question.title === 'Apply fix'
+      const language = this.state.language
+      const zh = language === 'zh-CN'
+      const title = tr(language, question.title)
       const inset = () => question.message.split('\n').length <= 12
       const rows = () => tui.terminal.rows - (inset() ? 2 * paneMargin(tui.terminal.rows) : 0)
       const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, rows() - 2),
-        () => tui.requestRender(), question.title, { theme, approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
+        () => tui.requestRender(), title, { language, theme, approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
       if (signal.aborted) cancel()
       else signal.addEventListener('abort', cancel, { once: true })
-      const footer = `Esc/n Cancel · Enter review · y ${apply ? 'Apply fix' : 'Confirm'} · ↑↓ Scroll`
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, inset, () => `Confirm · ${question.title}`, 'warning')
+      const footer = zh ? `Esc/n 取消 · Enter 查看 · y ${apply ? '应用修复' : '确认'} · ↑↓ 滚动`
+        : `Esc/n Cancel · Enter review · y ${apply ? 'Apply fix' : 'Confirm'} · ↑↓ Scroll`
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, inset, () => (zh ? '确认 · ' : 'Confirm · ') + title, 'warning')
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' }, blocked: { kind: 'permission', message: question.title } })
       : await ctx.ui.confirm(question.title, safeText(question.message), { signal })
     if (accepted && resumeProgress && !this.closed && this.active && !signal.aborted) this.openProgress(ctx)
@@ -361,32 +409,36 @@ export class Controller {
   private openProgress(ctx: ExtensionContext): void {
     if (ctx.mode !== 'tui') return
     const token = Symbol('progress'); this.progressToken = token
-    this.progressText = 'Preparing TrajViz…\nEscape cancels this Obs command.'
+    const zh = this.state.language === 'zh-CN'
+    this.progressText = zh ? '正在准备 TrajViz…\n按 Esc 可取消当前命令。' : 'Preparing TrajViz…\nEscape cancels this Obs command.'
     void ctx.ui.custom<void>((tui, theme, _bindings, done) => {
       if (!this.active || this.progressToken !== token) { done(); return new ResultPane(() => '', () => {}, () => 1) }
       this.closeProgress = () => done()
       const rows = () => Math.max(1, Math.min(10, Math.floor(tui.terminal.rows * .4)))
-      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(), '⏳ TrajViz Obs · Running command', { theme, progress: true })
+      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(),
+        zh ? '⏳ TrajViz Obs · 正在执行命令' : '⏳ TrajViz Obs · Running command', { theme, progress: true })
       this.progressRender = () => tui.requestRender()
-      return new FramedComponent(pane, theme, rows, 'Esc cancels', undefined, () => 'TrajViz Obs · Working', 'accent')
+      return new FramedComponent(pane, theme, rows, zh ? 'Esc 取消' : 'Esc cancels', undefined, () => zh ? 'TrajViz Obs · 处理中' : 'TrajViz Obs · Working', 'accent')
     }, { overlay: true, overlayOptions: { width: '85%', maxHeight: '40%', anchor: 'center' } }).catch(() => {}).finally(() => {
       if (this.progressToken === token) { this.closeProgress = undefined; this.progressRender = undefined; this.progressToken = undefined }
     })
   }
-  async present(result: CommandResult, ctx: ExtensionContext, overlay = false): Promise<void> {
+  async present(result: CommandResult, ctx: ExtensionContext, overlay: boolean | 'pane-detail' = false, steps?: number[]): Promise<void> {
     if (this.closed) return
     if (ctx.mode === 'tui') {
       if (result.pane) { this.openPane(ctx); return }
       if (result.snapshot) return
       if (result.retrySession && !/^[!/]/.test(result.text) && typeof ctx.ui.getEditorText === 'function' && typeof ctx.ui.setEditorText === 'function') {
+        const zh = this.state.language === 'zh-CN'
         const draft = await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
           const pane = new ResultPane(() => result.text, () => done(false), () => Math.max(1, tui.terminal.rows - 2),
-            () => tui.requestRender(), 'Review original prompt · Nothing sent', { theme, approve: () => done(true) })
-          return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Enter/y Draft · Esc/n Cancel', undefined, () => 'TrajViz Obs · Original prompt', 'warning')
+            () => tui.requestRender(), zh ? '查看原始提示词 · 尚未发送' : 'Review original prompt · Nothing sent', { theme, approve: () => done(true) })
+          return new FramedComponent(pane, theme, () => tui.terminal.rows, zh ? 'Enter/y 填入草稿 · Esc/n 取消' : 'Enter/y Draft · Esc/n Cancel',
+            undefined, () => zh ? 'TrajViz Obs · 原始提示词' : 'TrajViz Obs · Original prompt', 'warning')
         }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
-        if (!draft && !this.closed) ctx.ui.notify(CANCELLED, 'info')
+        if (!draft && !this.closed) ctx.ui.notify(tr(this.state.language, CANCELLED), 'info')
         if (draft && !this.closed && result.retrySession === ctx.sessionManager.getSessionId()) {
-          if (ctx.ui.getEditorText()) ctx.ui.notify('The editor already has a draft. It was left untouched.', 'warning')
+          if (ctx.ui.getEditorText()) ctx.ui.notify(zh ? '编辑器中已有草稿，已保留原内容。' : 'The editor already has a draft. It was left untouched.', 'warning')
           else ctx.ui.setEditorText(result.text)
         }
         return
@@ -397,7 +449,7 @@ export class Controller {
       }
       const session = ctx.sessionManager.getSessionId()
       while (!this.closed && session === ctx.sessionManager.getSessionId()) {
-        const request = await this.presentPage(result, ctx, session)
+        const request = await this.presentPage(result, ctx, session, overlay === 'pane-detail', steps)
         if (!request || this.closed || session !== ctx.sessionManager.getSessionId()) return
         const pending = this.execute(request.args, ctx)
         this.openProgress(ctx)
@@ -408,9 +460,21 @@ export class Controller {
     } else if (ctx.hasUI) ctx.ui.notify(result.text, result.outcome === 'error' ? 'error' : 'info')
     // Print/JSON have no command-result UI. Keep their protocol stdout untouched.
   }
-  private presentPage(result: CommandResult, ctx: ExtensionContext, session: string) {
-    const { fixReview: review, answer, page } = result
+  private presentPage(result: CommandResult, ctx: ExtensionContext, session: string, fromPane: boolean, citations?: number[]) {
+    const { fixReview: review, answer, page, step } = result
+    const language = this.state.language
+    const zh = language === 'zh-CN'
+    const t = (name: string) => tr(language, name)
+    const back = fromPane && !page && !review && !answer
     const nav = page && resultNavigation(page.args, result.data, page.back)
+    const snap = this.state.snapshot && !this.state.snapshot.empty ? this.state.snapshot : undefined
+    const cited = citations?.length ? uniqueSteps(citations) : undefined
+    const multi = cited && cited.length > 1 ? cited : undefined
+    const stepPos = step !== undefined && multi ? multi.indexOf(step) : -1
+    const maxTimeline = snap?.timeline.reduce((max, row) => Math.max(max, row.step), -1) ?? -1
+    const lastStep = maxTimeline >= 0 ? maxTimeline : undefined
+    const prevStep = step === undefined ? undefined : stepPos >= 0 ? multi![stepPos - 1] : step > 0 ? step - 1 : undefined
+    const nextStep = step === undefined ? undefined : stepPos >= 0 ? multi![stepPos + 1] : lastStep !== undefined && step < lastStep ? step + 1 : undefined
     return ctx.ui.custom<PageRequest | undefined>((tui, theme, _keys, done) => {
       const current = () => !this.closed && session === ctx.sessionManager.getSessionId() && (!answer || answer.owner === session)
       const text = answer?.text ?? (review ? review.line : safeText(result.url ?? result.text))
@@ -418,21 +482,31 @@ export class Controller {
         if (!current() || (review && review.owner !== ctx.sessionManager.getSessionId())) throw new Error('Session changed.')
         await copyToClipboard(text)
       } : undefined
-      const label = { analyze: 'answer', fixes: 'fixes', label: 'labels command' }
-      const footer = answer ? `c Copy ${label[answer.feature]} · /obs last · Esc close`
-        : review ? (copy ? 'c Copy ' + (review.dirty ? 'instruction' : 'launch command') + ' · ' : '') + 'Esc close'
-        : [nav?.previous && 'b Previous', nav?.next && 'n Next', copy && (result.url ? 'c Copy URL' : 'c Copy result'), 'Esc close'].filter(Boolean).join(' · ')
-      const frameTitle = answer ? `TrajViz Obs · ${answer.feature}`
-        : review ? 'TrajViz Obs · Fix preview'
-        : page ? `TrajViz Obs · ${page.args}`
-        : result.url ? 'TrajViz Obs · Dashboard'
-        : 'TrajViz Obs · Result'
-      const pane = new ResultPane(() => current() ? result.text : 'Session changed.', () => done(undefined), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(),
-        review?.dirty ? 'Read-only preview · ↑↓ scroll' : nav?.label ?? '↑↓ scroll · Home/End', {
-          theme, table: result.table, fixTheme: review?.dirty ? theme : undefined, copy,
+      const copyLabel = answer ? { analyze: 'Copy answer', fixes: 'Copy fixes', label: 'Copy labels command' }[answer.feature]
+        : review ? review.dirty ? 'Copy instruction' : 'Copy launch command'
+        : result.url ? 'Copy URL' : 'Copy result'
+      const footer = [
+        prevStep !== undefined && `[ ${t('Step ' + prevStep)}`,
+        nextStep !== undefined && `] ${t('Step ' + nextStep)}`,
+        back ? 'b ' + t('Back') : nav?.previous && 'b ' + t('Previous'),
+        nav?.next && 'n ' + t(zh ? 'Next page' : 'Next'),
+        copy && 'c ' + t(copyLabel), answer && '/obs last', t('Esc close'),
+      ].filter(Boolean).join(' · ')
+      const title = answer ? tr(language, { analyze: 'AI analysis', fixes: 'Fixes', label: 'Step labels' }[answer.feature])
+        : review ? t('Fix preview') : step !== undefined ? t('Step ' + step) : page ? resultTitle(page.args, language) : result.url ? t('Dashboard') : zh ? '结果' : 'Result'
+      const posBadge = cited && stepPos >= 0 && cited.length > 1 ? ` · ${stepPos + 1}/${cited.length}` : ''
+      const heading = review?.dirty ? zh ? '只读预览 · ↑↓ 滚动' : 'Read-only preview · ↑↓ scroll'
+        : nav ? localizedPageLabel(language, nav.label) : (zh ? '↑↓ 滚动 · Home/End' : '↑↓ scroll · Home/End') + posBadge
+      const stepNav = prevStep !== undefined || nextStep !== undefined ? (direction: 'previous' | 'next') => {
+        const target = direction === 'previous' ? prevStep : nextStep
+        if (current() && target !== undefined) done({ args: `step ${target}${this.selectedArgs()}` })
+      } : undefined
+      const pane = new ResultPane(() => current() ? result.text : zh ? '会话已切换。' : 'Session changed.', () => done(undefined),
+        () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(), heading, {
+          language, theme, table: result.table, fixTheme: review?.dirty ? theme : undefined, copy, back, step: stepNav,
           page: nav?.previous || nav?.next ? direction => { if (current() && nav[direction]) done(nav[direction]) } : undefined,
         })
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, undefined, () => frameTitle)
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer, undefined, () => 'TrajViz Obs · ' + title)
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
   }
   private hideWidget(): void {
@@ -444,7 +518,7 @@ export class Controller {
     if (!s) return ''
     return ' ' + quoteOption('session', s.selector) + (s.captureSessionID ? ' ' + quoteOption('session-id', s.captureSessionID) : '')
   }
-  private async inspect(ctx: ExtensionContext, action: 'evidence' | 'ask' | 'fix', issue: number | undefined, step?: number, fix?: number, title = ''): Promise<void> {
+  private async inspect(ctx: ExtensionContext, action: 'evidence' | 'ask' | 'fix', issue: number | undefined, step?: number, fix?: number, title = '', steps?: number[]): Promise<void> {
     if (this.closed || this.active) return
     const suffix = this.selectedArgs()
     let command: string
@@ -457,9 +531,13 @@ export class Controller {
       const abort = new AbortController()
       this.active = abort
       try {
-        const approved = await this.confirm(ctx, { title: 'Ask AI about ' + target + '?',
-          message: 'Send a session brief and this question to your configured model? This may incur charges. Your analysis thread will stay unchanged.' }, abort.signal)
-        if (!approved && !this.closed && !abort.signal.aborted) this.notify(ctx, CANCELLED)
+        const zh = this.state.language === 'zh-CN'
+        const approved = await this.confirm(ctx, {
+          title: zh ? `询问 AI（${issue ? '问题 #' + issue : '此问题'}${step === undefined ? '' : ' · 步骤 ' + step}）？` : 'Ask AI about ' + target + '?',
+          message: zh ? '将本会话摘要和该问题发送到已配置的模型？这可能会产生费用。您原有的分析对话保持不变。'
+            : 'Send a session brief and this question to your configured model? This may incur charges. Your analysis thread will stay unchanged.',
+        }, abort.signal)
+        if (!approved && !this.closed && !abort.signal.aborted) this.notify(ctx, tr(this.state.language, CANCELLED))
         if (!approved || this.closed || token !== this.paneToken || abort.signal.aborted || suffix !== this.selectedArgs()) return
       } finally { if (this.active === abort) this.active = undefined }
       const finding = JSON.stringify(safeText(title).replace(/\s+/g, ' ').slice(0, 240))
@@ -470,7 +548,7 @@ export class Controller {
     }
     const pending = this.execute(command, ctx, true)
     this.openProgress(ctx)
-    await this.present(await pending, ctx, true)
+    await this.present(await pending, ctx, action === 'evidence' ? 'pane-detail' : true, action === 'evidence' ? steps : undefined)
   }
   openPane(ctx: ExtensionContext = this.ctx): void {
     if (this.closed || ctx.mode !== 'tui') return
@@ -484,12 +562,21 @@ export class Controller {
       const rows = (): number => tui.terminal.rows - (pane.expanded ? 0 : 2 * paneMargin(tui.terminal.rows))
       const pane = new ObsPane(() => this.state, {
         expand: () => this.track('pane.expand'),
+        cancel: () => {
+          if (this.closed || token !== this.paneToken) return
+          if (this.state.loading) this.active?.abort()
+          else if (this.state.refreshing) {
+            this.cancelRefresh()
+            this.notify(ctx, this.state.language === 'zh-CN' ? '已取消刷新。' : 'Refresh cancelled.')
+          }
+        },
         blur: () => {
           if (!this.paneHandle) return close()
           // Hiding a Pi overlay returns focus to the editor without losing
           // the tab, selection, scroll position or current watch setting.
           this.paneHandle.setHidden(true)
-          ctx.ui.notify('Resume with /obs pane · /obs pane close to dismiss.', 'info')
+          ctx.ui.notify(this.state.language === 'zh-CN' ? '运行 /obs pane 恢复面板，或用 /obs pane close 关闭。'
+            : 'Resume with /obs pane · /obs pane close to dismiss.', 'info')
         },
         live: () => {
           if (this.closed || this.active || token !== this.paneToken || !this.selection) return
@@ -502,18 +589,19 @@ export class Controller {
         copyUrl: () => {
           const url = this.state.dashboardUrl
           if (this.closed || !url || token !== this.paneToken || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) return
-          void copyToClipboard(url).then(() => this.notify(ctx, '✓ Dashboard URL copied.'),
-            () => this.notify(ctx, '! Could not copy. Select the URL manually.', 'warning'))
+          void copyToClipboard(url).then(() => this.notify(ctx, (process.env.TERM === 'dumb' ? '+ ' : '✓ ') + tr(this.state.language, 'URL copied.')),
+            () => this.notify(ctx, '! ' + tr(this.state.language, 'Clipboard unavailable. Select and copy the URL manually.'), 'warning'))
         },
         close: () => close(), changed: () => tui.requestRender(),
+        hasLast: () => !!this.lastResult(ctx),
         last: () => {
           if (this.closed || this.active || token !== this.paneToken) return
           const result = this.lastResult(ctx)
           if (!result) { this.notify(ctx, 'No previous result for this session.'); return }
           void this.present(result, ctx, true).catch(() => { if (!this.closed) this.notify(ctx, 'Could not reopen the result.', 'error') })
         },
-        step: step => {
-          void this.inspect(ctx, 'evidence', 0, step)
+        step: (step, steps) => {
+          void this.inspect(ctx, 'evidence', 0, step, undefined, '', steps)
             .catch(() => { if (!this.closed) this.notify(ctx, 'Could not open this step.', 'error') })
         },
         view: id => {
@@ -526,7 +614,7 @@ export class Controller {
         inspect: (action, issue, step) => {
           const snap = this.state.snapshot
           if (!snap || snap.empty || !snap.issues.includes(issue)) return
-          void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title)
+          void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title, issue.steps)
             .catch(() => { if (!this.closed) this.notify(ctx, 'Could not show the selected issue. Refresh the pane.', 'error') })
         },
         selectTab: tab => { this.state.tab = tab; this.track('pane.tab') },
@@ -538,18 +626,24 @@ export class Controller {
             if (this.closed) return
             const paneVisible = token === this.paneToken && Boolean(this.paneHandle) && !this.paneHandle!.isHidden()
             if (result.outcome === 'error' && paneVisible) return
-            if (!result.url || !paneVisible) {
+            if (paneVisible && result.url) {
+              // The compact overview intentionally omits persistent links.
+              // Keep launch warnings (including stale labels) readable in full.
+              if (result.dashboardWarning) return this.present(result, ctx, 'pane-detail')
+                .catch(() => this.notify(ctx, safeText(result.text), 'error'))
+              this.notify(ctx, result.url)
+            } else {
               this.notify(ctx, safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
             }
           })
         },
         toggleWatch: () => { this.setWatch(!this.state.watch); this.track('watch') },
       }, theme, { rows: () => Math.max(1, rows() - 2) })
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Esc prompt · x Close', () => !pane.expanded, () => {
-        const name = TABS[this.state.tab] ?? 'Overview'
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, () => pane.footer, () => !pane.expanded, () => {
+        const name = tr(this.state.language, TABS[this.state.tab] ?? 'Overview')
         const snap = this.state.snapshot
         const label = snap && !snap.empty && snap.title ? ' · ' + safeText(snap.title) : ''
-        return `TrajViz Obs · ${name}${label}`
+        return this.state.tab === 0 && !pane.expanded ? `TrajViz Obs${label}` : `TrajViz Obs · ${name}${label}`
       })
     }, {
       overlay: true,
@@ -557,7 +651,13 @@ export class Controller {
       onHandle: handle => { if (this.paneToken === token) this.paneHandle = handle },
     }).catch(error => {
       if (!this.closed && this.paneToken === token) { this.state.error = error instanceof Error ? error.message : String(error); this.draw() }
-    }).finally(() => { if (this.paneToken === token) { this.closePane = undefined; this.paneRender = undefined; this.paneHandle = undefined; this.paneToken = undefined } })
+    }).finally(() => {
+      // Esc hides the overlay for resuming. A replacement invalidates this
+      // token first, so only an actual close releases the saved selection.
+      if (this.paneToken !== token) return
+      this.closePane = undefined; this.paneRender = undefined; this.paneHandle = undefined; this.paneToken = undefined
+      this.releaseSelection()
+    })
   }
   async command(input: string, ctx: ExtensionCommandContext): Promise<void> {
     if (this.closed) { if (ctx.hasUI) ctx.ui.notify('Obs is unloaded. Run /reload after the current task finishes, or restart Pi.', 'warning'); return }
@@ -584,17 +684,18 @@ export class Controller {
       if (this.selection) {
         this.selection = undefined
         this.state.watchPaused = false
-        this.state.snapshot = undefined
-        this.state.dashboardUrl = undefined
+        this.state.snapshot = this.live?.snapshot
+        this.state.dashboardUrl = this.dashboardUrls.get(JSON.stringify(null))?.url
       }
       const pending = this.execute(input, ctx, true)
       this.openPane(ctx)
-      await pending
+      const result = await pending
+      if (result.outcome === 'cancelled') this.notify(ctx, safeText(result.text))
       this.scheduleUpdateNotice(input, ctx)
       return
     }
     const pending = this.execute(input, ctx, true)
-    if (!['cancel', 'help', 'last', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'watch', 'statusline'].includes(parseArgs(input).sub) && !alreadyActive) this.openProgress(ctx)
+    if (!['cancel', 'help', 'language', 'lang', 'last', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'watch', 'statusline'].includes(parseArgs(input).sub) && !alreadyActive) this.openProgress(ctx)
     const result = await pending
     if (result.applyUpdate) {
       if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify('Pi started new work while checking the update. Wait for it to finish, then run /obs update again.', 'warning'); return }
@@ -624,7 +725,8 @@ export class Controller {
       return
     }
     const { sub, flags } = parseArgs(input)
-    await this.present(result, ctx, sub === 'last' || sub === 'step' || (sub === 'auto_fix' && Boolean(flags.retry)))
+    const fixDetails = sub === 'auto_fix' && (Boolean(flags.retry) || result.text.includes('\n'))
+    await this.present(result, ctx, sub === 'last' || sub === 'step' || fixDetails)
     this.scheduleUpdateNotice(input, ctx)
   }
   private showUpdateNotice(ctx: ExtensionContext): void {

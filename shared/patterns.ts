@@ -1,3 +1,4 @@
+import { tr, type Language } from './language.js'
 /** Short, wrapping descriptions for the pane. The full views retain all detector fields. */
 import type { Patterns, Snapshot } from '../types'
 import { costText } from './statusline'
@@ -114,7 +115,7 @@ export type PatternSection = { title: string; lines: string[]; citations?: numbe
 
 function patternCoverage(snap: Snapshot): (string | undefined)[] {
   const availability = snap.availability ?? {}
-  const statuses = Object.keys(snap.patterns).filter(k => k !== 'insights').map(k => availability[k]?.status)
+  const statuses = Object.keys(snap.patterns).filter(k => k !== 'insights' && k !== 'insights_zh').map(k => availability[k]?.status)
   if (availability.step_durations) statuses.push(availability.step_durations.status)
   const tokens = availability.token_usage
   // Reasoning and output can be missing even when every input comparison is measured.
@@ -128,8 +129,8 @@ function patternCoverage(snap: Snapshot): (string | undefined)[] {
 
 /** Keep the bridge's ranking and citations together. An empty ranking is a
  * result in its own right, even when ordinary steps appear in the raw views. */
-export function patternSections(snap: Snapshot): PatternSection[] {
-  const { insights } = snap.patterns
+export function patternSections(snap: Snapshot, language?: Language): PatternSection[] {
+  const insights = language === 'zh-CN' ? snap.patterns.insights_zh ?? snap.patterns.insights : snap.patterns.insights
   if (!Array.isArray(insights)) return legacySections(snap)
   const sections: PatternSection[] = insights.slice(0, 6).map((row, index) => ({
     title: `${index + 1}. ${text(row.title)}`,
@@ -152,15 +153,15 @@ export function patternSections(snap: Snapshot): PatternSection[] {
   const prices = snap.patterns.hotspots
   if (!Array.isArray(prices)) {
     const costs = costRanking(prices.costliest?.filter(r => (number(r.usd) ?? -1) >= 0))
-    if (costs) lines.push(costs)
+    if (costs) lines.push(language === 'zh-CN' ? costs.replace(/^Highest cost\b/, tr(language, 'Highest cost')) : costs)
   }
   if (snap.availability?.hotspots?.status !== 'unavailable') {
     lines.push('Step rankings · /obs view hotspots')
     actions.push({ label: 'Hotspots', command: 'view hotspots' })
   }
   if (lines.length) sections.push({
-    title: unavailable ? 'Patterns unavailable' : limited ? 'Partial data' : sections.length ? 'Explore' : 'Patterns',
-    lines,
+    title: tr(language, unavailable ? 'Patterns unavailable' : limited ? 'Partial data' : sections.length ? 'Explore' : 'Patterns'),
+    lines: lines.map(line => tr(language, line)),
     ...(actions.length ? { actions } : {}),
   })
   return sections

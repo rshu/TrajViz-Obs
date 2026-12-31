@@ -100,7 +100,7 @@ export const SUBCOMMANDS: readonly string[] = [
   'dashboard', 'converge',
   'compare', 'scorecard', 'converge-cli', 'labels',
   'analyze', 'fixes', 'label',
-  'attribution', 'collect', 'sessions', 'watch', 'statusline', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'help',
+  'attribution', 'collect', 'sessions', 'watch', 'statusline', 'language', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'help',
 ]
 
 export const HELP_TOPICS = [...SUBCOMMANDS, 'enable_telemetry', 'disable_telemetry', 'all']
@@ -268,6 +268,13 @@ export function parseArgs(input: string): Parsed {
   if (sub === 'auto_fix' && parsed.positional[0] === 'cleanup') {
     parsed.positional.shift()
     parsed.flags.cleanup = parsed.positional.shift() ?? 'current'
+  } else if (sub === 'auto_fix') {
+    // Accept the displayed #N verbatim. Leave extra/competing arguments in
+    // place so the host rejects them rather than guessing which ID to use.
+    if (parsed.flags.issue === undefined && parsed.positional.length === 1 && /^#?[0-9]+$/.test(parsed.positional[0]!)) {
+      parsed.flags.issue = parsed.positional.pop()!
+    }
+    if (typeof parsed.flags.issue === 'string') parsed.flags.issue = parsed.flags.issue.replace(/^#/, '')
   }
   return parsed
 }

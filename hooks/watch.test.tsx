@@ -62,6 +62,12 @@ test('the live summary uses current usage, recorded cost and a safe issue catego
   const recovered = { ...snap, timeline: [failure, { ...failure, turn: 2, errors: 0 }] }
   expect(liveStatus(recovered).tone).toBe('normal')
   expect(liveStatus(recovered).text).toContain('2 failed')
+  const history = liveStatus({ ...recovered, issues: [{ ...snap.issues[0]!, category: 'recovered_error' }] })
+  expect(history.text).toContain('2 failed · ✓ recovery seen')
+  expect(history.text).not.toContain('! recovered')
+  const mixed = liveStatus({ ...recovered, issues: [{ ...snap.issues[0]!, category: 'recovered_error' }, snap.issues[0]!] })
+  expect(mixed.text).toContain('! blind retry')
+  expect(mixed.text).not.toContain('recovery seen')
   expect(liveStatus({ ...snap, timeline: [failure] }).tone).toBe('error')
   const clean = { ...snap, tools: { ...snap.tools, failed: 0 }, context: { ...snap.context, current_pct: 80 } }
   expect(liveStatus(clean).tone).toBe('normal')

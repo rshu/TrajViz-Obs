@@ -1,4 +1,4 @@
-"""Do not blame the first command for an unlocalized compound-shell failure."""
+"""Interpret compound shell commands without rewriting the recorded invocation."""
 
 from __future__ import annotations
 
@@ -6,6 +6,39 @@ import functools
 import re
 
 from .errors import BridgeError
+
+
+def completed_directory_smoke_run(call: dict) -> bool:
+    """Recognize a successful `cd DIR && python3 check.py` without guessing at shell control flow."""
+    from agent_trajviz.insight import shell_cmd
+    from agent_trajviz.insight.tool_failure import tool_call_failed
+    from agent_trajviz.tool_vocab import BASH_TOOL_NAMES
+
+    if (call.get("tool_name") not in BASH_TOOL_NAMES or call.get("status") not in {"success", "completed"}
+            or tool_call_failed(call)):
+        return False
+    args = call.get("input")
+    command = args.get("command") if isinstance(args, dict) else None
+    if not isinstance(command, str) or len(command) > 8192 or not command.lstrip().startswith("cd"):
+        return False
+    # Lex each side independently. Quoted operators yield unbalanced quotes;
+    # comments, redirection, pipelines and additional commands are ambiguous.
+    before, operator, after = command.partition("&&")
+    if not operator or any(c in before or c in after for c in "#;&|()<>$`\r\n"):
+        return False
+    change = shell_cmd._shell_tokens(before)
+    if change[:-1] not in (["cd"], ["cd", "--"]):
+        return False
+    run = shell_cmd._shell_tokens(after)
+    if not run or not shell_cmd._PYTHON_INTERPRETER_RE.fullmatch(run[0]):
+        return False
+    # Only skip known flag-only options. In particular, -cCODE, -mMODULE,
+    # help and version probes need not execute a following script.
+    for arg in run[1:]:
+        if arg in {"-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u"}:
+            continue
+        return not arg.startswith("-") and arg.lower().endswith(".py")
+    return False
 
 
 def _compound(command: str, nesting: int = 0) -> bool:

@@ -1,5 +1,6 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { autoFixApproval, autoFixCleanupApproval } from '../../shared/auto-fix'
+import { commandResultText } from '../../shared/language'
 import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
 import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
@@ -7,6 +8,7 @@ import { displayText, fmtBytes, fmtInt } from '../lib/format'
 import { artifactsDir } from '../lib/paths'
 import { withActionProgress } from '../lib/progress'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
+import { readFlags } from '../lib/state'
 import { confirmAction, reviewInstruction, reviewRetry } from '../render/confirmation'
 import type { CommandContext } from './index'
 import { EMPTY_TEXT, observedError, captureSessionSpec, sessionSpec } from './overview'
@@ -20,7 +22,7 @@ type Written = { path: string; bytes: number }
 type JsonDoc = Empty | (Written & { files: string[] })
 type BundleDoc = Written & { members: string[]; members_total: number; note?: string }
 type SchemasDoc = Written & { files: string[] }
-type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string; cleanup_id?: string; cleanup_token?: string; cleanup_preview?: string }
+type IssueDoc = Empty | { text: string; text_zh?: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string; cleanup_id?: string; cleanup_token?: string; cleanup_preview?: string }
 
 /** Both apply paths pass the preview's exact issue and token to the bridge.
  * It checks the Git state and transcript again before creating a copy. */
@@ -58,7 +60,7 @@ async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], 
     return doc.text
   }
   const review = ctx.interactiveSession && !flags.apply && autoFixApproval(doc, flags.issue)
-  if (!review) return doc.text
+  if (!review) return doc.text_zh ? commandResultText((await readFlags($)).language, 'auto_fix', doc.text, doc) : doc.text
   if (ctx.onFixPreview) {
     ctx.onFixPreview(review.flags)
     return review.preview

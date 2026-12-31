@@ -1,8 +1,10 @@
+import { languageCommand, commandResultText, localizedPageLabel, type Language } from './shared/language.js'
+import { caption, pageButtonLabel } from './ui-language.js'
 import { Command, ComposerPill, MenuItem, Panel, Plugin, Store, Style, createKeyed, type SessionRef, type PanelProps } from '@opencode/plugin/gui'
 import { Schema } from 'effect'
 import { ErrorBoundary, For, Show, createEffect, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from 'solid-js'
 import { CANCELLED, statusLineLabel } from './shared/display.js'
-import { claim, scrollKey, shortcut, tabTarget } from './gui-keys.js'
+import { claim, issueTarget, scrollKey, shortcut, tabTarget } from './gui-keys.js'
 import { CommandBar, paneTab } from './gui-command.js'
 import { DesktopResult, resultStyles } from './gui-result.js'
 import { chartStyles } from './gui-charts.js'
@@ -14,12 +16,12 @@ import { parseArgs } from './shared/args.js'
 import { validateArguments } from './command-args.js'
 import { canCheckForUpdates } from './shared/update-notice.js'
 import { usageFeature } from './usage-features.js'
-import { ASK_ISSUE, COMPACT_TABS, fixCopyAction, modelCopyAction, privateRetry, errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusEnabled, statusLine } from './tui-model.js'
+import { ASK_ISSUE, COMPACT_TABS, detailActions, fixCopyAction, modelCopyAction, privateRetry, errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusEnabled, statusLine } from './tui-model.js'
 import { elapsedLabel } from './activity.js'
 
 const PANEL = 'main'
 const declaration = Plugin.define({ stores: {
-  settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean) }), { watch: null, statusline: null }),
+  settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean), language: Schema.optionalKey(Schema.NullOr(Schema.String)) }), { watch: null, statusline: null, language: null }),
   updateNotices: Store.global(Schema.Struct({ values: Schema.Record(Schema.String, Schema.Struct({ checkedAt: Schema.Number, shown: Schema.optionalKey(Schema.String), shownAt: Schema.optionalKey(Schema.Number) })) }), { values: {} }),
 } })
 type GuiContext = Parameters<Plugin.Setup<typeof declaration>>[0]
@@ -93,19 +95,20 @@ const icons = {
   close: 'M5 5l14 14M19 5 5 19',
 }
 function Action(props: {
-  label: string; icon: keyof typeof icons; shortcut: string; run(): void
+  label: string; icon: keyof typeof icons; shortcut: string; run(): void; lang?: Language
   pressed?: boolean; disabled?: boolean; unread?: boolean; primary?: boolean
 }) {
+  const t = (key: string) => caption(props.lang, key)
   return <button class="obs-button" type="button" disabled={props.disabled} aria-pressed={props.pressed}
     aria-label={props.label} data-unread={props.unread} aria-keyshortcuts={props.shortcut}
-    data-hint={props.label + ' (' + props.shortcut.toUpperCase().replace(' ', ' or ') + ')' + (props.unread ? ' · Unread' : '')} onClick={props.run}>
+    data-hint={props.label + ' (' + props.shortcut.toUpperCase().replace(' ', ' or ') + ')' + (props.unread ? ' · ' + t('Unread') : '')} onClick={props.run}>
     <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d={icons[props.icon]} />
       <Show when={props.pressed === false}><path d="M3 3 21 21" /></Show>
     </svg>
     <span class={props.primary ? 'obs-primary' : 'obs-secondary'}>{props.label}</span>
     <kbd>{props.shortcut.split(' ')[0]}</kbd>
-    <Show when={props.unread}><span class="obs-new" role="status">New</span></Show>
+    <Show when={props.unread}><span class="obs-new" role="status">{t('New')}</span></Show>
   </button>
 }
 
@@ -119,7 +122,7 @@ export function setup(ctx: GuiContext): () => void {
       const finish = (accepted: boolean) => {
         if (settled) return
         settled = true; signal.removeEventListener('abort', abort); resolve(accepted); dispose()
-        if (!accepted && !signal.aborted && !ctx.signal.aborted) notice(CANCELLED)
+        if (!accepted && !signal.aborted && !ctx.signal.aborted) notice(t(CANCELLED))
       }
       const abort = () => finish(false)
       onCleanup(() => { signal.removeEventListener('abort', abort); if (!settled) { settled = true; resolve(false) } })
@@ -128,7 +131,7 @@ export function setup(ctx: GuiContext): () => void {
       const action = plan.confirmLabel ?? (title === 'Apply fix?' ? 'Apply fix' : title === 'Update TrajViz Obs?' ? 'Update' : 'Run')
       try {
         if (typeof document === 'undefined') {
-          void ctx.dialogs.confirm({ title, description, confirm: action, cancel: 'Cancel' }).then(finish, abort)
+          void ctx.dialogs.confirm({ title: t(title), description, confirm: t(action), cancel: t('Cancel') }).then(finish, abort)
           return
         }
         // Keep shortcuts local to the review. Never listen on the composer or
@@ -148,14 +151,14 @@ export function setup(ctx: GuiContext): () => void {
             event.preventDefault()
             if (!event.repeat) finish(event.key === 'Enter' || event.key === 'y')
           }
-          return <ctx.ui.Dialog title={title} size="large">
+          return <ctx.ui.Dialog title={t(title)} size="large">
             <div class="obs-ui obs-result" ref={body} tabIndex={-1} onKeyDown={key} aria-keyshortcuts="Enter y Escape n">
-              {fix ? <FixReview message={description} cancel={abort} apply={() => finish(true)} /> : <>
+              {fix ? <FixReview lang={lang()} message={description} cancel={abort} apply={() => finish(true)} /> : <>
                 <div class="obs-scroll"><div class="obs-line">{description}</div></div>
                 <footer class="obs-footer obs-row">
-                  <button class="obs-button" onClick={abort}>Cancel</button>
-                  <button class={plan.kind === 'cleanup' ? 'obs-button obs-tone-danger' : 'obs-button obs-tone-info'} onClick={() => finish(true)}>{action}</button>
-                  <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
+                  <button class="obs-button" onClick={abort}>{t('Cancel')}</button>
+                  <button class={plan.kind === 'cleanup' ? 'obs-button obs-tone-danger' : 'obs-button obs-tone-info'} onClick={() => finish(true)}>{t(action)}</button>
+                  <span class="obs-small obs-muted">{t('Enter/y confirm · Esc/n cancel')}</span>
                 </footer>
               </>}
             </div>
@@ -166,6 +169,13 @@ export function setup(ctx: GuiContext): () => void {
       } catch { abort() }
     }))
   })
+  const [langSignal, setLangSignal] = createSignal<Language>(ctx.stores.settings.value?.language === 'zh-CN' ? 'zh-CN' : 'en')
+  const lang = (): Language => ctx.stores.settings.value?.language === 'zh-CN' ? 'zh-CN' : ctx.stores.settings.value?.language === 'en' ? 'en' : langSignal()
+  const setLang = (value: Language) => {
+    setLangSignal(value)
+    try { ctx.stores.settings.set({ ...ctx.stores.settings.value, language: value }) } catch {}
+  }
+  const t = (label: string) => caption(lang(), label)
   const [revision, setRevision] = createSignal(0)
   const settings = () => ({ watch: ctx.stores.settings.value.watch ?? (ctx.options.watch !== false), statusline: ctx.stores.settings.value.statusline ?? (typeof ctx.options.statusline === 'boolean' ? ctx.options.statusline : null) })
   const notice = (text: string, error = false, duration?: number) => { ctx.toast.show({ ...(duration ? { duration } : {}), title: 'TrajViz Obs', description: safeText(text), variant: error ? 'error' : 'default' }) }
@@ -202,8 +212,8 @@ export function setup(ctx: GuiContext): () => void {
     } catch (error) { notice(errorText(error), true) }
   }
   const copy = async (text: string, label: string) => {
-    try { await ctx.system.copy(text); notice(`${label} copied.`) }
-    catch (error) { notice(`Copy failed. ${errorText(error)}`, true) }
+    try { await ctx.system.copy(text); notice(lang() === 'zh-CN' ? t('Copied') : `${label} copied.`) }
+    catch (error) { notice((lang() === 'zh-CN' ? '复制失败。' : 'Copy failed. ') + errorText(error), true) }
   }
   const selectedModel = () => {
     const model = ctx.screen.current()?.composer.model()
@@ -214,13 +224,15 @@ export function setup(ctx: GuiContext): () => void {
     const sub = parseArgs(args).sub
     // A question can be several pages long. Keep the title to a single command.
     const title = ['analyze', 'auto_fix'].includes(sub) || args.length > 64 ? sub : args
-    ctx.dialogs.open(dialog => <ctx.ui.Dialog title={'TrajViz Obs · ' + (safeText(title) || 'Overview')} size="x-large">
+    ctx.dialogs.open(dialog => <ctx.ui.Dialog title={'TrajViz Obs · ' + (safeText(title) || t('Overview'))} size="x-large">
       <Result id={id} back={back} retry={retry} close={() => dialog.close()} />
     </ctx.ui.Dialog>)
   }
   async function command(raw = '', session?: SessionRef, follow = false, accepted?: () => void): Promise<void> {
     try {
       let args = raw.trim().replace(/^\/obs(?:\s+|$)/, '')
+      const choice = languageCommand(args, lang())
+      if (choice) { setLang(choice.language); notice(choice.text); accepted?.(); return }
       const invalid = validateArguments(args)
       if (invalid) {
         const feature = usageFeature(args), started = performance.now()
@@ -248,8 +260,8 @@ export function setup(ctx: GuiContext): () => void {
         try { ctx.stores.settings.set({ ...ctx.stores.settings.value, [parsed.sub]: enabled }); outcome = 'success' }
         finally { controller.interaction(source, parsed.sub, outcome, started) }
         accepted?.()
-        notice(parsed.sub === 'watch' ? watchLabel(enabled) : statusLineLabel(enabled))
-        if (enabled && source.id !== 'home' && !controller.refreshing(source)) void controller.refresh(source)
+        notice(t(parsed.sub === 'watch' ? watchLabel(enabled) : statusLineLabel(enabled)))
+        if (enabled && source.id !== 'home' && !controller.saved(source) && !controller.refreshing(source)) void controller.refresh(source)
         return
       }
       if (follow) {
@@ -303,7 +315,10 @@ export function setup(ctx: GuiContext): () => void {
     const job = () => read(() => controller.jobs.get(props.id))
     const elapsed = elapsedLabel(() => job()?.pending ? job()?.started : undefined)
     onCleanup(controller.observeResult(props.id))
-    const text = () => props.retry?.() || job()?.text || ''
+    const text = () => {
+      const current = job()
+      return props.retry?.() || (current ? commandResultText(lang(), parseArgs(current.args).sub, current.text, current.data) : '')
+    }
     const page = () => resultNavigation(job()?.args ?? '', job()?.data, props.back)
     const go = (request?: PageRequest) => {
       const current = job()
@@ -344,10 +359,10 @@ export function setup(ctx: GuiContext): () => void {
     }
     onMount(() => scroll?.focus())
     return <div class="obs-ui obs-result" onKeyDown={onKey} aria-keyshortcuts="b n c">
-      <Show when={job()?.pending}><div class="obs-tone-info obs-small" role="status">⏳ Working…{elapsed()}</div></Show>
-      <div class="obs-scroll" ref={scroll} tabIndex={0} aria-label="Command result. Press c to copy, b or n to change page.">
+      <Show when={job()?.pending}><div class="obs-tone-info obs-small" role="status">⏳ {t('Working…')}{elapsed()}</div></Show>
+      <div class="obs-scroll" ref={scroll} tabIndex={0} aria-label={t('Command result. Press c to copy, b or n to change page.')}>
         <Show when={overview()} fallback={
-          <DesktopResult text={text() || 'Loading…'} args={job()?.args ?? ''} data={job()?.data} snapshot={job()?.snapshot}
+          <DesktopResult lang={lang()} text={text() || t('Loading…')} args={job()?.args ?? ''} data={job()?.data} snapshot={job()?.snapshot}
             currentSessionID={job()?.origin.id}
             onOpenSession={cmd => {
               const current = job(), session = active()
@@ -356,34 +371,34 @@ export function setup(ctx: GuiContext): () => void {
               void command(cmd, session)
             }} />
         }>{snapshot => <>
-          <Show when={issues()}><button type="button" class="obs-button obs-section" onClick={toggleIssues}>← Back to overview</button></Show>
-          <DesktopDiagnostics snapshot={snapshot()} tab={issues() ? 2 : 0} openIssues={toggleIssues} />
+          <Show when={issues()}><button type="button" class="obs-button obs-section" onClick={toggleIssues}>← {t('Back to overview')}</button></Show>
+          <DesktopDiagnostics lang={lang()} snapshot={snapshot()} tab={issues() ? 2 : 0} openIssues={toggleIssues} />
         </>}</Show>
-        <Show when={job()?.path && !job()?.text.includes(job()!.path!)}><p class="obs-path obs-muted">Saved on the server: {job()?.path}</p></Show>
+        <Show when={job()?.path && !job()?.text.includes(job()!.path!)}><p class="obs-path obs-muted">{t('Saved on the server:')} {job()?.path}</p></Show>
       </div>
       <footer class="obs-result-actions obs-row">
-        <Show when={job()?.pending}><ctx.ui.Button onClick={() => { const current = job(); if (current) void controller.cancel(current.origin) }}>Cancel</ctx.ui.Button></Show>
-        <Show when={job()?.url}><ctx.ui.Button onClick={() => openURL(job()!.url!)}>Open dashboard</ctx.ui.Button><ctx.ui.Button onClick={() => { void copy(job()!.url!, 'Dashboard URL') }}>Copy URL</ctx.ui.Button></Show>
+        <Show when={job()?.pending}><ctx.ui.Button onClick={() => { const current = job(); if (current) void controller.cancel(current.origin) }}>{t('Cancel')}</ctx.ui.Button></Show>
+        <Show when={job()?.url}><ctx.ui.Button onClick={() => openURL(job()!.url!)}>{t('Open dashboard')}</ctx.ui.Button><ctx.ui.Button onClick={() => { void copy(job()!.url!, 'Dashboard URL') }}>{t('Copy URL')}</ctx.ui.Button></Show>
         <Show when={fixCopyAction(job())}>{action =>
-          <ctx.ui.Button onClick={() => { void copy(action().value, action().label) }}>Copy {action().label.toLowerCase()}</ctx.ui.Button>
+          <ctx.ui.Button onClick={() => { void copy(action().value, action().label) }}>{t('Copy ' + action().label.toLowerCase())}</ctx.ui.Button>
         }</Show>
         <Show when={page()}>{current => <>
-          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().previous} aria-keyshortcuts="b" onClick={() => go(current().previous)}>Previous (b)</ctx.ui.Button></Show>
-          <span class="obs-small obs-muted">{current().label}</span>
-          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().next} aria-keyshortcuts="n" onClick={() => go(current().next)}>Next (n)</ctx.ui.Button></Show>
+          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().previous} aria-keyshortcuts="b" onClick={() => go(current().previous)}>{pageButtonLabel(lang(), 'Previous')} (b)</ctx.ui.Button></Show>
+          <span class="obs-small obs-muted">{localizedPageLabel(lang(), current().label)}</span>
+          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().next} aria-keyshortcuts="n" onClick={() => go(current().next)}>{pageButtonLabel(lang(), 'Next')} (n)</ctx.ui.Button></Show>
         </>}</Show>
-        <ctx.ui.Button disabled={job()?.pending} onClick={livePane}>{job()?.target ? 'Open in pane' : 'Open pane'}</ctx.ui.Button>
+        <ctx.ui.Button disabled={job()?.pending} onClick={livePane}>{t(job()?.target ? 'Open in pane' : 'Open pane')}</ctx.ui.Button>
         <Show when={modelCopyAction(job())} fallback={
           <ctx.ui.Button disabled={job()?.pending || !text()} onClick={() => { void copy(text(), 'Result') }}>
-            {issues() ? 'Copy overview' : 'Copy result'}
+            {t(issues() ? 'Copy overview' : 'Copy result')}
           </ctx.ui.Button>
         }>{action =>
           <ctx.ui.Button onClick={() => {
             if (job()?.origin.current?.() === false) return notice('Return to the result’s session to copy it.')
             void copy(action().value, action().label)
-          }}>Copy {action().label.toLowerCase()}</ctx.ui.Button>
+          }}>{t('Copy ' + action().label.toLowerCase())}</ctx.ui.Button>
         }</Show>
-        <ctx.ui.Button onClick={props.close}>Close</ctx.ui.Button>
+        <ctx.ui.Button onClick={props.close}>{t('Close')}</ctx.ui.Button>
       </footer>
     </div>
   }
@@ -397,11 +412,11 @@ export function setup(ctx: GuiContext): () => void {
     const job = () => read(() => { const id = controller.view(source()).running; return id ? controller.jobs.get(id) : undefined })
     const loading = () => read(() => controller.loading(source()))
     const elapsed = elapsedLabel(() => job()?.started ?? loading()?.started)
-    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `Updated ${localTime(snap.generated_at)}` : 'Waiting for session data' }
+    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `${t('Updated')} ${localTime(snap.generated_at)}` : t('Waiting for session data') }
     let scroll: HTMLDivElement | undefined
     onMount(() => { if (props.expanded) scroll?.focus() })
     const refresh = () => { if (!refreshing()) void controller.refreshPane(source()) }
-    const toggleWatch = () => { if (!view().selected?.selector) void command('watch', props.session) }
+    const toggleWatch = () => { if (!saved()) void command('watch', props.session) }
     const dashboard = () => { if (!job()) void command('dashboard', props.session, true) }
     const latest = () => read(() => controller.jobs.get(view().latest ?? ''))
     const last = () => { if (active()?.key === props.session.key) void command('last', props.session) }
@@ -439,9 +454,9 @@ export function setup(ctx: GuiContext): () => void {
     const saved = () => read(() => controller.saved(source()))
     const targetLabel = () => {
       const selected = view().selected
-      if (!selected || !saved()) return 'Current session'
-      return selected.selector ? 'Saved capture · ' + safeText(selected.captureSessionID || selected.selector.split(/[\\/]/).pop() || selected.id)
-        : 'Saved session · ' + safeText(selected.id)
+      if (!selected || !saved()) return t('Current session')
+      return selected.selector ? t('Saved capture') + ' · ' + safeText(selected.captureSessionID || selected.selector.split(/[\\/]/).pop() || selected.id)
+        : t('Saved session') + ' · ' + safeText(selected.id)
     }
     const backToLive = () => {
       if (active()?.key !== props.session.key) return
@@ -461,12 +476,12 @@ export function setup(ctx: GuiContext): () => void {
       })
     }
     const issueKey = (event: KeyboardEvent) => {
-      const target = (event.target as HTMLElement).closest<HTMLDetailsElement>('[data-obs-issue]')
-        ?? scroll?.querySelector<HTMLDetailsElement>('[data-obs-issue][open]')
-      if (!target?.open) return notice('Open an issue first.')
+      const target = view().tab === 0 ? scroll?.querySelector('.obs-finding') : issueTarget(event.target as HTMLElement, scroll)
+      if (!target) return notice(lang() === 'zh-CN' ? '请先打开并选中一个问题。' : 'Open and focus an issue first.')
       const action = target.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${event.key}"]`)
       if (action) action.click()
-      else if (!job()) notice('No automatic fix is available for this issue.')
+      else if (!job()) notice(event.key === 'e' ? (lang() === 'zh-CN' ? '此问题未关联步骤。' : 'No step is linked to this issue.')
+        : t('No automatic fix is available for this issue.'))
     }
     const selectKey = (event: KeyboardEvent) => {
       const key = shortcut(event)
@@ -488,11 +503,19 @@ export function setup(ctx: GuiContext): () => void {
       if (scrollKey(event, scroll)) return
       const actions: Record<string, () => void> = {
         r: refresh, w: toggleWatch, d: dashboard, l: last, f: props.expanded ? close : expand,
+        '/': () => (event.currentTarget as HTMLElement).querySelector<HTMLInputElement>('.obs-command input')?.focus(),
+        '?': () => { void command('help pane', props.session) },
         x: closePane, Escape: prompt,
       }
+      if (job() || loading()) actions.c = () => { void controller.cancel(source()) }
       if (saved()) actions['0'] = backToLive
       if (view().tab === 6) actions.e = toggleErrors
-      if (view().tab === 2) actions.a = actions.i = () => issueKey(event)
+      const snap = snapshot()
+      if (snap && !snap.empty && !job()) {
+        if ((view().tab === 0 || view().tab === 2) && snap.issues.length) actions.e = actions.a = actions.i = () => issueKey(event)
+        const action = detailActions(snap, view().tab, lang()).find(item => item.key === key)
+        if (action) actions[key] = () => { void inspect(action.command) }
+      }
       if (!Object.hasOwn(actions, key)) return
       claim(event)
       if (!event.repeat) actions[key]!()
@@ -502,49 +525,49 @@ export function setup(ctx: GuiContext): () => void {
         <div class="obs-source obs-small obs-muted">
           <span title={targetLabel() + (title() ? ' · ' + title() : '')}>{targetLabel()}{title() && title() !== targetLabel() ? ' · ' + title() : ''}</span>
           <Show when={saved()} fallback={<time>{updated()}</time>}>
-            <button type="button" class="obs-button obs-back" aria-keyshortcuts="0" onClick={backToLive}>← Back to live session (0)</button>
+            <button type="button" class="obs-button obs-back" aria-keyshortcuts="0" onClick={backToLive}>← {t('Back to live session')} (0)</button>
           </Show>
         </div>
-        <div class="obs-actions" role="group" aria-label="Session actions">
-          <Action icon="refresh" label={refreshing() ? 'Refreshing…' : 'Refresh'} shortcut="r" disabled={refreshing()} run={refresh} />
-          <Action icon="watch" label={view().selected?.selector ? 'Manual refresh' : watchLabel(settings().watch)} primary
-            shortcut="w" pressed={!view().selected?.selector && settings().watch} disabled={!!view().selected?.selector} run={toggleWatch} />
-          <Action icon="dashboard" label="Dashboard" primary shortcut="d" disabled={!!job()} run={dashboard} />
+        <div class="obs-actions" role="group" aria-label={t('Session actions')}>
+          <Action icon="dashboard" label={t('Dashboard')} primary shortcut="d" disabled={!!job()} run={dashboard} />
+          <Action icon="refresh" label={t(refreshing() ? 'Refreshing…' : 'Refresh')} shortcut="r" disabled={refreshing()} run={refresh} />
+          <Action icon="watch" label={t(saved() ? 'Manual refresh' : watchLabel(settings().watch))} primary
+            shortcut="w" pressed={!saved() && settings().watch} disabled={saved()} run={toggleWatch} />
           <Show when={latest()}>
-            <Action icon="last" label="Last result" shortcut="l" unread={latest()?.unread} run={last} />
+            <Action lang={lang()} icon="last" label={t('Last result')} shortcut="l" unread={latest()?.unread} run={last} />
           </Show>
           <span class="obs-spacer" />
-          <Show when={!props.expanded}><Action icon="expand" label="Expand" shortcut="f" run={expand} /></Show>
-          <Action icon={props.expanded ? 'collapse' : 'close'} label={props.expanded ? 'Collapse' : 'Close'}
+          <Show when={!props.expanded}><Action lang={lang()} icon="expand" label={t('Expand')} shortcut="f" run={expand} /></Show>
+          <Action lang={lang()} icon={props.expanded ? 'collapse' : 'close'} label={t(props.expanded ? 'Collapse' : 'Close')}
             shortcut={props.expanded ? 'f' : 'x'} run={close} />
         </div>
         <nav class="obs-tabs" role="tablist" aria-label="Diagnostic views. Tab cycles views, Down enters content, Up opens controls.">
           <For each={TABS}>{(tab, index) =>
             <button class="obs-button obs-tab" role="tab" aria-selected={view().tab === index()} tabIndex={view().tab === index() ? 0 : -1}
-              data-short={COMPACT_TABS[index()]} data-hint={tab + ' (' + (index() + 1) + ')'} aria-label={tab} aria-keyshortcuts={String(index() + 1)}
+              data-short={lang() === 'zh-CN' ? ['概览', '工具', '问题', '模式', '代理', '窗口', '时序'][index()] : COMPACT_TABS[index()]} data-hint={t(tab) + ' (' + (index() + 1) + ')'} aria-label={t(tab)} aria-keyshortcuts={String(index() + 1)}
               aria-controls={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} onClick={() => selectTab(index())}>
-              <kbd>{index() + 1}</kbd><span>{tab}</span>
+              <kbd>{index() + 1}</kbd><span>{t(tab)}</span>
             </button>}
           </For>
         </nav>
       </header>
-      <div class="obs-scroll" ref={scroll} tabIndex={0} role="tabpanel" id={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} aria-label={TABS[view().tab]}>
-        <Show when={error() && !refreshing()}><div class="obs-error" role="alert">× {error()} <ctx.ui.Button onClick={refresh}>Retry</ctx.ui.Button></div></Show>
+      <div class="obs-scroll" ref={scroll} tabIndex={0} role="tabpanel" id={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} aria-label={t(TABS[view().tab]!)}>
+        <Show when={error() && !refreshing()}><div class="obs-error" role="alert">× {error()} <ctx.ui.Button onClick={refresh}>{t('Retry')}</ctx.ui.Button></div></Show>
         <Show when={job() || loading()}>
-          <div class="obs-pending obs-row"><span role="status" class="obs-tone-info">⏳ {job()?.text ?? loading()?.text ?? 'Loading session data…'}</span>{elapsed()}
-            <ctx.ui.Button onClick={() => { void controller.cancel(source()) }}>Cancel</ctx.ui.Button>
+          <div class="obs-pending obs-row"><span role="status" class="obs-tone-info">⏳ {job()?.text ?? loading()?.text ?? t('Loading session data…')}</span>{elapsed()}
+            <ctx.ui.Button onClick={() => { void controller.cancel(source()) }}>{t('Cancel')}</ctx.ui.Button>
           </div>
         </Show>
-        <Show when={snapshot()}><DesktopDiagnostics snapshot={snapshot()} tab={view().tab} openIssues={() => selectTab(2)}
+        <Show when={snapshot()}><DesktopDiagnostics lang={lang()} snapshot={snapshot()} tab={view().tab} openIssues={() => selectTab(2)}
           errorsOnly={view().errorsOnly} toggleErrors={toggleErrors}
           actions={job() ? undefined : inspect}
           canFix={!saved() && !error()} /></Show>
       </div>
       <footer class="obs-footer">
         <Show when={JSON.stringify([props.session.key, view().selected?.id])} keyed>{_key =>
-          <CommandBar saved={saved()} help={() => { void command('help', props.session) }}
+          <CommandBar lang={lang()} toggleLanguage={() => { void command(lang() === 'zh-CN' ? 'language en' : 'language zh-CN') }} saved={saved()} help={() => { void command('help', props.session) }}
             run={(args, accepted) => {
-              const tab = paneTab(args)
+              const tab = paneTab(args, lang())
               if (tab < 0) void command(args, props.session, true, accepted)
               else { selectTab(tab); accepted() }
             }} />
@@ -559,12 +582,13 @@ export function setup(ctx: GuiContext): () => void {
   ctx.add(Panel, { id: PANEL, region: 'side', wide: true, mobile: { title: 'TrajViz Obs', order: 50, kind: 'menu', icon: 'window-analytics' }, list: input => input.open.includes(PANEL) ? [panelTab] : [],
     close: ({ session }) => controller.interaction(origin(session), 'pane.close', 'success', performance.now()),
     restore: ({ session }) => openPane(session),
-    render: (props: PanelProps) => <ErrorBoundary fallback={(_, reset) => <div class="obs-ui obs-scroll" role="alert"><p>Unable to draw the pane.</p><ctx.ui.Button onClick={reset}>Retry</ctx.ui.Button><ctx.ui.Button onClick={() => ctx.layout.close(key, props.session)}>Close</ctx.ui.Button></div>}><PaneView session={props.session} /></ErrorBoundary> })
+    render: (props: PanelProps) => <ErrorBoundary fallback={(_, reset) => <div class="obs-ui obs-scroll" role="alert"><p>Unable to draw the pane.</p><ctx.ui.Button onClick={reset}>{t('Retry')}</ctx.ui.Button><ctx.ui.Button onClick={() => ctx.layout.close(key, props.session)}>{t('Close')}</ctx.ui.Button></div>}><PaneView session={props.session} /></ErrorBoundary> })
   ctx.add(MenuItem, { menu: 'session.panel', id: 'open', title: 'TrajViz Obs', icon: 'window-analytics', run: () => openPane() })
   ctx.add(ComposerPill, { id: 'status', show: input => {
     const source = origin(input.session)
-    if (!showStatus(source)) return
-    const status = statusLine(controller.snapshot(source), 72, controller.saved(source))
+    // The composer belongs to the live session even while the panel is pinned.
+    if (!showStatus(source) || controller.saved(source)) return
+    const status = statusLine(controller.snapshot(source), 72, false, lang())
     const loading = controller.loading(source)?.text
     return { label: loading ? '⏳ ' + loading : status.text, tone: loading ? undefined : status.tone,
       title: 'TrajViz Obs', icon: 'window-analytics', run: () => openPane(input.session) }
@@ -579,7 +603,7 @@ export function setup(ctx: GuiContext): () => void {
         const session = active()
         if (!settings().watch || !session || session.server.client !== client) return
         const source = origin(session), target = controller.target(source)
-        if (target.selector) return
+        if (controller.saved(source)) return
         if ((ctx.layout.state(key, session) === 'visible' || showStatus(source)) && (target.id === id || server.data.session.family(target.id).includes(id))) controller.schedule(source)
       }
       const stopChanged = rpc.events.on('changed', event => changed(event.data.sessionID))

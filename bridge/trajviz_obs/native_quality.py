@@ -496,6 +496,18 @@ class _Projection:
         return sorted(repeats, key=lambda row: (-row["count"], row["steps"][0]))
 
     @cached_property
+    def unvalidated_writes(self):
+        from .shell_labels import completed_directory_smoke_run
+
+        findings = self._original.unvalidated_writes
+        if findings:
+            last_write = max(index for row in findings for index in row["steps"])
+            if any(_outcome(call) and completed_directory_smoke_run(call)
+                   for step in self.steps if step["index"] > last_write for call in step.get("tool_calls", [])):
+                return []
+        return findings
+
+    @cached_property
     def issues(self):
         from agent_trajviz.insight.issues import prepare_overview_issues
 
@@ -604,7 +616,7 @@ def project_dashboard_session(session):
         return session
     return replace(session, verdicts=projection.verdicts, agent_summaries=projection.agent_summaries,
                    message_rows=projection.message_rows, step_analytics=projection.step_analytics,
-                   user_repeats=projection.user_repeats)
+                   user_repeats=projection.user_repeats, unvalidated_writes=projection.unvalidated_writes)
 
 
 def _project_step_durations(data, steps):

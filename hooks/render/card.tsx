@@ -5,6 +5,7 @@
 // Wide surfaces show the full charts; narrower surfaces lead with actions,
 // compact metrics and ranked issue titles, with details in the pane/dashboard.
 import type { EngineInterface, PluginOptions, RenderElement, RenderInput, SessionUsage } from 'claude-code'
+import { tr, type Language } from '../../shared/language'
 import type { Snapshot } from '../../types'
 import { runSnapshotCommand } from '../lib/actions'
 import { sessionOptions } from '../lib/args'
@@ -31,6 +32,7 @@ import {
 export type CardEvent = RenderInput<'CommandOutput'>
 
 export type CardOptions = {
+  language?: Language
   colorless?: boolean
   savedLabel?: string
   /** The plugin configuration captured by the render hook for its actions. */
@@ -92,12 +94,12 @@ function provenance(text: string): string {
   return cut >= 0 ? first.slice(0, cut) : first
 }
 
-function evidenceHint(snap: Snapshot, saved: boolean): string {
-  if (!saved) return 'Run /obs issues for evidence and affected steps.'
+function evidenceHint(snap: Snapshot, saved: boolean, language?: Language): string {
+  if (!saved) return tr(language, 'Run /obs issues for evidence and affected steps.')
   const target = sessionOptions(snap.transcript.path, snap.transcript.capture_session_id)
   // A sanitized or split command could select a different file or capture.
-  if (/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(target)) return 'Pin this saved session to inspect the evidence in Issues.'
-  return `Evidence · /obs issues ${target}`
+  if (/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(target)) return tr(language, 'Pin this saved session to inspect the evidence in Issues.')
+  return `${language === 'zh-CN' ? '依据' : 'Evidence'} · /obs issues ${target}`
 }
 
 /**
@@ -109,7 +111,8 @@ function evidenceHint(snap: Snapshot, saved: boolean): string {
 export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opts: CardOptions): RenderElement {
   const els = $.ui.resolve(e)
   const { Box, Button, Text } = els
-  const { usage, showButtons, colorless } = opts
+  const { usage, showButtons, colorless, language } = opts
+  const t = (label: string) => tr(language, label)
   const surface = e.surface
   const full = opts.columns >= FULL_COLUMNS
   // The terminal measures the whole viewport, including the command result gutter.
@@ -126,29 +129,29 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
   const cacheTone = cacheRow ? statusColor(cacheRow.status) : (cachePct !== null && cachePct >= 70 ? 'success' : cachePct !== null && cachePct >= 40 ? 'warning' : 'error')
   const compactGauges = !full && columns >= 56 ? [
     typeof fill === 'number' && Number.isFinite(fill)
-      ? { key: 'ctx', label: 'Ctx', ratio: fill / 100, pct: fmtPct(fill), color: (fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission') as 'error' | 'warning' | 'permission' }
+      ? { key: 'ctx', label: t('Ctx'), ratio: fill / 100, pct: fmtPct(fill), color: (fill > 85 ? 'error' : fill > 70 ? 'warning' : 'permission') as 'error' | 'warning' | 'permission' }
       : null,
     cachePct !== null && Number.isFinite(cachePct)
-      ? { key: 'cache', label: 'Cache', ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: (cacheTone === 'success' || cacheTone === 'warning' || cacheTone === 'error' ? cacheTone : undefined) as 'success' | 'warning' | 'error' | undefined }
+      ? { key: 'cache', label: t('Cache'), ratio: cachePct / 100, pct: cacheMatch ? cacheRow!.label.trim() : fmtPct(cachePct), color: (cacheTone === 'success' || cacheTone === 'warning' || cacheTone === 'error' ? cacheTone : undefined) as 'success' | 'warning' | 'error' | undefined }
       : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null) : []
   const framedIssues = snap.issues.length > 0 && columns >= 46
   return (
     <Box flexDirection="column" gap={1}>
       {saved ? <Text color="warning" weight="semibold">{opts.savedLabel}</Text> : null}
-      <Text dimColor>{`${provenance(e.props.text)} · computed in ${fmtInt(snap.duration_ms)} ms`}</Text>
+      <Text dimColor>{`${provenance(e.props.text)} · ${language === 'zh-CN' ? `耗时 ${fmtInt(snap.duration_ms)} ms` : `computed in ${fmtInt(snap.duration_ms)} ms`}`}</Text>
       {showButtons ? (
         <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
           {BUTTONS.map(b => (
-            <Button key={b.key} label={saved && b.key === 'pane' ? 'Pin in pane' : b.label} {...(b.key === 'dashboard' ? { variant: 'primary' as const } : {})} onPress={() => runSnapshotCommand($, snap, b.key, { options: opts.options, presentation: { columns, isFullscreen: e.viewport?.isFullscreen === true } })} />
+            <Button key={b.key} label={t(saved && b.key === 'pane' ? 'Pin in pane' : b.label)} {...(b.key === 'dashboard' ? { variant: 'primary' as const } : {})} onPress={() => runSnapshotCommand($, snap, b.key, { options: opts.options, presentation: { columns, isFullscreen: e.viewport?.isFullscreen === true } })} />
           ))}
         </Box>
       ) : (
-        DimLine({ els, text: saved ? 'Use /obs pane --session with the same selection to pin this view.' : BUTTONS.map(b => `/obs ${b.key}`).join(' · ') })
+        DimLine({ els, text: saved ? t('Use /obs pane --session with the same selection to pin this view.') : BUTTONS.map(b => `/obs ${b.key}`).join(' · ') })
       )}
       {!full && columns >= 36 ? <Text dimColor>{horizontalRule(columns, colorless)}</Text> : null}
-      {HealthChips({ els, health: snap.health })}
-      {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full })}
+      {HealthChips({ els, health: snap.health, language })}
+      {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full, language })}
       {compactGauges.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={3} rowGap={0}>
         {compactGauges.map(g => {
           const parts = lineGaugeParts(g.ratio, 10, colorless)
@@ -161,24 +164,24 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
         })}
       </Box> : null}
       {Comparison({ els, snap })}
-      {DataQualityNote({ els, snap })}
+      {DataQualityNote({ els, snap, language })}
       <Box flexDirection="column" {...(framedIssues ? { borderStyle: 'round', borderColor: issueColor(snap.issues[0]!), paddingX: 1 } : {})}>
-        <Text weight="semibold">Top issues</Text>
-        {IssuesList({ els, issues: snap.issues, limit: full ? ISSUES_SHOWN : ISSUES_SHOWN_MINIMAL, total: snap.counts.issues, summary: !full, live: !saved })}
-        {!full && snap.issues.length ? <Text dimColor wrap="wrap">{evidenceHint(snap, saved)}</Text> : null}
+        <Text weight="semibold">{t('Top issues')}</Text>
+        {IssuesList({ els, issues: snap.issues, limit: full ? ISSUES_SHOWN : ISSUES_SHOWN_MINIMAL, total: snap.counts.issues, summary: !full, live: !saved, language, colorless })}
+        {!full && snap.issues.length ? <Text dimColor wrap="wrap">{evidenceHint(snap, saved, language)}</Text> : null}
       </Box>
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
-      {full ? <Text dimColor>{sectionRule('Trends', columns, '', colorless)}</Text> : null}
+      {full ? <Text dimColor>{sectionRule(t('Trends'), columns, '', colorless)}</Text> : null}
       {full ? (
         <Box key="charts" flexDirection="row" flexWrap="wrap" columnGap={SERIES_GAP} rowGap={1} mono>
           {series.map(chart => <Box width={plotWidth} flexShrink={0} flexDirection="column">{chart}</Box>)}
         </Box>
       ) : null}
-      {full ? <Text dimColor>{sectionRule('Tools', columns, '', colorless)}</Text> : null}
-      {full ? ToolBars({ els, byTool: snap.tools.by_tool, width: columns, colorless }) : null}
-      {full ? <Text dimColor>{sectionRule('Agents & phases', columns, '', colorless)}</Text> : null}
-      {full ? Swimlane({ els, surface, phases: snap.phases, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
-      {bottlenecks ? <Text><Text dimColor>Bottlenecks: </Text>{snap.bottlenecks.map((b, i) => <Text key={`cb:${i}`}>{i > 0 ? <Text dimColor> · </Text> : null}<Text dimColor>{`step ${fmtInt(b.step)} `}</Text><Text color="warning" weight="semibold">{fmtSecs(b.duration_s)}</Text><Text dimColor>{` (${b.title})`}</Text></Text>)}</Text> : null}
+      {full ? <Text dimColor>{sectionRule(t('Tools'), columns, '', colorless)}</Text> : null}
+      {full ? ToolBars({ els, language, byTool: snap.tools.by_tool, width: columns, colorless }) : null}
+      {full ? <Text dimColor>{sectionRule(t('Agents & phases'), columns, '', colorless)}</Text> : null}
+      {full ? Swimlane({ els, language, surface, phases: snap.phases, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
+      {bottlenecks ? <Text><Text dimColor>{`${t('Bottlenecks')}: `}</Text>{snap.bottlenecks.map((b, i) => <Text key={`cb:${i}`}>{i > 0 ? <Text dimColor> · </Text> : null}<Text dimColor>{`${language === 'zh-CN' ? '步骤' : 'step'} ${fmtInt(b.step)} `}</Text><Text color="warning" weight="semibold">{fmtSecs(b.duration_s)}</Text><Text dimColor>{` (${b.title})`}</Text></Text>)}</Text> : null}
     </Box>
   )
 }

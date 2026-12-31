@@ -12,6 +12,8 @@
 
 Use [TrajViz](https://github.com/rshu/TrajViz) to inspect coding sessions in Claude Code, OpenCode, Pi, and DevEco Code. Run `/obs` for session health and `/obs dashboard` to explore individual steps, tools, subagents, and prompts. In DevEco Code, use `/obs-dashboard` for the browser dashboard.
 
+[简体中文使用指南](README.zh-CN.md)
+
 ## Install
 
 Install [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**. The first diagnostic and first dashboard launch download their dependencies into a private runtime.
@@ -75,7 +77,7 @@ Add the terminal plugin to `~/.config/deveco/tui.json`. Use the absolute path fr
 }
 ```
 
-Restart DevEco Code and complete a response. Run `/obs` for local diagnostics, `/obs-patterns` for the top finding or `/obs-dashboard` to open the dashboard without a model call. Use `/obs-dashboard-stop` to close it. See the [DevEco Code guide](deveco/README.md) for the separate agent tool and private request capture.
+Restart DevEco Code and complete a response. Run `/obs` for an overview, `/obs-issues` for ranked findings or `/obs-dashboard` to open the dashboard. Use `/obs-dashboard-stop` to close it. These commands run locally. See `/obs-help` for all commands and the [DevEco Code guide](deveco/README.md) for the agent tool and private request capture.
 
 ### Pi
 
@@ -125,24 +127,32 @@ For a Pi Git install, run `pi update git:github.com/rshu/TrajViz-Obs`, then rest
 
 After the first assistant response, run `/obs`. First use shows setup progress while Obs prepares its private Python environment.
 
-Claude Code, Pi and OpenCode 2 open a seven-tab pane. The OpenCode 1 terminal opens a tabbed summary and offers a separate sidebar with `/obs pane`. In Pi, `/obs overview` pins a summary above the editor until `/obs pane close` or `/obs`.
+Switch the current agent interface with `/obs language zh-CN` or `/obs language en`. In DevEco Code, use `/obs-language` to toggle. The browser dashboard has its own language switch.
 
-In **OpenCode Desktop 2.6.5**, expand **Health** to see individual checks. In **Issues**, open **Details** to inspect a cited step, ask AI or preview a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
+In Claude Code, Pi and the OpenCode terminals, **Overview** starts with one finding and a suggested next step. Press **e** to inspect the evidence, **3** for all issues or **f** for detailed metrics and trends. Press **?** for shortcuts on the current tab.
+
+OpenCode 1 also offers a sidebar with `/obs pane`. In Pi, `/obs overview` pins a summary above the editor until `/obs pane close` or `/obs`.
+
+In **OpenCode Desktop 2.6.5**, expand **Health** to see individual checks. In **Issues**, open **Details** to inspect a step, ask AI or preview a fix. With the panel focused, press **?** for shortcuts or **/** to enter a command.
 
 | In the focused terminal pane | Keys |
 | --- | --- |
 | Switch tabs | **1–7** or **Tab / Shift+Tab** |
+| Inspect a peak in Overview → Activity | **t** for the slowest step, **u** for the most tokens in one step |
+| Inspect a step in Issues or Patterns | **[** / **]** select a cited step, **e** opens it, **b** goes back |
+| Open the full Tools or Agents view | **v** |
+| Explore Timeline | **e** toggles errors only, **t** opens all steps in order |
 | Scroll | **j/k**, **↑/↓**, **PgUp/PgDn**, **Home/End** |
 | Refresh, toggle watch, open dashboard | **r**, **w**, **d** |
 | Expand or restore | **f**. In Pi, **z** hides the controls. |
 | Return to the live session | **0** |
 | Return to the prompt, close the pane | **Esc**, **x** |
 
-On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to preview an eligible change. OpenCode 1 offers manual guidance. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
+On **3 · Issues**, use **j/k** to select a finding, **i** to ask AI about it and **a** to preview an eligible change. OpenCode 1 offers manual guidance. If you know the step number, enter `/obs step N`.
 
 **4 · Patterns** and `/obs patterns` highlight repeated behavior and unusual jumps in time, tokens or cost. Each finding shows the evidence, the steps to inspect and what to check next. For raw step rankings, use `/obs view hotspots`.
 
-In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **o/n** for older and newer timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
+In paged results, **b/n** move backward and forward. Press **c** to copy the result when available. Claude Code uses **o/n** for older and newer steps in the recent Timeline. Its fullscreen view reserves Tab for controls, so use **1–7** there.
 
 For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). For **DevEco Code**, see [native commands](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 
@@ -190,7 +200,7 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 In **Claude Code, Pi or OpenCode 2**, try one instruction without changing your original checkout.
 
-1. Select an `[auto-fix]` finding and press **a** or choose **Preview fix**. You can also run `/obs auto_fix --issue 3`. Review the cited step and proposed line. The preview warns if missing evidence or attachments prevent an automatic comparison. With local edits, copy the line or set your edits aside and preview again.
+1. Select an `[auto-fix]` finding and press **a** or choose **Preview fix**. Use the issue number, for example `/obs auto_fix #3` or `/obs auto_fix --issue 3`. With several eligible issues, `/obs auto_fix` lists the choices. Review the cited step and proposed line. The preview warns if missing evidence or attachments prevent an automatic comparison. With local edits, copy the line or set your edits aside and preview again.
 2. After reviewing the change, choose **Apply fix** or press **y**. Press **Esc** or **n** to cancel. A manual approval command expires after 15 minutes. Obs forks the session and adds one line to `CLAUDE.md` or `AGENTS.md` in a detached worktree under `~/.trajviz-obs/worktrees/`.
 3. Run the full command after `Next:` on the agent’s machine to enter the copy and resume the fork. For an automatic comparison, use `/obs auto_fix --retry` to view the original prompt, then submit it unchanged with the same model. If you mistype it, retry again.
 4. Run `/obs auto_fix --finish` to compare flagged steps, tool calls, errors, largest output, tokens and elapsed step time. Check the task result before copying the suggested line back. Obs never commits or merges.
@@ -351,7 +361,8 @@ If the gateway hides the original host, set `TRAJVIZ_DASHBOARD_PROXY_ORIGIN=http
 
 - Timing uses native host durations when available and recorded timestamps otherwise; workflow-spawned work and subagent finish times may be incomplete.
 - Operation-based OTLP captures support observed metrics and inspection; transcript alignment and reference-based capability diagnosis require supported native transcripts.
-- Imported sessions require manual refresh after their inputs change. Claude Code files above **32 MiB** also require manual refresh. OpenCode has [live-capture limits](opencode/README.md#options). The browser dashboard shows at most the first **2,000 steps**. The `trajectory.json` export retains the full parsed trajectory.
+- Imported sessions require manual refresh after their inputs change. Claude Code files above **32 MiB** also require manual refresh. OpenCode has [live-capture limits](opencode/README.md#options).
+- The dashboard and issue export cover the first **2,000 steps**. Auto-fix stops if the issue report is truncated. Use `/obs step N` to inspect a later step or `/obs json --with-trajectory` to export the full parsed trajectory.
 - Real-session validation covers **macOS**. Linux and Windows still need platform-specific end-to-end testing.
 
 ## Development

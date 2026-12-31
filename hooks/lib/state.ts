@@ -116,6 +116,10 @@ export async function readFlags($: EngineInterface): Promise<Flags> {
   return read($, flags)
 }
 
+export async function setLanguage($: EngineInterface, language: NonNullable<Flags['language']>): Promise<void> {
+  await update($, flags, f => ({ ...f, language }))
+}
+
 /** Flips `watch` and answers its new value. */
 export async function toggleWatch($: EngineInterface): Promise<boolean> {
   let on = false

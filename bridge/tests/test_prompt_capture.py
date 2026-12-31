@@ -54,7 +54,8 @@ def test_rejects_unsafe_storage(tmp_path, kind):
             capture.write_record(str(root / "child" if kind == "parent_link" else root), record)
         assert list(outside.iterdir()) == []
     elif kind == "world_readable":
-        root.mkdir(mode=0o755)
+        root.mkdir()
+        root.chmod(0o755)  # A restrictive umask would otherwise leave this directory private.
         with pytest.raises(capture.CaptureError):
             capture.write_record(str(root), record)
     else:

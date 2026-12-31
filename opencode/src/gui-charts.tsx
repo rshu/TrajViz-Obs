@@ -1,3 +1,5 @@
+import { type Language } from './shared/language.js'
+import { caption } from './ui-language.js'
 import { For, Show, createMemo, createSignal, createUniqueId, onCleanup, onMount, type JSX } from 'solid-js'
 import { charts } from './charts.js'
 import { compact, latestPhaseLabel, safeText } from './tui-model.js'
@@ -24,7 +26,11 @@ const rounded = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 }
 const number = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—'
   : Number.isInteger(value) ? value.toLocaleString() : precise.format(value)
 const axisNumber = (value: number) => Math.abs(value) >= 1000 ? compact(value) : rounded.format(value)
-const range = (bin: { start: number; end: number; step: number | null }) => `${bin.start === bin.end ? `Step ${bin.start}` : `Steps ${bin.start}–${bin.end}`}${bin.step != null && bin.start !== bin.end ? ` · sample at step ${bin.step}` : ''}`
+function range(bin: { start: number; end: number; step: number | null }, lang?: Language) {
+  if (bin.start === bin.end) return caption(lang, 'Step ' + bin.start)
+  const sample = bin.step == null ? '' : (lang === 'zh-CN' ? ' · 取样于步骤 ' : ' · sample at step ') + bin.step
+  return caption(lang, 'Steps') + ' ' + bin.start + '–' + bin.end + sample
+}
 const labelWidth = (g: Geometry) => Math.min(260, Math.round(g.width * .36))
 function rowLabel(value: string, width: number) {
   const chars = Array.from(safeText(value))
@@ -40,6 +46,7 @@ function rowLabel(value: string, width: number) {
 // range across the whole plot, even when the visible mark is just a pixel wide.
 type Point = { x: number; end?: number; y?: number; text: string }
 function Frame(props: {
+  lang?: Language
   title: string; description: string; caption?: string; height?: number; empty?: string; action?: JSX.Element
   legend?: { label: string; color: string }[]; axis?: Model['axis']
   points(g: Geometry): Point[]; children(g: Geometry): JSX.Element
@@ -100,15 +107,15 @@ function Frame(props: {
     event.stopPropagation()
     setHighlight(event.key !== 'Escape')
   }
-  return <section class="obs-chart" aria-label={props.title}>
-    <div class="obs-chart-title"><h4>{props.title}</h4>{props.action}</div>
+  return <section class="obs-chart" aria-label={caption(props.lang, props.title)}>
+    <div class="obs-chart-title"><h4>{caption(props.lang, props.title)}</h4>{props.action}</div>
     <div ref={host} class="obs-chart-plot" role={current() ? 'slider' : undefined} tabIndex={current() ? 0 : undefined}
-      aria-label={current() ? props.title : undefined} aria-describedby={current() ? id : undefined}
+      aria-label={current() ? caption(props.lang, props.title) : undefined} aria-describedby={current() ? id : undefined}
       aria-valuemin={current() ? 1 : undefined} aria-valuemax={points().length || undefined}
       aria-valuenow={current() ? position() + 1 : undefined} aria-valuetext={current()?.text}
       onPointerMove={inspect} onPointerDown={inspect} onPointerLeave={() => setHighlight(false)}
       onFocus={() => setHighlight(true)} onBlur={() => setHighlight(false)} onKeyDown={navigate}>
-      <Show when={!props.empty} fallback={<p class="obs-chart-empty">{props.empty}</p>}>
+      <Show when={!props.empty} fallback={<p class="obs-chart-empty">{caption(props.lang, props.empty ?? '')}</p>}>
         <svg width="100%" height={geometry().height} viewBox={`0 0 ${width()} ${geometry().height}`} aria-hidden="true">
           {props.children(geometry())}
           <Show when={highlight() && current()}>{point => point().y === undefined
@@ -124,42 +131,44 @@ function Frame(props: {
         }</Show>
       </Show>
     </div>
-    <Show when={props.legend?.length}><div class="obs-chart-legend"><For each={props.legend}>{item => <span><span class="obs-chart-swatch" style={{ 'background-color': item.color }} aria-hidden="true" />{item.label}</span>}</For></div></Show>
+    <Show when={props.legend?.length}><div class="obs-chart-legend"><For each={props.legend}>{item => <span><span class="obs-chart-swatch" style={{ 'background-color': item.color }} aria-hidden="true" />{caption(props.lang, item.label)}</span>}</For></div></Show>
     <Show when={!props.empty}>
       <details class="obs-chart-caption">
-        <summary>{props.caption ?? 'How to read this chart'}</summary>
-        <p id={id}>{props.description} Hover to inspect values, or focus the chart and use the arrow keys.</p>
+        <summary>{props.caption ?? caption(props.lang, 'How to read this chart')}</summary>
+        <p id={id}>{caption(props.lang, props.description)} {caption(props.lang, 'Hover to inspect values, or focus the chart and use the arrow keys.')}</p>
       </details>
     </Show>
   </section>
 }
 
-function Axes(props: { g: Geometry; axis: Model['axis']; maximum: number; unit: string }) {
+function Axes(props: { lang?: Language; g: Geometry; axis: Model['axis']; maximum: number; unit: string }) {
   const g = () => props.g
   return <g>
     <For each={[0, props.maximum / 2, props.maximum]}>{tick => <g><line x1={g().left} x2={g().right} y1={g().y(tick, props.maximum)} y2={g().y(tick, props.maximum)} class="obs-chart-grid" /><text x={g().left - 6} y={g().y(tick, props.maximum) + 4} text-anchor="end">{axisNumber(tick)}</text></g>}</For>
-    <text x={g().left} y={11}>{props.unit}</text><text x={g().left} y={g().height - 8} text-anchor="start">{props.axis.start}</text><Show when={props.axis.end !== props.axis.start}><text x={g().right} y={g().height - 8} text-anchor="end">{props.axis.end}</text></Show><text x={(g().left + g().right) / 2} y={g().height - 8} text-anchor="middle">Work step</text>
+    <text x={g().left} y={11}>{caption(props.lang, props.unit)}</text><text x={g().left} y={g().height - 8} text-anchor="start">{props.axis.start}</text><Show when={props.axis.end !== props.axis.start}><text x={g().right} y={g().height - 8} text-anchor="end">{props.axis.end}</text></Show><text x={(g().left + g().right) / 2} y={g().height - 8} text-anchor="middle">{caption(props.lang, 'Work step')}</text>
   </g>
 }
 const marker = (x: number, y: number) => `M${x - 3},${y - 3}l6,6m0,-6l-6,6`
 const barWidth = (g: Geometry, count: number) => Math.max(1, Math.min(28, (g.right - g.left) / Math.max(1, count) * 0.72))
 
-function Tokens(props: { model: Model }) {
+function Tokens(props: { lang?: Language; model: Model }) {
   const bins = () => props.model.tokens.bins
   const maximum = () => Math.max(1, props.model.tokens.max ?? 0)
   const partial = () => bins().some(bin => bin.samples > 0 && (bin.unknown > 0 || bin.total === null))
-  return <Frame title="Tokens per step" axis={props.model.axis}
+  return <Frame lang={props.lang} title="Tokens per step" axis={props.model.axis}
     points={g => bins().filter(bin => bin.samples).map(bin => ({
       x: g.x((bin.start + bin.end) / 2),
-      text: [range(bin), ...channels.map(channel => `${channelNames[channel]} · ${number(bin[channel])}`),
-        bin.total === null ? `Recorded subtotal · ${number(bin.knownTotal)}` : `Total · ${number(bin.total)} tokens`,
-        ...(bin.unknown ? [`Missing components in ${bin.unknown} samples`] : [])].join('\n'),
+      text: [range(bin, props.lang), ...channels.map(channel => `${caption(props.lang, channelNames[channel])} · ${number(bin[channel])}`),
+        bin.total === null ? (props.lang === 'zh-CN' ? '已记录小计 · ' : 'Recorded subtotal · ') + number(bin.knownTotal)
+          : props.lang === 'zh-CN' ? `总计 · ${number(bin.total)} 令牌` : `Total · ${number(bin.total)} tokens`,
+        ...(bin.unknown ? [props.lang === 'zh-CN' ? `${bin.unknown} 个样本缺少部分数据` : `Missing components in ${bin.unknown} samples`] : [])].join('\n'),
     }))}
-    description={`Each bar shows the largest recorded token sample in its step range. See Context for reasoning tokens.${partial() ? ' × marks partial or missing usage. Only recorded counts are shown.' : ''}`}
+    description={props.lang === 'zh-CN' ? '每根柱显示区间内已记录的最大令牌用量。推理令牌请查看上下文。' + (partial() ? '× 表示部分或全部用量缺失。' : '')
+      : `Each bar shows the largest recorded token sample in its step range. See Context for reasoning tokens.${partial() ? ' × marks partial or missing usage. Only recorded counts are shown.' : ''}`}
     legend={[...channels.map(channel => ({ label: channelNames[channel], color: colors[channel] })),
       ...(partial() ? [{ label: '× Missing / partial', color: colors.unknown }] : [])]}
     empty={props.model.tokens.max === null ? 'Token usage was not recorded.' : undefined}>{g => <>
-    <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="tokens" />
+    <Axes lang={props.lang} g={g} axis={props.model.axis} maximum={maximum()} unit="tokens" />
     <For each={bins()}>{bin => {
       if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
@@ -185,19 +194,21 @@ function Tokens(props: { model: Model }) {
   </>}</Frame>
 }
 
-function Durations(props: { model: Model }) {
+function Durations(props: { lang?: Language; model: Model }) {
   const bins = () => props.model.durations.bins, maximum = () => Math.max(0.001, props.model.durations.max ?? 0)
-  return <Frame title="Step time" axis={props.model.axis}
+  return <Frame lang={props.lang} title="Step time" axis={props.model.axis}
     points={g => bins().filter(bin => bin.samples).map(bin => ({
       x: g.x((bin.start + bin.end) / 2),
-      text: `${range(bin)} · ${number(bin.seconds)} seconds${bin.outlier ? ` · outlier steps ${bin.outliers.join(', ')}` : ''}${bin.unknown ? ` · ${bin.unknown} unknown timing samples` : ''}`,
+      text: props.lang === 'zh-CN'
+        ? `${range(bin, props.lang)} · ${number(bin.seconds)} 秒${bin.outlier ? ` · 异常步骤 ${bin.outliers.join(', ')}` : ''}${bin.unknown ? ` · ${bin.unknown} 个样本缺少耗时` : ''}`
+        : `${range(bin, props.lang)} · ${number(bin.seconds)} seconds${bin.outlier ? ` · outlier steps ${bin.outliers.join(', ')}` : ''}${bin.unknown ? ` · ${bin.unknown} unknown timing samples` : ''}`,
     }))}
     description="Each bar shows the slowest measured step in its range. Recorded subagent waits are excluded when available. Timeline shows the full duration."
     legend={[{ label: 'Step time', color: colors.fresh },
       ...(bins().some(bin => bin.outlier) ? [{ label: '△ Outlier in range', color: colors.cache_write }] : []),
       ...(bins().some(bin => bin.unknown) ? [{ label: '× Unknown', color: colors.unknown }] : [])]}
     empty={props.model.durations.max === null ? 'Step timing was not recorded.' : undefined}>{g => <>
-    <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="seconds" />
+    <Axes lang={props.lang} g={g} axis={props.model.axis} maximum={maximum()} unit="seconds" />
     <For each={bins()}>{bin => {
       if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
@@ -215,7 +226,7 @@ function Durations(props: { model: Model }) {
   </>}</Frame>
 }
 
-function Context(props: { model: Model }) {
+function Context(props: { lang?: Language; model: Model }) {
   const bins = () => props.model.context.bins, maximum = () => Math.max(100, props.model.context.max ?? 0)
   const path = (g: Geometry) => {
     let drawing = false
@@ -231,21 +242,23 @@ function Context(props: { model: Model }) {
     }).join(' ')
   }
   const source = () => props.model.context.windowSource === 'default' ? 'assumed' : safeText(props.model.context.windowSource)
-  return <Frame title="Context occupancy" axis={props.model.axis}
+  return <Frame lang={props.lang} title="Context occupancy" axis={props.model.axis}
     points={g => bins().filter(bin => bin.samples || bin.compactions.length).map(bin => ({
       x: g.x(bin.step ?? (bin.start + bin.end) / 2),
-      text: [range(bin), ...(bin.samples ? [`Context · ${bin.percent === null ? '—' : rounded.format(bin.percent) + '%'}`] : []),
-        ...(bin.min !== null && bin.max !== null && bin.min !== bin.max ? [`Range · ${rounded.format(bin.min)}–${rounded.format(bin.max)}%`] : []),
-        ...(bin.unknown ? [`Unknown samples · ${bin.unknown}`] : []),
-        ...bin.compactions.map(step => `Compaction at step ${step}`)].join('\n'),
+      text: [range(bin, props.lang), ...(bin.samples ? [`${caption(props.lang, 'Context')} · ${bin.percent === null ? '—' : rounded.format(bin.percent) + '%'}`] : []),
+        ...(bin.min !== null && bin.max !== null && bin.min !== bin.max ? [`${caption(props.lang, 'Range')} · ${rounded.format(bin.min)}–${rounded.format(bin.max)}%`] : []),
+        ...(bin.unknown ? [`${caption(props.lang, 'Unknown samples')} · ${bin.unknown}`] : []),
+        ...bin.compactions.map(step => props.lang === 'zh-CN' ? `步骤 ${step} 发生压缩` : `Compaction at step ${step}`)].join('\n'),
     }))}
-    caption={`Window · ${compact(props.model.context.window)} tokens (${source()})`}
-    description={`Context used out of ${number(props.model.context.window)} tokens. Each range shows its last sample and its minimum and maximum. Lines connect recorded samples across prompts and stop at unknown measurements.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`}
+    caption={`${caption(props.lang, 'Window')} · ${compact(props.model.context.window)} ${props.lang === 'zh-CN' ? '令牌' : 'tokens'} (${caption(props.lang, source())})`}
+    description={props.lang === 'zh-CN'
+      ? `上下文窗口为 ${number(props.model.context.window)} 个令牌。每段显示最后一次采样值及极值。折线跳过用户输入，遇到未知值时断开。${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`
+      : `Context used out of ${number(props.model.context.window)} tokens. Each range shows its last sample and its minimum and maximum. Lines connect recorded samples across prompts and stop at unknown measurements.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`}
     legend={[{ label: 'Occupancy', color: colors.context },
       ...(bins().some(bin => bin.compactions.length) ? [{ label: 'Compaction', color: colors.cache_write }] : []),
       ...(bins().some(bin => bin.unknown) ? [{ label: '× Unknown', color: colors.unknown }] : [])]}
     empty={props.model.context.max === null ? 'Context occupancy or its window was not recorded.' : undefined}>{g => <>
-    <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="% of window" />
+    <Axes lang={props.lang} g={g} axis={props.model.axis} maximum={maximum()} unit="% of window" />
     <For each={bins()}>{bin => {
       if (!bin.samples && !bin.compactions.length) return
       const x = g.x(bin.step ?? (bin.start + bin.end) / 2)
@@ -266,19 +279,21 @@ function Context(props: { model: Model }) {
   </>}</Frame>
 }
 
-function Tools(props: { model: Model; actions?(command: string): void }) {
+function Tools(props: { lang?: Language; model: Model; actions?(command: string): void }) {
   const rows = () => props.model.tools
   const scale = (g: Geometry) => (g.width - 46 - labelWidth(g)) / Math.max(1, props.model.toolMax ?? 0)
   const unknown = (row: Model['tools'][number]) => row.unknown === null || row.errors === null || row.unknown > 0
-  return <Frame title="Tool calls" height={Math.max(100, rows().length * 28 + 22)}
-    action={props.actions && rows().length > 0 && <button type="button" class="obs-button" aria-label="Full ranking · /obs view tool_usage"
-      onClick={() => props.actions?.('view tool_usage')}>Full ranking</button>}
+  return <Frame lang={props.lang} title="Tool calls" height={Math.max(100, rows().length * 28 + 22)}
+    action={props.actions && rows().length > 0 && <button type="button" class="obs-button" aria-label={caption(props.lang, 'Full ranking') + ' · /obs view tool_usage'}
+      onClick={() => props.actions?.('view tool_usage')}>{caption(props.lang, 'Full ranking')}</button>}
     description="Up to eight tools ranked by call count. Each bar includes every recorded call."
     points={g => rows().map((row, i) => ({
       x: labelWidth(g), end: labelWidth(g) + row.calls * scale(g), y: 19 + i * 28,
-      text: `${safeText(row.name)} · ${number(row.calls)} ${row.calls === 1 ? 'call' : 'calls'}\nFailures · ${number(row.errors)}${unknown(row) ? `\nUnknown outcomes · ${number(row.errors === null ? null : row.unknown)}` : ''}`,
+      text: [safeText(row.name) + ' · ' + number(row.calls) + (props.lang === 'zh-CN' ? ' 次调用' : row.calls === 1 ? ' call' : ' calls'),
+        caption(props.lang, 'Failures') + ' · ' + number(row.errors),
+        ...(unknown(row) ? [caption(props.lang, 'Unknown outcomes') + ' · ' + number(row.errors === null ? null : row.unknown)] : [])].join('\n'),
     }))}
-    legend={[{ label: 'Success', color: colors.fresh },
+    legend={[{ label: 'Success', color: 'var(--obs-success)' },
       ...(rows().some(row => row.errors) ? [{ label: 'Observed failures', color: 'var(--obs-danger)' }] : []),
       ...(rows().some(unknown) ? [{ label: 'Unknown outcomes', color: colors.unknown }] : [])]}
     empty={!rows().length ? 'No tool calls recorded.' : undefined}>{g => <For each={rows()}>{(row, index) => {
@@ -290,7 +305,7 @@ function Tools(props: { model: Model; actions?(command: string): void }) {
     const success = other - missing
     return <g>
       <text x={left - 7} y={top + 11} text-anchor="end">{rowLabel(row.name, left)}</text>
-      <Show when={success}><rect x={left} y={top} width={success * unit} height={14} fill={colors.fresh} /></Show>
+      <Show when={success}><rect x={left} y={top} width={success * unit} height={14} fill="var(--obs-success)" /></Show>
       <Show when={failed}><rect x={left + success * unit} y={top} width={failed * unit} height={14} fill="var(--obs-danger)" /></Show>
       <Show when={missing}><rect x={left + (success + failed) * unit} y={top} width={missing * unit} height={14} fill={colors.unknown} /></Show>
       <text x={g.width - 39} y={top + 11}>{compact(row.calls)}{unknown(row) ? ' —' : ''}</text>
@@ -298,7 +313,7 @@ function Tools(props: { model: Model; actions?(command: string): void }) {
   }}</For>}</Frame>
 }
 
-function Agents(props: { model: Model; actions?(command: string): void }) {
+function Agents(props: { lang?: Language; model: Model; actions?(command: string): void }) {
   const rows = createMemo(() => props.model.agents.map(row => ({
     label: safeText(row.label),
     activity: row.omittedSegments === 0 ? row.segments.map(segment => ({ ...segment, count: null })) :
@@ -311,14 +326,14 @@ function Agents(props: { model: Model; actions?(command: string): void }) {
     const { start, end } = props.model.axis
     return labelWidth(g) + (step - start) / (end - start + 1) * (g.right - labelWidth(g))
   }
-  return <Frame title="Agent activity" axis={props.model.axis} height={Math.max(100, rows().length * 28 + 36)}
-    action={props.actions && <button type="button" class="obs-button" aria-label="Full activity · /obs view agent_swimlane"
-      onClick={() => props.actions?.('view agent_swimlane')}>Full activity</button>}
-    caption={props.model.omittedLanes ? `${props.model.omittedLanes} more in the full activity view` : undefined}
+  return <Frame lang={props.lang} title="Agent activity" axis={props.model.axis} height={Math.max(100, rows().length * 28 + 36)}
+    action={props.actions && <button type="button" class="obs-button" aria-label={caption(props.lang, 'Full activity') + ' · /obs view agent_swimlane'}
+      onClick={() => props.actions?.('view agent_swimlane')}>{caption(props.lang, 'Full activity')}</button>}
+    caption={props.model.omittedLanes ? props.model.omittedLanes + (props.lang === 'zh-CN' ? ' 个智能体可在全部活动中查看' : ' more in the full activity view') : undefined}
     description="Bars mark steps with recorded agent activity. Gaps can include user messages. Dense ranges group several steps."
     points={g => rows().flatMap((row, i) => row.activity.map(segment => ({
       x: x(g, segment.start), end: x(g, segment.end + 1), y: i * 28 + 17,
-      text: `${row.label} · ${range({ ...segment, step: null })}${segment.count === null ? '' : ` · ${segment.count} recorded work steps`}`,
+      text: `${row.label} · ${range({ ...segment, step: null }, props.lang)}${segment.count === null ? '' : props.lang === 'zh-CN' ? ` · ${segment.count} 个活动步骤` : ` · ${segment.count} recorded work steps`}`,
     })))}
     empty={!rows().length ? 'No agent activity recorded.' : undefined}>{g => <>
       <For each={rows()}>{(row, index) => <g>
@@ -329,20 +344,20 @@ function Agents(props: { model: Model; actions?(command: string): void }) {
       </g>}</For>
       <text x={labelWidth(g)} y={g.height - 5}>{props.model.axis.start}</text>
       <text x={g.right} y={g.height - 5} text-anchor="end">{props.model.axis.end}</text>
-      <text x={(labelWidth(g) + g.right) / 2} y={g.height - 5} text-anchor="middle">Work step</text>
+      <text x={(labelWidth(g) + g.right) / 2} y={g.height - 5} text-anchor="middle">{caption(props.lang, 'Work step')}</text>
     </>}</Frame>
 }
 
-export function DesktopCharts(props: { snapshot: Snapshot; tab: number; actions?(command: string): void }) {
+export function DesktopCharts(props: { lang?: Language; snapshot: Snapshot; tab: number; actions?(command: string): void }) {
   const model = createMemo(() => charts(props.snapshot, 64))
   return <>
     <div class="obs-charts">
-      <Show when={props.tab === 0}><Tokens model={model()} /><Durations model={model()} /></Show>
-      <Show when={props.tab === 0 || props.tab === 5}><Context model={model()} /></Show>
-      <Show when={props.tab === 1}><Tools model={model()} actions={props.actions} /></Show>
-      <Show when={props.tab === 4}><Agents model={model()} actions={props.actions} /></Show>
+      <Show when={props.tab === 0}><Tokens lang={props.lang} model={model()} /><Durations lang={props.lang} model={model()} /></Show>
+      <Show when={props.tab === 0 || props.tab === 5}><Context lang={props.lang} model={model()} /></Show>
+      <Show when={props.tab === 1}><Tools lang={props.lang} model={model()} actions={props.actions} /></Show>
+      <Show when={props.tab === 4}><Agents lang={props.lang} model={model()} actions={props.actions} /></Show>
     </div>
-    <Show when={props.tab === 0 && latestPhaseLabel(props.snapshot)}>{label =>
+    <Show when={props.tab === 0 && latestPhaseLabel(props.snapshot, props.lang)}>{label =>
       <p class="obs-line obs-tone-agent">{label()}</p>
     }</Show>
   </>
