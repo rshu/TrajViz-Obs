@@ -34,6 +34,7 @@ import re
 import sys
 import types
 import weakref
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import replace
@@ -63,6 +64,9 @@ _OVERRIDES: weakref.WeakKeyDictionary[Trajectory, int] = weakref.WeakKeyDictiona
 _INPUT_PATHS: weakref.WeakKeyDictionary[Trajectory, Path] = weakref.WeakKeyDictionary()
 _INPUT_FILES: weakref.WeakKeyDictionary[Trajectory, tuple[Path, ...]] = weakref.WeakKeyDictionary()
 _CONSUMED_INPUTS: ContextVar[list[Path] | None] = ContextVar("trajviz_obs_consumed_inputs", default=None)
+_TRANSCRIPT_FACTS: weakref.WeakKeyDictionary[Trajectory, Any] = weakref.WeakKeyDictionary()
+_CAPTURED_FACTS: ContextVar[list[Any] | None] = ContextVar("trajviz_obs_captured_facts", default=None)
+_TRUNCATED_RUNS: weakref.WeakKeyDictionary[Trajectory, dict[int, Trajectory]] = weakref.WeakKeyDictionary()
 
 
 class EmptySession(BridgeError):
@@ -106,6 +110,8 @@ def load_plugins() -> list[str]:
 
     install_shell_labels()
     _install_ascii_output_estimate()
+    _install_linear_agent_labels()
+    _install_cached_session_from_run()
     _install_native_record_filter()
     from .opencode import install as install_opencode
 
@@ -145,6 +151,383 @@ def _install_ascii_output_estimate() -> None:
         return native(text)
 
     patterns._est_tokens = estimate
+
+
+def _rebind_symbol(attr: str, old: Any, new: Any) -> None:
+    """Update ``from ... import <attr>`` bindings in already-imported engine/bridge modules."""
+    for name, module in list(sys.modules.items()):
+        if (module is not None and name.startswith(("agent_trajviz", "trajviz_obs"))
+                and getattr(module, attr, None) is old):
+            setattr(module, attr, new)
+
+
+def _batch_tagged_subagent_labels(agent_ids: Iterable[str], steps: list[dict], *,
+                                  max_len: int = 20) -> dict[str, str | None]:
+    """Single-pass ``O(N + A)`` equivalent of per-agent ``tagged_subagent_display_label``."""
+    from agent_trajviz.insight.metrics import _clip_agent_label, effective_agent
+
+    unique_ids = list(dict.fromkeys(agent_ids))
+    if not unique_ids or not any(isinstance(s, dict) and s.get("is_sub_agent") for s in steps):
+        return dict.fromkeys(unique_ids, None)
+
+    by_sid: dict[str, list[tuple[str, str, list[Any]]]] = defaultdict(list)
+    by_ea: dict[str, list[tuple[str, str, list[Any]]]] = defaultdict(list)
+    states: dict[str, tuple[str, str, list[Any]]] = {}
+    for aid in unique_ids:
+        if not aid:
+            continue
+        sid, mode = (aid.split("::", 1)[0], aid.split("::", 1)[1].strip()) if "::" in aid else (aid, "")
+        # [lane_sub, lane_parent, title, child_names]
+        state: list[Any] = [False, False, "", set()]
+        entry = (aid, mode, state)
+        states[aid] = (sid, mode, state)
+        by_sid[sid].append(entry)
+        by_ea[aid].append(entry)
+        if sid != aid:
+            by_ea[sid].append(entry)
+
+    parent_names: set[str] = set()
+    sub_presets: set[str] = set()
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        is_sub = bool(s.get("is_sub_agent"))
+        step_mode = str(s.get("agent") or "").strip()
+        if is_sub:
+            if step_mode:
+                sub_presets.add(step_mode)
+        elif step_mode:
+            parent_names.add(step_mode)
+
+        step_sid = str(s.get("session_id") or "")
+        ea = effective_agent(s)
+        sid_matches = by_sid.get(step_sid)
+        ea_matches = by_ea.get(ea)
+        if not sid_matches and not ea_matches:
+            continue
+        role = s.get("role")
+        is_compaction = bool(step_mode == "compaction" or role == "compaction" or s.get("is_compaction_checkpoint"))
+        is_parent_role = role in ("assistant", "user", "compaction")
+        seen_aids: set[str] | None = set() if (sid_matches and ea_matches) else None
+        for group in (sid_matches, ea_matches):
+            if not group:
+                continue
+            for aid, mode, state in group:
+                if seen_aids is not None:
+                    if aid in seen_aids:
+                        continue
+                    seen_aids.add(aid)
+                if mode and step_mode and step_mode != mode and not is_compaction:
+                    continue
+                if is_sub:
+                    state[0] = True
+                    if step_mode and step_mode != "compaction":
+                        state[3].add(step_mode)
+                elif is_parent_role:
+                    state[1] = True
+                if not state[2]:
+                    candidate = str(s.get("session_title") or "").strip()
+                    if candidate:
+                        state[2] = candidate
+
+    out: dict[str, str | None] = {}
+    for aid in unique_ids:
+        if not aid:
+            out[aid] = None
+            continue
+        sid, mode, (lane_sub, lane_parent, title, child_names) = states[aid]
+        if lane_sub and not lane_parent:
+            if title:
+                out[aid] = _clip_agent_label(title, max_len)
+            else:
+                distinctive = [name for name in child_names if name not in parent_names]
+                if len(distinctive) == 1:
+                    out[aid] = _clip_agent_label(distinctive[0], max_len)
+                else:
+                    short = sid[:12] if len(sid) > 12 else sid
+                    out[aid] = f"sub {short}" if short else _clip_agent_label(mode or aid, max_len)
+        elif lane_parent and not lane_sub:
+            if mode and mode not in sub_presets:
+                out[aid] = _clip_agent_label(mode, max_len)
+            else:
+                out[aid] = "main"
+        else:
+            out[aid] = None
+    return out
+
+
+def _install_linear_agent_labels() -> None:
+    """Replace 0.7.1's quadratic ``O(Steps * Agents)`` label scans with single-pass batch resolution."""
+    if TRAJVIZ_VERSION != "0.7.1":
+        return
+    from agent_trajviz.insight import context_usage, metrics, timeline_agents
+
+    if getattr(timeline_agents.bind_timeline_agents, "_trajviz_obs_linear", False):
+        return
+
+    orig_disambig_timeline = timeline_agents._disambiguate_timeline_labels
+    orig_bind = timeline_agents.bind_timeline_agents
+    orig_disambig_agents = metrics.disambiguate_agent_labels
+    orig_disambig_pressure = context_usage._disambiguate_pressure_labels
+    trunc_tl = timeline_agents._trunc_timeline_label
+    tl_session = timeline_agents._timeline_id_session
+    tl_agent_id_of = timeline_agents.timeline_agent_id_of
+    pressure_agent = context_usage._pressure_agent
+    as_text = context_usage.as_text
+
+    @functools.wraps(orig_disambig_timeline)
+    def fast_disambiguate_timeline_labels(ids: list[str], steps: list[dict]) -> dict[str, str]:
+        tagged_map = _batch_tagged_subagent_labels(ids, steps)
+        need_fallback: set[str] = set()
+        raw: dict[str, str] = {}
+        for aid in ids:
+            if not aid:
+                raw[aid] = "main"
+            elif (tagged := tagged_map.get(aid)):
+                raw[aid] = tagged
+            else:
+                mode = aid.split("::", 1)[1].strip() if "::" in aid else ""
+                if mode:
+                    raw[aid] = trunc_tl(mode)
+                else:
+                    need_fallback.add(aid)
+
+        unnamed_roles: dict[str, set[Any]] = defaultdict(set)
+        if need_fallback or len(ids) > 1:
+            remaining = set(need_fallback)
+            for s in steps:
+                if not isinstance(s, dict):
+                    continue
+                raw_sid = s.get("session_id")
+                if isinstance(raw_sid, str) and not s.get("agent"):
+                    unnamed_roles[raw_sid].add(s.get("role"))
+                if not remaining:
+                    if len(ids) <= 1:
+                        break
+                    continue
+                step_sid = raw_sid or ""
+                name = str(s.get("agent") or "").strip()
+                if step_sid in remaining and tl_session(step_sid) == step_sid:
+                    if name:
+                        raw[step_sid] = trunc_tl(name)
+                    elif (title := str(s.get("session_title") or "").strip()):
+                        raw[step_sid] = trunc_tl(title)
+                    else:
+                        short = step_sid[:12] if len(step_sid) > 12 else step_sid
+                        raw[step_sid] = f"sub {short}"
+                    remaining.discard(step_sid)
+                if name and name in remaining:
+                    raw[name] = trunc_tl(name)
+                    remaining.discard(name)
+            for aid in remaining:
+                short = aid[:12] if len(aid) > 12 else aid
+                raw[aid] = f"sub {short}"
+
+        # Preserve exact insertion order of ids.
+        ordered_raw = {aid: raw[aid] for aid in ids}
+        counts = Counter(ordered_raw.values())
+        session_counts = Counter((tl_session(aid), label) for aid, label in ordered_raw.items() if aid)
+        out: dict[str, str] = {}
+        for aid, label in ordered_raw.items():
+            if counts[label] > 1 and aid:
+                sid = tl_session(aid)
+                if session_counts[sid, label] > 1:
+                    mode = aid.partition("::")[2].strip()
+                    if not mode:
+                        roles = unnamed_roles.get(sid, set())
+                        mode = "prompt" if roles == {"user"} else "default"
+                        named_modes = {other.partition("::")[2].strip()
+                                       for other, other_label in ordered_raw.items()
+                                       if tl_session(other) == sid and other_label == label}
+                        while mode in named_modes:
+                            mode += " (no agent)"
+                    label = f"{label} · {mode}"
+                suffix = sid[-6:] if len(sid) > 6 else sid
+                out[aid] = f"{label} ({suffix})"
+            else:
+                out[aid] = label
+        return out
+
+    @functools.wraps(orig_bind)
+    def fast_bind_timeline_agents(steps: list[dict]):
+        agent_id = tl_agent_id_of(steps)
+        order: list[str] = []
+        seen: set[str] = set()
+        for s in steps:
+            if not isinstance(s, dict):
+                continue
+            agent = agent_id(s)
+            if agent not in seen:
+                seen.add(agent)
+                order.append(agent)
+        if "" in seen and order[0] != "":
+            order.remove("")
+            order.insert(0, "")
+        if not order:
+            order = [""]
+        color_map = {aid: i for i, aid in enumerate(order)}
+        labels = fast_disambiguate_timeline_labels(order, steps)
+        return color_map, labels, agent_id
+
+    @functools.wraps(orig_disambig_agents)
+    def fast_disambiguate_agent_labels(agent_ids: list[str], steps: list[dict], *,
+                                       max_len: int = 20) -> dict[str, str]:
+        tagged_map = _batch_tagged_subagent_labels(agent_ids, steps, max_len=max_len)
+        raw: dict[str, str] = {}
+        for aid in agent_ids:
+            if not aid:
+                raw[aid] = "main"
+            elif (tagged := tagged_map.get(aid)):
+                raw[aid] = tagged
+            else:
+                raw[aid] = aid[:8] + "\u2026" if len(aid) > 8 else aid
+        counts = Counter(raw.values())
+        out: dict[str, str] = {}
+        for aid, label in raw.items():
+            if counts[label] > 1 and aid:
+                sid = aid.split("::", 1)[0] if "::" in aid else aid
+                suffix = sid[-6:] if len(sid) > 6 else sid
+                out[aid] = f"{label} ({suffix})"
+            else:
+                out[aid] = label
+        return out
+
+    @functools.wraps(orig_disambig_pressure)
+    def fast_disambiguate_pressure_labels(agent_ids: list[str], steps: list[dict]) -> dict[str, str]:
+        tagged_map = _batch_tagged_subagent_labels(agent_ids, steps)
+        need_fallback = {aid for aid in agent_ids if aid and not tagged_map.get(aid)}
+        first_name: dict[str, str] = {}
+        first_title: dict[str, str] = {}
+        if need_fallback:
+            unresolved_name = set(need_fallback)
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                pa = pressure_agent(step)
+                if pa not in unresolved_name:
+                    continue
+                name = as_text(step.get("agent"))
+                if name:
+                    first_name[pa] = name if len(name) <= 40 else name[:39] + "\u2026"
+                    unresolved_name.discard(pa)
+                    if not unresolved_name:
+                        break
+                    continue
+                if pa not in first_title:
+                    title = as_text(step.get("session_title"))
+                    if title:
+                        first_title[pa] = title if len(title) <= 40 else title[:39] + "\u2026"
+        raw: dict[str, str] = {}
+        for aid in agent_ids:
+            if not aid:
+                raw[aid] = "main"
+            elif (tagged := tagged_map.get(aid)):
+                raw[aid] = tagged
+            elif aid in first_name:
+                raw[aid] = first_name[aid]
+            elif aid in first_title:
+                raw[aid] = first_title[aid]
+            else:
+                raw[aid] = aid[:8] + "\u2026" if len(aid) > 8 else aid
+        counts = Counter(raw.values())
+        labels: dict[str, str] = {}
+        for aid, label in raw.items():
+            if counts[label] > 1 and aid:
+                suffix = aid[-6:] if len(aid) > 6 else aid
+                labels[aid] = f"{label} ({suffix})"
+            else:
+                labels[aid] = label
+        return labels
+
+    fast_bind_timeline_agents._trajviz_obs_linear = True
+    timeline_agents._disambiguate_timeline_labels = fast_disambiguate_timeline_labels
+    timeline_agents.bind_timeline_agents = fast_bind_timeline_agents
+    metrics.disambiguate_agent_labels = fast_disambiguate_agent_labels
+    context_usage._disambiguate_pressure_labels = fast_disambiguate_pressure_labels
+    _rebind_symbol("_disambiguate_timeline_labels", orig_disambig_timeline, fast_disambiguate_timeline_labels)
+    _rebind_symbol("bind_timeline_agents", orig_bind, fast_bind_timeline_agents)
+    _rebind_symbol("disambiguate_agent_labels", orig_disambig_agents, fast_disambiguate_agent_labels)
+    _rebind_symbol("_disambiguate_pressure_labels", orig_disambig_pressure, fast_disambiguate_pressure_labels)
+
+
+def _install_cached_session_from_run() -> None:
+    """Reuse the ``MAX_STEPS`` truncated trajectory slice across dashboard callbacks on the same run."""
+    if TRAJVIZ_VERSION != "0.7.1":
+        return
+    from agent_trajviz.insight import session as insight_session
+
+    original = insight_session.session_from_run
+    if getattr(original, "_trajviz_obs_cached_slice", False):
+        return
+    loaded_cls = insight_session.LoadedSession
+
+    @functools.wraps(original)
+    def cached_session_from_run(run: Trajectory, path: str | None = None):
+        max_steps = insight_session.MAX_STEPS
+        steps_total = len(run.steps)
+        truncated = steps_total > max_steps
+        if truncated:
+            slices = _TRUNCATED_RUNS.get(run)
+            if slices is None:
+                slices = _TRUNCATED_RUNS[run] = {}
+            shown = slices.get(max_steps)
+            if shown is None:
+                shown = slices[max_steps] = replace(run, steps=run.steps[:max_steps])
+        else:
+            shown = run
+        a = shown._analysis
+        return loaded_cls(
+            path=path if path is not None else (run.source or ""),
+            raw=run.raw,
+            steps=a.steps,
+            steps_total=steps_total,
+            format=run.format,
+            message_rows=a.message_rows,
+            metrics=a.metrics,
+            verdicts=a.verdicts,
+            agent_summaries=a.agent_summaries,
+            step_analytics=a.step_analytics,
+            wall_clock=a.wall_clock,
+            tool_sequences=a.tool_sequences,
+            failure_patterns=a.failure_patterns,
+            file_interactions=a.file_interactions,
+            target_files=a.target_files,
+            failure_chains=a.failure_chains,
+            chain_metrics=a.chain_metrics,
+            clusters=a.clusters,
+            performance_bottlenecks=a.performance_bottlenecks,
+            diagnostic_metrics=a.diagnostic_metrics,
+            pressure_series=a.pressure_series,
+            pressure_choices=a.pressure_choices,
+            show_root_cause=a.show_root_cause,
+            plan_history=a.plan_history,
+            plan_metrics=a.plan_metrics,
+            fruitless_streaks=a.fruitless_streaks,
+            tool_selection=a.tool_selection,
+            edit_thrash=a.edit_thrash,
+            repeated_searches=a.repeated_searches,
+            oversized_outputs=a.oversized_outputs,
+            blind_retries=a.blind_retries,
+            user_repeats=a.user_repeats,
+            unvalidated_writes=a.unvalidated_writes,
+            redundant_re_reads=a.redundant_re_reads,
+            phase_regressions=a.phase_regressions,
+            premature_compactions=a.premature_compactions,
+            compaction_aftermath=a.compaction_aftermath,
+            truncated=truncated,
+            run=run,
+            shown=shown,
+        )
+
+    cached_session_from_run._trajviz_obs_cached_slice = True
+    insight_session.session_from_run = cached_session_from_run
+    _rebind_symbol("session_from_run", original, cached_session_from_run)
+
+
+def inherit_truncated_run(source: Trajectory | None, target: Trajectory) -> None:
+    """Propagate cached ``MAX_STEPS`` slices to a projection wrapper of the same trajectory."""
+    if source is not None and (slices := _TRUNCATED_RUNS.get(source)) is not None:
+        _TRUNCATED_RUNS[target] = slices
 
 
 def _install_dsh_input_tracking() -> None:
@@ -216,6 +599,11 @@ def _install_native_record_filter() -> None:
         if not isinstance(events, list):
             return original(events, source_path=source_path, child_event_lists=child_event_lists,
                             child_warnings=child_warnings)
+        captured_facts = _CAPTURED_FACTS.get()
+        if captured_facts is not None and (not source_path or "!/" not in str(source_path)):
+            from .sidecars import scan_records
+
+            captured_facts.append(scan_records(enumerate(events)))
         parent, ignored = normalize_native_records(events)
         children = {}
         for agent, bundle in (child_event_lists or {}).items():
@@ -262,6 +650,7 @@ def load_run(path: str, *, window_limit: int | None = None, current: bool = Fals
             raise EmptySession("The current session transcript has not been created yet.", path=path) from exc
     selected = resolve_input_path(path)
     captured = _CONSUMED_INPUTS.set([])
+    facts_token = _CAPTURED_FACTS.set([])
     try:
         try:
             run = agent_trajviz.load(path, **({"session_id": session_id} if session_id is not None else {}))
@@ -271,9 +660,13 @@ def load_run(path: str, *, window_limit: int | None = None, current: bool = Fals
             raise
     finally:
         consumed = tuple(_CONSUMED_INPUTS.get() or ())
+        captured_facts = tuple(_CAPTURED_FACTS.get() or ())
         _CONSUMED_INPUTS.reset(captured)
+        _CAPTURED_FACTS.reset(facts_token)
     if current and not any(step.get("role") == "assistant" for step in run.steps):
         raise EmptySession("The current session has no assistant step yet.", path=path)
+    if captured_facts:
+        _TRANSCRIPT_FACTS[run] = captured_facts[-1]
     _INPUT_PATHS[run] = Path(path).absolute() if run.format == "dsh" and Path(path).is_dir() else selected
     if run.format == "otlp":
         _INPUT_FILES[run] = tuple(dict.fromkeys(_otlp_input_files(selected, run.raw)))
@@ -356,6 +749,11 @@ def input_path(run: Trajectory) -> Path | None:
     bridge. Other directly constructed trajectories retain their caller-supplied source as a fallback.
     """
     return _INPUT_PATHS.get(run) or (Path(run.source) if run.source else None)
+
+
+def transcript_facts(run: Trajectory) -> Any:
+    """Pre-scanned :class:`TranscriptFacts` captured during :func:`load_run`, when available."""
+    return _TRANSCRIPT_FACTS.get(run)
 
 
 def input_files(run: Trajectory) -> tuple[Path, ...]:
@@ -462,12 +860,15 @@ def _dashboard_overview_presenter():
 
 
 def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
-    """Keep the token summary, Deep Dive and Patterns consistent with the live dashboard."""
+    """Keep the token summary, charts, Deep Dive and Patterns consistent with the live dashboard."""
     from agent_trajviz.insight import report
+    from agent_trajviz.insight.presenters import overview
 
     from .dashboard_language import localize_report, localized_warnings
     from .dashboard_metrics import token_summary_html
     from .dashboard_patterns import PATTERNS_CSS, render_patterns
+    from .dashboard_step_charts import overview_figure
+    from .dashboard_timeline import timeline_builder
     from .dashboard_ui import dark_mode_css
 
     def localized(session, **kwargs):
@@ -483,8 +884,14 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
             native = report._embedded_css().replace("@media (prefers-color-scheme: dark)", "@media not all")
             return native + "\n" + PATTERNS_CSS + "\n" + dark_mode_css()
 
+        chart_outputs = _clone_native_function(overview.build_chart_outputs, {
+            "build_execution_gantt_chart": timeline_builder(),
+            "view_figure": overview_figure,
+        })
         render = _clone_native_function(report.build_report_html, {
-            "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
+            "build_overview_outputs": _dashboard_overview_presenter(),
+            "build_chart_outputs": chart_outputs,
+            "load_warnings_html": localized_warnings,
             "_section": section, "_embedded_css": embedded_css,
         })
         return localize_report(render(session, **kwargs))
@@ -543,6 +950,7 @@ def dashboard_window_callback(callback: Callable, transcript: str, window: int |
     metadata before ``session_from_run`` also gives issues and charts the same window as ``/obs``.
     """
     check_supported()
+    load_plugins()
     from agent_trajviz.insight.session import LoadedSession, session_from_run
     from agent_trajviz.insight.session import LoadError as SessionLoadError
     from agent_trajviz.insight.ui import load as ui_load

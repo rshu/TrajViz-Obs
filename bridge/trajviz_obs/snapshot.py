@@ -25,7 +25,7 @@ from agent_trajviz import Trajectory
 from agent_trajviz.insight.metrics import format_duration_seconds
 
 from .cli import register
-from .compat import TRAJVIZ_VERSION, EmptySession, input_path, load_run, project_view, window_info
+from .compat import TRAJVIZ_VERSION, EmptySession, input_path, load_run, project_view, transcript_facts, window_info
 from .fix_comparison import comparison, turn_records
 from .fix_comparison import summary as fix_summary
 from .issue_guidance import issue_actions
@@ -644,7 +644,8 @@ def _snapshot(args: argparse.Namespace) -> dict:
     source = input_path(run)
     is_file = source is not None and source.is_file()
     if run.format == "claude_code" and is_file and source.suffix.lower() == ".jsonl" and not zipfile.is_zipfile(source):
-        facts, meta = scan_transcript(str(source)), agent_meta(str(source))
+        facts = transcript_facts(run) or scan_transcript(str(source))
+        meta = agent_meta(str(source))
     else:
         roots = {agent["agent_id"] for agent in run.raw.get("_otel", {}).get("agents", [])
                  if isinstance(agent, dict) and agent.get("agent_id") and not agent.get("parent_agent_id")}
