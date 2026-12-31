@@ -218,13 +218,14 @@ def _swimlane_line(row: dict) -> dict:
     span = f"#{min(starts)}–#{max(ends)}" if starts and ends else UNKNOWN
     steps = sum(s["steps"] for s in segments if type(s.get("steps")) is int)
     tools = sum(s["tool_calls"] for s in segments if type(s.get("tool_calls")) is int)
-    tokens = sum(s["tokens"] for s in segments if type(s.get("tokens")) is int)
+    token_vals = [s.get("tokens") for s in segments]
+    tokens = sum(token_vals) if segments and all(type(v) is int for v in token_vals) else None
     return {
         "Agent": _clip(row.get("label") or row.get("id") or UNKNOWN, 28),
         "Span": span,
         "Steps": _num(steps) if segments else UNKNOWN,
         "Tools": _num(tools) if segments else UNKNOWN,
-        "Tokens": _num(tokens) if segments else UNKNOWN,
+        "Tokens": _num(tokens) if tokens is not None else UNKNOWN,
     }
 
 

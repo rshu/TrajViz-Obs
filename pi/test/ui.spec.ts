@@ -231,7 +231,8 @@ describe('Pi diagnostics presentation', () => {
     ]
     const { pane, state, actions } = harness({ snapshot: snap, tab: 3 })
     const calls: number[] = []
-    actions.step = n => calls.push(n)
+    const refsSeen: (number[] | undefined)[] = []
+    actions.step = (n, refs) => { calls.push(n); refsSeen.push(refs) }
     const result = plain(pane.render(56))
     expect(result).toContain('1. Repeated searches')
     expect(result).toContain('→ Narrow the search.')
@@ -241,6 +242,7 @@ describe('Pi diagnostics presentation', () => {
     expect(result).not.toContain('Tool sequences')
     for (const key of ['e', ']', 'e', '\x1b[C', 'e', ']', 'g', '0', '\r']) pane.handleInput(key)
     expect(calls).toEqual([0, 7, 18, 0])
+    expect(refsSeen).toEqual([[0, 7, 18], [0, 7, 18], [0, 7, 18], undefined])
     expect(plain(pane.render(56))).toContain('e Step 0')
     expect(state.tab).toBe(3)
   })

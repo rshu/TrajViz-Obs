@@ -247,6 +247,7 @@ _CSS = """
 .obs-dashboard #analysis-sidebar .analysis-chatbot .placeholder-content { padding: 14px 16px; line-height: 1.55; }
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button :is(.chevron, svg),
 .obs-dashboard #analysis-sidebar.right:not(.open) .toggle-button::after { color: var(--ov-accent); font-size: 13px; }
+html[lang="zh-CN"] .gradio-container .contain #analysis-sidebar.right:not(.open) .toggle-button::after { content: "AI 轨迹分析"; }
 .obs-dashboard .obs-main-tabs [role="tab"] { flex-shrink: 0; white-space: nowrap; }
 .obs-dashboard .obs-chart, .obs-dashboard .resizable-chart {
   min-width: 0 !important; max-height: 720px !important; overflow: auto !important;

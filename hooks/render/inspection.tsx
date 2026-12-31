@@ -335,10 +335,12 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const { step } = detail
   const issue = props.snap.issues[index]
   const citations = detail.patternSteps ? uniqueSteps(detail.patternSteps) : issue ? uniqueSteps(issue.steps) : undefined
-  const position = step === undefined ? -1 : citations?.indexOf(step) ?? -1
-  const prev = step === undefined ? undefined : citations ? citations[position - 1] : step > 0 ? step - 1 : undefined
-  const last = props.snap.timeline.at(-1)?.step
-  const next = step === undefined ? undefined : citations ? citations[position + 1] : last !== undefined && step < last ? step + 1 : undefined
+  const multi = citations && citations.length > 1 ? citations : undefined
+  const position = step === undefined ? -1 : multi?.indexOf(step) ?? -1
+  const prev = step === undefined ? undefined : position >= 0 ? multi![position - 1] : step > 0 ? step - 1 : undefined
+  const maxTimeline = props.snap.timeline.reduce((max, row) => Math.max(max, row.step), -1)
+  const last = maxTimeline >= 0 ? maxTimeline : undefined
+  const next = step === undefined ? undefined : position >= 0 ? multi![position + 1] : last !== undefined && step < last ? step + 1 : undefined
   const selected = currentSelection(props)
   const stale = !!selected && selected.source !== source(props.snap)
   const backLabel = detail.returnTab === 3 && issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd()

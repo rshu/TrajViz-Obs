@@ -448,7 +448,7 @@ def test_snapshot_window_note_uses_terminal_cli_guidance(fixture_run, monkeypatc
         "window_note": "No pressure percentage is shown. Enter the model's window to compute one.",
     })
     ctx, _ = snap_mod._context(fixture_run, fixture_run.view("context_pressure").data, 10)
-    assert "Pass --window <tokens> to compute pressure." in ctx["window_note"]
+    assert "Run /obs view context_pressure window_limit=<tokens> to compute pressure." in ctx["window_note"]
     assert "Enter the model's window" not in ctx["window_note"]
 
 

@@ -17,7 +17,7 @@ import { horizontalRule, lineGaugeParts } from './shared/tui-widgets.js'
 import { FrameBox, phaseRatio, scrollbarOptions, SectionBand } from './tui-frame.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, watchLabel, duration, errorMessage as errorText, failures, tokenBreakdown, terminalTabs, quantity, resultNavigation, resultTitle, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, watchLabel, duration, errorMessage as errorText, failures, tokenBreakdown, terminalTabs, quantity, resultNavigation, resultTitle, stepResultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, fixPreviewRows, metricTone, resultFragments, type Tone } from './presentation.js'
 import { detailActions, ShortcutGuide, TerminalToolbar } from './tui-shortcuts.js'
 import { TerminalActivity, TerminalHealth } from './tui-health.js'
@@ -421,6 +421,21 @@ export function setup(context: Plugin.Context): () => void {
       const current = job()
       return current && !current.pending ? resultNavigation(current.args, current.data, back) : undefined
     })
+    const stepNav = createMemo(() => {
+      const current = job()
+      if (!current || current.pending) return undefined
+      const targetKey = current.targetID ?? selected(current.sessionID)
+      return stepResultNavigation(current.args, state.snapshots[targetKey], {
+        error: current.error,
+        hasResolvedTarget: current.targetID !== undefined,
+      })
+    })
+    const changeStep = (direction: 'prev' | 'next') => {
+      const current = job(), nav = stepNav(), target = nav?.[direction]
+      if (target === undefined || !current || !ownsModal()) return
+      if (current.sessionID !== (active() ?? 'home')) return notice('Return to the result’s session to inspect steps.')
+      void execute(nav!.targetArgs(target), current.sessionID, 'dialog')
+    }
     const changePage = (direction: 'previous' | 'next') => {
       const current = job(), request = page()?.[direction]
       if (!request || !current || !visible || confirmation() || resultID() !== props.runID) return
@@ -507,6 +522,8 @@ export function setup(context: Plugin.Context): () => void {
       { bind: 'd', title: 'Run /obs doctor', enabled: () => !job()?.pending && !!job()?.error, run: runDoctor },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
+      { bind: '[', title: 'Previous step', enabled: () => stepNav()?.prev !== undefined, run: () => changeStep('prev') },
+      { bind: ']', title: 'Next step', enabled: () => stepNav()?.next !== undefined, run: () => changeStep('next') },
       { bind: 'b', title: 'Previous rows or back to pane', enabled: () => !!page()?.previous || !!backToPane(),
         run: () => page()?.previous ? changePage('previous') : closeModal() },
       { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
@@ -556,6 +573,8 @@ export function setup(context: Plugin.Context): () => void {
           <Show when={job()?.pending}><Action label="c Cancel" tone="warning" run={cancelPending} /></Show>
           <Show when={!job()?.pending && job()?.error}><Action label="r Retry" tone="info" run={retryFailed} /></Show>
           <Show when={!job()?.pending && job()?.error}><Action label="d Doctor" tone="info" run={runDoctor} /></Show>
+          <Show when={stepNav()?.prev !== undefined}><Action label={`[ Step ${stepNav()!.prev!}`} run={() => changeStep('prev')} /></Show>
+          <Show when={stepNav()?.next !== undefined}><Action label={`] Step ${stepNav()!.next!}`} run={() => changeStep('next')} /></Show>
           <Show when={copy()}>{action => <Action label={action().label} run={copyResult} />}</Show>
           <Show when={page()?.previous}><Action label={lang() === 'zh-CN' ? 'b Previous page' : 'b Prev'} run={() => changePage('previous')} /></Show>
           <Show when={page()?.next}><Action label={lang() === 'zh-CN' ? 'n Next page' : 'n Next'} run={() => changePage('next')} /></Show>

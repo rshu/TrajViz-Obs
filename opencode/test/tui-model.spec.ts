@@ -623,3 +623,25 @@ test('resultTitle formats clean bilingual titles without leaking CLI flags or se
   expect(resultTitle('auto_fix --issue 5', 'zh-CN')).toBe('修复预览 #5')
   expect(resultTitle('view hotspots --session "/Users/secret/run.jsonl"')).not.toContain('/Users/secret')
 })
+
+test('stepResultNavigation reconstructs flags safely and suppresses cycling on errors or out-of-range steps', async () => {
+  const { stepResultNavigation } = await import('../src/tui-model.js')
+  // Standard step command
+  const basic = stepResultNavigation('step 4', SNAPSHOT)
+  expect(basic?.prev).toBe(3)
+  expect(basic?.next).toBe(5)
+  expect(basic?.targetArgs(5)).toBe('step 5')
+  // Flags preceding the step index and quoted step values
+  const flagged = stepResultNavigation('step --session "/path/with spaces/run.jsonl" --session-id s1 "4"', SNAPSHOT, { hasResolvedTarget: true })
+  expect(flagged?.prev).toBe(3)
+  expect(flagged?.next).toBe(5)
+  expect(flagged?.targetArgs(5)).toBe('step 5 --session "/path/with spaces/run.jsonl" --session-id "s1"')
+  // Step 0 omits prev
+  const zero = stepResultNavigation('step 0', SNAPSHOT)
+  expect(zero?.prev).toBeUndefined()
+  expect(zero?.next).toBe(1)
+  // Failed jobs, unresolved explicit --session targets, and out-of-range steps suppress cycling
+  expect(stepResultNavigation('step 4', SNAPSHOT, { error: true })).toBeUndefined()
+  expect(stepResultNavigation('step 4 --session nonexistent', SNAPSHOT, { hasResolvedTarget: false })).toBeUndefined()
+  expect(stepResultNavigation('step 9999', SNAPSHOT)).toBeUndefined()
+})

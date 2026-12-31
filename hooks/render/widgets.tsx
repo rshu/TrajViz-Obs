@@ -12,7 +12,7 @@ import type { HealthRow, Issue, Phase, Segment, Snapshot, Tokens, ToolRow } from
 import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, stepsText, sumMeasured, uniqueSteps } from '../lib/format'
 import { costText } from '../../shared/statusline'
 import { displayWidth } from '../../shared/terminal-tables'
-import { cellWidth, clipCells, contextTone, failureBadge, findingSignal, lineGaugeParts, panePercent, sectionRuleParts, sessionReadings } from '../../shared/tui-widgets'
+import { activityRows, cellWidth, clipCells, contextTone, failureBadge, findingSignal, lineGaugeParts, panePercent, sectionRuleParts, sessionReadings } from '../../shared/tui-widgets'
 import { issueLabel, statusIcon, UNKNOWN } from '../lib/display'
 import { comparisonSummary } from '../../shared/comparison-summary'
 import { bar, maxOf, sparkline } from '../lib/sparkline'
@@ -409,25 +409,27 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false, colorl
 }
 
 /** Three small, labeled trends for the pane; detailed charts remain in diagnostic views. */
-export function PaneTrends({ els, snap, columns, colorless, language }: { language?: Language; els: Els; snap: Snapshot; columns: number; colorless?: boolean }): RenderElement {
-  const { Box, Text } = els
+export function PaneTrends({ els, snap, columns, colorless, language, onPeak }: { language?: Language; els: Els; snap: Snapshot; columns: number; colorless?: boolean; onPeak?: (step: number) => void }): RenderElement {
+  const { Box, Button, Text } = els
   const t = snap.series.tokens
   const stacks = [t.fresh, t.cache_read, t.cache_write, t.output]
   const tokens = Array.from({ length: Math.max(0, ...stacks.map(s => s.length)) }, (_, i) => sumMeasured(stacks.map(s => s[i])))
   const window = snap.context.window
   const percent = window !== null && Number.isFinite(window) && window > 0
   const context = percent ? snap.series.context.occupancy.map(v => v === null ? null : v * 100 / window) : snap.series.context.occupancy
+  const peaks = new Map(activityRows(snap, 80, colorless, language).map(r => [r.kind, r.step]))
   const trends = [
-    { key: 'tokens', label: 'Tokens/step', values: tokens, color: 'success', format: (n: number) => fmtCompact(n) },
-    { key: 'durations', label: 'Step time', values: snap.series.durations.seconds, color: 'warning', format: (n: number) => fmtSecs(n) },
-    { key: 'context', label: 'Context est.', values: context, color: 'permission', format: (n: number) => percent ? fmtPct(n) : `${fmtCompact(n)} tok` },
+    { key: 'tokens', label: 'Tokens/step', values: tokens, color: 'success', format: (n: number) => fmtCompact(n), hotkey: 'u', peakStep: peaks.get('tokens') },
+    { key: 'durations', label: 'Step time', values: snap.series.durations.seconds, color: 'warning', format: (n: number) => fmtSecs(n), hotkey: 't', peakStep: peaks.get('time') },
+    { key: 'context', label: 'Context est.', values: context, color: 'permission', format: (n: number) => percent ? fmtPct(n) : `${fmtCompact(n)} tok`, hotkey: undefined, peakStep: undefined },
   ].map(trend => {
     const max = seriesPeak(trend.values)
     return { ...trend, label: tr(language, trend.label), max, summary: max === null ? '—' : (language === 'zh-CN' ? '峰值 ' : 'max ') + trend.format(max) }
   })
+  const hasPeakButtons = Boolean(onPeak && trends.some(t => t.hotkey && t.peakStep !== undefined))
   const labelWidth = Math.max(...trends.map(t => displayWidth(t.label)))
   const statWidth = Math.max(...trends.map(t => displayWidth(t.summary)))
-  const plotWidth = Math.min(72, Math.floor(columns) - labelWidth - statWidth - 2)
+  const plotWidth = Math.min(72, Math.floor(columns) - labelWidth - statWidth - 2 - (hasPeakButtons ? 3 : 0))
   return (
     <Box key="pane-trends" flexDirection="column">
       <SectionHeading els={els} title={tr(language, 'Trends · earlier → later')} width={columns} colorless={colorless} />
@@ -436,11 +438,17 @@ export function PaneTrends({ els, snap, columns, colorless, language }: { langua
           ? Array.from({ length: plotWidth }, (_, i) => trend.values[Math.min(trend.values.length - 1, Math.floor(i * trend.values.length / plotWidth))] ?? null)
           : trend.values
         const line = sparkline(expanded, plotWidth, trend.key === 'context' && percent ? 100 : undefined)
+        const content = plotWidth < 4 ? <Text dimColor wrap="wrap">{`${trend.label}: ${trend.summary}`}</Text> : (
+          <Text><Text dimColor>{`${trend.label + ' '.repeat(labelWidth - displayWidth(trend.label))} `}</Text><Text color={trend.color}>{line}</Text><Text dimColor>{` ${' '.repeat(statWidth - displayWidth(trend.summary)) + trend.summary}`}</Text></Text>
+        )
+        const step = trend.peakStep
         return (
           <Box key={`trend:${trend.key}`} flexDirection="column">
-            {plotWidth < 4 ? <Text dimColor wrap="wrap">{`${trend.label}: ${trend.summary}`}</Text> : (
-              <Text><Text dimColor>{`${trend.label + ' '.repeat(labelWidth - displayWidth(trend.label))} `}</Text><Text color={trend.color}>{line}</Text><Text dimColor>{` ${' '.repeat(statWidth - displayWidth(trend.summary)) + trend.summary}`}</Text></Text>
-            )}
+            {onPeak && trend.hotkey && step !== undefined ? (
+              <Button key={`peak:${trend.key === 'durations' ? 'time' : 'tokens'}`} hotkey={trend.hotkey} plain
+                label={`${trend.label} · ${tr(language, 'Step ' + step)}`}
+                onPress={() => onPeak(step)}>{content}</Button>
+            ) : content}
           </Box>
         )
       })}

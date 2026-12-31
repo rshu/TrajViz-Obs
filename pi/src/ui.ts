@@ -46,7 +46,7 @@ export type PaneActions = {
   last?(): void
   hasLast?(): boolean
   selectTab?(tab: number): void
-  step?(step: number): void
+  step?(step: number, steps?: number[]): void
   view?(id: string): void
   inspect?(action: 'evidence' | 'ask' | 'fix', issue: Snapshot['issues'][number], step?: number): void
 }
@@ -1178,7 +1178,7 @@ export class ObsPane implements Component {
         this.offset = 0
         return this.actions.changed()
       }
-      if (!change && refs.length && !stateNow.busy) return this.actions.step(refs[index]!)
+      if (!change && refs.length && !stateNow.busy) return this.actions.step(refs[index]!, refs)
     }
     if (change && snap && !snap.empty && this.tab() === 2) {
       const index = this.selectedIssue(snap.issues)

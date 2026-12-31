@@ -246,6 +246,7 @@ def test_health_and_findings_live_in_summary_without_burying_other_tabs():
     assert "--button-secondary-background-fill-hover: var(--ov-link-hover-bg)" in colors
     assert "--button-secondary-text-color-hover: var(--ov-accent)" in colors
     assert ".gradio-container:has(#analysis-sidebar.right:not(.open)) { --obs-sidebar-closed: 1; }" in css
+    assert 'html[lang="zh-CN"] .gradio-container .contain #analysis-sidebar.right:not(.open) .toggle-button::after { content: "AI 轨迹分析"; }' in css
     assert "padding-right: calc(var(--obs-sidebar-closed, 0) * 60px) !important;" in css
     assert ".obs-summary-status:not(:has(.summary-banner)) { display: none; }" in css
     assert ".obs-main-tabs.obs-content-narrow .obs-metric-toggle:focus-visible {" in css

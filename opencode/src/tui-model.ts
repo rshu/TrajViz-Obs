@@ -571,3 +571,33 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
   if (snap.trajviz.warnings.length) result.push({ title: 'Notes', lines: snap.trajviz.warnings })
   return result.map(section => ({ ...section, title: safeText(section.title), lines: section.lines.map(safeText) }))
 }
+
+export type StepResultNav = { prev?: number; next?: number; targetArgs(target: number): string }
+
+/** Compute adjacent step navigation for a completed `/obs step <N>` dialog. */
+export function stepResultNavigation(
+  args: string,
+  snapshot: Snapshot | EmptySnapshot | undefined,
+  options: { error?: boolean; hasResolvedTarget?: boolean } = {},
+): StepResultNav | undefined {
+  if (options.error) return undefined
+  const parsed = parseArgs(args)
+  if (parsed.sub !== 'step') return undefined
+  if (parsed.flags.session !== undefined && options.hasResolvedTarget === false) return undefined
+  const raw = parsed.positional[0]
+  if (!raw || !/^\d+$/.test(raw)) return undefined
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n)) return undefined
+  const known = snapshot && !snapshot.empty ? snapshot : undefined
+  const maxTimeline = known?.timeline.reduce((max, row) => Math.max(max, row.step), -1) ?? -1
+  const last = maxTimeline >= 0 ? maxTimeline : undefined
+  if (last !== undefined && n > last) return undefined
+  const prev = n > 0 ? n - 1 : undefined
+  const next = last !== undefined && n < last ? n + 1 : undefined
+  if (prev === undefined && next === undefined) return undefined
+  const tail = [
+    typeof parsed.flags.session === 'string' ? quoteOption('session', parsed.flags.session) : '',
+    typeof parsed.flags['session-id'] === 'string' ? quoteOption('session-id', parsed.flags['session-id']) : '',
+  ].filter(Boolean)
+  return { prev, next, targetArgs: target => ['step', String(target), ...tail].join(' ') }
+}

@@ -1812,3 +1812,25 @@ test('Claude Code binds Data quality to v instead of host-reserved q, tail-elide
   expect((await ui.find({ key: 'tab:7' }))?.props.variant).not.toBe('primary')
   await ui.unmount()
 })
+
+test('Claude Code binds t/u peak jumps in fullscreen Overview and falls back to adjacent [/] on single-step issues', async ($, on) => {
+  const singleIssue = { ...ACTIONABLE.issues[0]!, steps: [4] }
+  const snap = { ...ACTIONABLE, counts: { ...ACTIONABLE.counts, records: 10 }, issues: [singleIssue] }
+  const h = host(on, [snap])
+  h.responses.step = { text: 'Step evidence' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 80, 'full', 34))
+  // Fullscreen Overview binds t (Step time) and u (Tokens/step) peak buttons.
+  const timeBtn = await ui.find({ key: 'peak:time' })
+  const tokBtn = await ui.find({ key: 'peak:tokens' })
+  expect(timeBtn?.props.hotkey).toBe('t')
+  expect(tokBtn?.props.hotkey).toBe('u')
+  // Opening a single-step issue on Tab 3 exposes adjacent [ Step 3 / ] Step 5 navigation.
+  await ui.press({ key: 'tab:3' })
+  await ui.press({ key: 'evidence' })
+  await h.clock.settle()
+  expect((await ui.find({ key: 'step-prev' }))?.props.label).toBe('Step 3')
+  expect((await ui.find({ key: 'step-next' }))?.props.label).toBe('Step 5')
+  await ui.unmount()
+})

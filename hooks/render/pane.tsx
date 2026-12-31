@@ -284,7 +284,7 @@ function overviewBody($: EngineInterface, b: Body): RenderElement {
       </Box>
       {summary && e.props.scroll.bodyRows >= 18 ? activityBody($, b) : null}
       {!summary && !short ? <Box flexDirection="column">
-        {PaneTrends({ els, snap, columns, colorless, language: b.language })}
+        {PaneTrends({ els, snap, columns, colorless, language: b.language, onPeak: focusFirst ? undefined : step => showStep($, b, step, -1, undefined, 1) })}
         {snap.phases.length && columns >= NARROW_COLUMNS ? <Box marginTop={1}>{PhaseRibbon({ els, language: b.language, phases: snap.phases, total: snap.swimlane.total_steps, columns, colorless, compact: true })}</Box> : null}
       </Box> : null}
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}

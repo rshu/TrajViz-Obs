@@ -124,7 +124,7 @@ const labels: Record<string, string> = {
   'Clipboard unavailable. Select and copy the text manually.': '剪贴板不可用，请手动选择并复制文本。',
   'URL copied.': '网址已复制。', 'Clipboard unavailable. Select and copy the URL manually.': '剪贴板不可用，请手动选择并复制网址。',
   'Hotspots': '热点', 'Language': '语言', 'Keyboard shortcuts': '快捷键', 'Shortcuts': '快捷键',
-  'Sessions': '会话列表', 'Result': '结果',
+  'Sessions': '会话列表', 'Result': '结果', 'Main agent peak': '主智能体峰值',
   'Browse': '浏览', 'Inspect issue': '查看问题', 'No issues': '没有问题', 'Selected issue': '已选问题',
   'Dashboard · Running': '仪表盘运行中', 'Stop dashboard': '停止仪表盘', 'Dashboard stopped.': '仪表盘已停止。',
   'No TUI dashboard is running for this session.': '当前会话没有运行中的终端仪表盘。',

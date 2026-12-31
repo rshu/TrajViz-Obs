@@ -469,10 +469,12 @@ export class Controller {
     const nav = page && resultNavigation(page.args, result.data, page.back)
     const snap = this.state.snapshot && !this.state.snapshot.empty ? this.state.snapshot : undefined
     const cited = citations?.length ? uniqueSteps(citations) : undefined
-    const stepPos = step !== undefined && cited ? cited.indexOf(step) : -1
-    const lastStep = snap?.timeline.at(-1)?.step
-    const prevStep = step === undefined ? undefined : stepPos >= 0 ? cited![stepPos - 1] : step > 0 ? step - 1 : undefined
-    const nextStep = step === undefined ? undefined : stepPos >= 0 ? cited![stepPos + 1] : lastStep !== undefined && step < lastStep ? step + 1 : undefined
+    const multi = cited && cited.length > 1 ? cited : undefined
+    const stepPos = step !== undefined && multi ? multi.indexOf(step) : -1
+    const maxTimeline = snap?.timeline.reduce((max, row) => Math.max(max, row.step), -1) ?? -1
+    const lastStep = maxTimeline >= 0 ? maxTimeline : undefined
+    const prevStep = step === undefined ? undefined : stepPos >= 0 ? multi![stepPos - 1] : step > 0 ? step - 1 : undefined
+    const nextStep = step === undefined ? undefined : stepPos >= 0 ? multi![stepPos + 1] : lastStep !== undefined && step < lastStep ? step + 1 : undefined
     return ctx.ui.custom<PageRequest | undefined>((tui, theme, _keys, done) => {
       const current = () => !this.closed && session === ctx.sessionManager.getSessionId() && (!answer || answer.owner === session)
       const text = answer?.text ?? (review ? review.line : safeText(result.url ?? result.text))
@@ -598,8 +600,8 @@ export class Controller {
           if (!result) { this.notify(ctx, 'No previous result for this session.'); return }
           void this.present(result, ctx, true).catch(() => { if (!this.closed) this.notify(ctx, 'Could not reopen the result.', 'error') })
         },
-        step: step => {
-          void this.inspect(ctx, 'evidence', 0, step)
+        step: (step, steps) => {
+          void this.inspect(ctx, 'evidence', 0, step, undefined, '', steps)
             .catch(() => { if (!this.closed) this.notify(ctx, 'Could not open this step.', 'error') })
         },
         view: id => {

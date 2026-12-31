@@ -329,7 +329,7 @@ def _context(run: Trajectory, pressure: dict, n: int) -> tuple[dict, dict]:
     if isinstance(window.get("window_note"), str):
         window["window_note"] = window["window_note"].replace(
             "Enter the model's window to compute one.",
-            "Pass --window <tokens> to compute pressure.",
+            "Run /obs view context_pressure window_limit=<tokens> to compute pressure.",
         )
     current = points[-1]["occupancy"] if points else None
     from .pi import CAPTURE_KEY

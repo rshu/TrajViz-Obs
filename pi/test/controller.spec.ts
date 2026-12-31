@@ -1198,4 +1198,17 @@ test('Pi step detail overlay uses a localized Step title and supports [/] step c
   secondOverlay.component!.handleInput!('\x1b')
   await pending
   expect(executed).toEqual(['76'])
+
+  // Single-step issue falls back to adjacent step navigation rather than hiding [/].
+  h.controller.state.snapshot = SNAPSHOT as unknown as Snapshot
+  const singlePending = h.controller.present({ text: 'Step 4 · assistant\nSingle citation', step: 4 }, h.context, 'pane-detail', [4])
+  const singleOverlay = h.overlays.at(-1)!
+  const singleFrame = frame(singleOverlay.component!, 90)
+  expect(singleFrame).toContain('[ Step 3')
+  expect(singleFrame).toContain('] Step 5')
+  singleOverlay.component!.handleInput!(']')
+  for (let i = 0; i < 100 && !executed.includes('5'); i++) await Bun.sleep(5)
+  h.overlays.at(-1)!.component!.handleInput!('\x1b')
+  await singlePending
+  expect(executed).toContain('5')
 })
